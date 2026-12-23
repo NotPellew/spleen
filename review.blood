@@ -1,0 +1,106 @@
+/// The local review page. The browser is started with a link that works once and leads to a second,
+/// secret address, because other programs and accounts can read the first one from the process list.
+namespace spleen.review
+
+const OPEN: u32 = 0
+const PAGE: u32 = 1
+const FINISH: u32 = 2
+const SECURITY: str = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+const STYLE: str = ":root{color-scheme:light dark;font:17px/1.5 system-ui,sans-serif}body{max-width:40rem;margin:15vh auto;padding:0 1.5rem}code{overflow-wrap:anywhere}button{font:inherit;padding:.6rem 1.2rem}"
+
+@derive(Copy)
+pub enum Problem {
+    NotAFolder
+    NoBrowser
+}
+
+/// What the serving loop needs to know about the page's state.
+pub service Session {
+    fn is_finished() -> bool;
+}
+
+pub layer Session.Page(move folder: str, move code: str, move secret: str): http.App, Session {
+    let opened: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    let finished: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/open/{code}", OPEN)?
+        b.add(.Get, "/{secret}/", PAGE)?
+        b.add(.Post, "/{secret}/finish", FINISH)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(_) { return refused() }
+        let given: str = req.param(0) ?? ""
+        let expected = if req.route_id() == OPEN { code } else { secret }
+        if !std.crypto.ct_eq(given, expected) { return refused() }
+        match req.route_id() {
+            OPEN => {
+                if !(req.method() is .Get) || opened.swap(true, .AcqRel) { return refused() }
+                private(http.Response.empty(303)).with_header("Location", "/$secret/")
+            },
+            FINISH => {
+                finished.store(true, .Release)
+                document("Finished", "You can close this tab.", false)
+            },
+            _ => document("Review", folder, true),
+        }
+    }
+
+    fn is_finished() -> bool { finished.load(.Acquire) }
+}
+
+priv fn refused() -> http.Response { private(http.Response.text(404, "This link does not work. Run spleen review again.\n")) }
+
+priv fn private(move r: http.Response) -> http.Response {
+    r.with_header("Cache-Control", "no-store")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Content-Security-Policy", SECURITY)
+}
+
+priv fn document(title: str, detail: str, can_finish: bool) -> http.Response {
+    let html = http.HtmlBuf.new()
+    html.raw("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Spleen</title><style>")
+    html.raw(STYLE)
+    html.raw("</style>")
+    html.elem("h1", [], title)
+    html.elem("p", [], detail)
+    if can_finish { html.raw("<form method=\"post\" action=\"finish\"><button>Finish</button></form>") }
+    private(http.Response.text(200, html.finish().into_str())).with_content_type("text/html; charset=utf-8")
+}
+
+priv fn random_name() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    std.enc.hex_str(std.sys.Random.bytes(16)?)
+}
+
+priv fn open_browser(move link: str) needs { std.sys.Process } fails { std.sys.IoError, Problem } {
+    let started = std.sys.Process.run_status(std.sys.Command {
+        program: "sh"
+        args: ["-c", "command -v xdg-open >/dev/null || exit 1; setsid xdg-open \"$$1\" >/dev/null 2>&1 &", "sh", link]
+        cwd: ""
+        stdout: .Null
+        stderr: .Null
+        timeout_ns: 10_000_000_000
+    })?
+    if !(started.status is .Code(0)) { fail .NoBrowser }
+}
+
+/// Opens the review page for `folder` in the browser and serves it until the page is finished or
+/// the program is interrupted.
+pub fn run(folder: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process }
+fails { std.sys.IoError, std.os.Errno, http.RouteConflict, Problem } {
+    let path = std.sys.Fs.resolve(folder)?
+    if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail .NotAFolder }
+    let code = random_name()?
+    let secret = random_name()?
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let listener = http.listen_on(http.LOOPBACK, 0)?
+    defer { std.sys.Net.close(move listener) ?? () }
+    open_browser("http://127.0.0.1:${std.sys.Net.local_port(listener)?}/open/$code")?
+    let options = http.ServeOptions { tick_ms: .Some(200), drain_ms: 1000 }
+    provide { Session.Page(move path, move code, move secret) } {
+        http.serve_on_signals(listener, signals, options) { _ => if Session.is_finished() { .Stop } else { .Continue } }?
+    }
+}

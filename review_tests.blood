@@ -1,0 +1,31 @@
+namespace spleen.review
+
+test "the opening link works once and leads to the page" {
+    provide { Session.Page("/home/a/<b>&photos", "code", "secret") } {
+        let first = http.call_req(http.TestReq.get("/open/code"))
+        assert first.status == 303
+        assert first.header("Location") is .Some("/secret/")
+        assert http.call_req(http.TestReq.get("/open/code")).status == 404
+        let page = http.call_req(http.TestReq.get("/secret/"))
+        assert page.status == 200
+        assert page.body_text()?.contains("/home/a/&lt;b&gt;&amp;photos")
+        assert !Session.is_finished()
+        assert http.call_req(http.TestReq.post("/secret/finish")).status == 200
+        assert Session.is_finished()
+    }
+}
+
+test "requests without the secret are refused and change nothing" {
+    provide { Session.Page("/photos", "code", "secret") } {
+        for path in ["/", "/open/", "/open/secret", "/open/cod", "/open/code/", "/code/", "/secre/", "/secret", "/favicon.ico"] {
+            let answer = http.call_req(http.TestReq.get(path))
+            assert answer.status == 404
+            assert !answer.body_text()?.contains("secret")
+        }
+        assert http.call_req(http.TestReq.post("/code/finish")).status == 404
+        assert http.call_req(http.TestReq.get("/secret/finish")).status == 404
+        assert !Session.is_finished()
+        assert http.call_req(http.TestReq.head("/open/code")).status == 404
+        assert http.call_req(http.TestReq.get("/open/code")).status == 303
+    }
+}

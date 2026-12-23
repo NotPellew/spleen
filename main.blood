@@ -1,26 +1,48 @@
 namespace spleen
 
-const USAGE: str = "usage: spleen embed MODEL OUT PHOTO..."
+const USAGE: str = "usage: spleen review FOLDER"
 
 fn complain(message: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln(message)
+    std.sys.Stdio.eprintln("spleen: $message")
     1
+}
+
+fn review(folder: str) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio } {
+    try {
+        spleen.review.run(folder)?
+        0
+    } catch {
+        std.sys.IoError { kind, path, .. } => complain("$kind: $path"),
+        spleen.review.Problem.NotAFolder => complain("$folder is not a folder"),
+        spleen.review.Problem.NoBrowser => complain("cannot open a browser: xdg-open is missing"),
+        std.os.Errno { .. } => complain("the system gave no random numbers"),
+        http.RouteConflict.Duplicate { .. }
+        | http.RouteConflict.AmbiguousParam { .. }
+        | http.RouteConflict.AmbiguousAffix { .. }
+        | http.RouteConflict.DuplicateRouteId { .. }
+        | http.RouteConflict.InvalidPattern { .. }
+        | http.RouteConflict.BacktrackLimitExceeded { .. } => complain("the review page is broken"),
+    }
+}
+
+/// Developer command, left out of the usage text: see `tools/check_model.sh`.
+fn embed(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    try {
+        spleen.embed.run(args)?
+        0
+    } catch {
+        std.sys.IoError { .. } => complain("cannot read or write a file"),
+        spleen.vision.BadWeights.WrongSize { .. } | spleen.vision.BadWeights.WrongFormat => complain("not a Spleen model file"),
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => complain("cannot decode a photo"),
+    }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() < 4 || args[0] != "embed" {
-            std.sys.Stdio.eprintln(USAGE)
-            return 2
-        }
-        try {
-            spleen.embed.run(args.slice(1, args.len()))?
-            0
-        } catch {
-            std.sys.IoError { .. } => complain("cannot read or write a file"),
-            spleen.vision.BadWeights.WrongSize { .. } | spleen.vision.BadWeights.WrongFormat => complain("not a Spleen model file"),
-            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => complain("cannot decode a photo"),
-        }
+        if args.len() == 2 && args[0] == "review" { return review(args[1]) }
+        if args.len() >= 4 && args[0] == "embed" { return embed(args.slice(1, args.len())) }
+        std.sys.Stdio.eprintln(USAGE)
+        2
     }
 }
