@@ -1,12 +1,112 @@
+/// Turns the bytes of a photo into what Spleen compares.
 namespace spleen.picture
 
 const GREY: u8 = 127
 const MEAN: [f32; 3] = [0.48145466, 0.4578275, 0.40821073]
 const SPREAD: [f32; 3] = [0.26862954, 0.26130258, 0.27577711]
+/// Large JPEGs are decoded at a fraction of their size, but never with a long side below this.
+const LONG_SIDE: u64 = 1024
+const MAX_JPEG: u64 = 250_000_000
+/// Lower, because these are decoded at full size and take 4 bytes per pixel.
+const MAX_OTHER: u64 = 64_000_000
 
-/// Centres the picture on a grey square, shrinks it to 224 px and returns its 16 px patches,
-/// one after another, each with all red values first, then green, then blue.
-pub fn patches(source: image.Image) -> Vec<f32> fails { image.Error } {
+/// 256 bits, each saying whether a spot is brighter than its left neighbour.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Print {
+    a: u64
+    b: u64
+    c: u64
+    d: u64
+}
+
+pub fn Print.distance(p: Print, q: Print) -> u64 {
+    (p.a ^ q.a).popcount() + (p.b ^ q.b).popcount() + (p.c ^ q.c).popcount() + (p.d ^ q.d).popcount()
+}
+
+pub struct Prepared {
+    patches: Vec<f32>
+    print: Print
+    /// Pixels in the original.
+    area: u64
+    camera: bool
+}
+
+/// A PNG without whatever follows its end. Some phones leave parts of an older picture there, which
+/// `image` refuses.
+priv fn without_leftovers(bytes: [u8]) -> [u8] {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return bytes }
+    let at: u64 = 8
+    while at + 12 <= bytes.len() {
+        let length = bytes[at].to_u64() << 24 | bytes[at + 1].to_u64() << 16 | bytes[at + 2].to_u64() << 8 | bytes[at + 3].to_u64()
+        let end = at + 12 + length
+        if end > bytes.len() { break }
+        if bytes[at + 4..at + 8].starts_with(b"IEND") { return bytes[0..end] }
+        at = end
+    }
+    bytes
+}
+
+pub fn prepare(file: [u8]) -> Prepared fails { image.Error } {
+    let bytes = without_leftovers(file)
+    let caps = image.Caps { max_pixels: MAX_JPEG }
+    let .Some(header) = image.probe(bytes, caps) else { fail .Unsupported }
+    if !(header.format is .Jpeg) { caps.max_pixels = MAX_OTHER }
+    let facts = spleen.exif.read(bytes)
+    let source = if header.format is .Jpeg {
+        let long = (if header.w > header.h { header.w } else { header.h }).to_u64()
+        let eighths: u32 = 8
+        while eighths > 1 && long * (eighths / 2).to_u64() / 8 >= LONG_SIDE { eighths /= 2 }
+        image.jpeg_decode_with(bytes, caps, image.JpegOptions { scale: eighths })?
+    } else {
+        image.decode(bytes, caps)?
+    }
+    if header.has_alpha {
+        for i in 0..source.pixels.len() / 4 { source.pixels[i * 4 + 3] = 255 }
+    }
+    Prepared {
+        patches: patches(source, facts.turn)?
+        print: print(source, facts.turn)?
+        area: header.w.to_u64() * header.h.to_u64()
+        camera: facts.camera
+    }
+}
+
+/// Where the picture stored in a `w` by `h` grid with EXIF orientation `turn` has the spot shown at
+/// `x`, `y`.
+priv fn stored_at(turn: u8, w: u64, h: u64, x: u64, y: u64) -> u64 {
+    let (column, row) = match turn {
+        2 => (w - 1 - x, y),
+        3 => (w - 1 - x, h - 1 - y),
+        4 => (x, h - 1 - y),
+        5 => (y, x),
+        6 => (y, h - 1 - x),
+        7 => (w - 1 - y, h - 1 - x),
+        8 => (w - 1 - y, x),
+        _ => (x, y),
+    }
+    row * w + column
+}
+
+priv fn print(source: image.Image, turn: u8) -> Print fails { image.Error } {
+    let (w, h): (u64, u64) = if turn >= 5 { (16, 17) } else { (17, 16) }
+    let small = image.resample(source, w.to_u32(), h.to_u32(), .Lanczos)?
+    let bits: [u64; 4] = [0; 4]
+    for y in 0..16u64 {
+        let left: u32 = 0
+        for x in 0..17u64 {
+            let at = stored_at(turn, w, h, x, y) * 4
+            let grey = (small.pixels[at].to_u32() * 19595 + small.pixels[at + 1].to_u32() * 38470 + small.pixels[at + 2].to_u32() * 7471 + 32768) >> 16
+            if x > 0 && grey > left { bits[y / 4] = bits[y / 4] | 1u64 << (y % 4 * 16 + x - 1) }
+            left = grey
+        }
+    }
+    Print { a: bits[0], b: bits[1], c: bits[2], d: bits[3] }
+}
+
+/// Centres the picture on a grey square, shrinks it to 224 px, turns it the right way up and
+/// returns its 16 px patches, one after another, each with all red values first, then green, then
+/// blue.
+pub fn patches(source: image.Image, turn: u8) -> Vec<f32> fails { image.Error } {
     let width = source.w.to_u64()
     let height = source.h.to_u64()
     let side = if width > height { width } else { height }
@@ -26,7 +126,7 @@ pub fn patches(source: image.Image) -> Vec<f32> fails { image.Error } {
             for channel in 0..3u64 {
                 for y in 0..16u64 {
                     for x in 0..16u64 {
-                        let at = ((row * 16 + y) * 224 + column * 16 + x) * 4 + channel
+                        let at = stored_at(turn, 224, 224, column * 16 + x, row * 16 + y) * 4 + channel
                         out.push((small.pixels[at].to_f32() / 255.0f32 - MEAN[channel]) / SPREAD[channel])
                     }
                 }

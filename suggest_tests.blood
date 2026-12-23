@@ -1,0 +1,45 @@
+namespace spleen.suggest
+
+fn detailed(noise: u64) -> spleen.picture.Print { spleen.picture.Print { a: 0x5555_5555_5555_5555 ^ noise, b: 0x3333_3333_3333_3333, c: 0, d: 0 } }
+
+fn seen(path: str, sha: str, area: u64, print: spleen.picture.Print, camera: bool, shares: spleen.kinds.Shares) -> Seen {
+    Seen { path: path.clone(), inode: 1, bytes: 1000, modified_ns: 0, facts: .Some(Facts { sha: sha.clone(), print, area, camera, shares }) }
+}
+
+fn photo(path: str, sha: str, area: u64, print: spleen.picture.Print) -> Seen { seen(path, sha, area, print, true, spleen.kinds.Shares { photo: 1.0 }) }
+
+fn lines(move photos: Vec<Seen>) -> Vec<str> {
+    [match s.copy_of { .Some(better) => "${s.path}: copy of $better", .None => "${s.path}: ${s.kind.folder()}" } for s in suggestions(move photos)]
+}
+
+test "of several versions the largest stays, whatever the order" {
+    assert lines([photo("small", "1", 100, detailed(0)), photo("large", "2", 900, detailed(7)), photo("middle", "3", 400, detailed(1))])
+        == ["middle: copy of large", "small: copy of large"]
+}
+
+test "identical files are copies even without any detail, similar blank ones are not" {
+    let blank = spleen.picture.Print { a: 0, b: 0, c: 0, d: 0 }
+    assert lines([photo("x (1).jpg", "1", 100, blank), photo("x.jpg", "1", 100, blank), photo("other.jpg", "2", 100, blank)]) == ["x (1).jpg: copy of x.jpg"]
+}
+
+test "a photo is a copy only if it is close to the one that stays, not through a third one" {
+    // Each step changes 15 bits, so the ends are 30 apart.
+    assert lines([photo("a", "1", 900, detailed(0)), photo("b", "2", 800, detailed(0x7fff)), photo("c", "3", 700, detailed(0x3fff_ffff))]) == ["b: copy of a"]
+}
+
+test "papers and screenshots that look alike are not called copies of each other" {
+    let paper = spleen.kinds.Shares { paper: 0.9, photo: 0.1 }
+    let screen = spleen.kinds.Shares { screenshot: 0.9, photo: 0.1 }
+    assert lines([seen("1", "1", 9, detailed(0), true, paper), seen("2", "2", 8, detailed(0), true, paper),
+        seen("3", "3", 7, detailed(0), false, screen), seen("4", "4", 6, detailed(0), false, screen)]) == ["1: Papers", "2: Papers", "3: Screenshots", "4: Screenshots"]
+}
+
+test "a camera's photo of a screen is no screenshot, unless its name says so" {
+    let screen = spleen.kinds.Shares { screenshot: 0.9, photo: 0.1 }
+    assert lines([seen("tv.jpg", "1", 9, detailed(0), true, screen), seen("Pictures/ScreenShots/2.png", "2", 8, detailed(0xffff_ffff), true, screen)])
+        == ["Pictures/ScreenShots/2.png: Screenshots"]
+}
+
+test "a file that cannot be read is never suggested" {
+    assert suggestions([Seen { path: "Screenshot_1.png", inode: 1, bytes: 1, modified_ns: 0, facts: .None }]).is_empty()
+}

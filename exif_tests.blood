@@ -1,0 +1,21 @@
+namespace spleen.exif
+
+fn start_of_file(which: u64) -> Vec<u8> {
+    match which {
+        0 => b"\xff\xd8\xff\xe1",
+        1 => b"\x89PNG\r\n\x1a\n",
+        2 => b"RIFF0000WEBPEXIF",
+        3 => b"II*\0\x08\0\0\0",
+        4 => b"MM\0*\0\0\0\x08",
+        _ => [],
+    }
+}
+
+test "no input makes the reader fail" {
+    for seed in 0..20000u64 {
+        let random = std.tape.fresh(seed)
+        let bytes = start_of_file(random.pick(6))
+        for _ in 0..random.pick(60) { bytes.push(random.pick(256).to_u8()) }
+        for facts in [read(bytes), from_tiff(bytes)] { assert facts.turn >= 1 && facts.turn <= 8 }
+    }
+}

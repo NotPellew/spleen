@@ -1,0 +1,83 @@
+/// The two things Spleen needs from a photo's EXIF block: whether a camera wrote it, and which way
+/// up it is.
+namespace spleen.exif
+
+@derive(Copy, Eq, Show)
+pub struct Facts {
+    camera: bool = false
+    /// EXIF's orientation number, 1 to 8. 1 means the picture is stored the right way up.
+    turn: u8 = 1
+}
+
+const MAKE: u64 = 271
+const ORIENTATION: u64 = 274
+
+@derive(Copy)
+priv struct Tiff {
+    bytes: view [u8]
+    little: bool
+}
+
+priv fn big(bytes: [u8], at: u64, count: u64) -> Option<u64> {
+    if at + count > bytes.len() { return .None }
+    let value: u64 = 0
+    for i in 0..count { value = value << 8 | bytes[at + i].to_u64() }
+    .Some(value)
+}
+
+priv fn little(bytes: [u8], at: u64, count: u64) -> Option<u64> {
+    if at + count > bytes.len() { return .None }
+    let value: u64 = 0
+    for i in 0..count { value = value | bytes[at + i].to_u64() << (8 * i) }
+    .Some(value)
+}
+
+priv fn Tiff.number(t: Tiff, at: u64, count: u64) -> Option<u64> {
+    if t.little { little(t.bytes, at, count) } else { big(t.bytes, at, count) }
+}
+
+priv fn from_tiff(bytes: [u8]) -> Facts {
+    let facts = Facts {}
+    let t = Tiff { bytes, little: bytes.starts_with(b"II") }
+    if !t.little && !bytes.starts_with(b"MM") { return facts }
+    let .Some(start) = t.number(4, 4) else { return facts }
+    let .Some(entries) = t.number(start, 2) else { return facts }
+    for i in 0..entries {
+        let at = start + 2 + 12 * i
+        let .Some(tag) = t.number(at, 2) else { return facts }
+        if tag == MAKE { facts.camera = t.number(at + 4, 4) is .Some(length) && length > 1 }
+        if tag == ORIENTATION && t.number(at + 8, 2) is .Some(turn) && turn >= 1 && turn <= 8 { facts.turn = turn.to_u8() }
+    }
+    facts
+}
+
+/// Reads JPEG, PNG and WebP files. Anything missing or broken counts as absent.
+pub fn read(bytes: [u8]) -> Facts {
+    if bytes.starts_with(b"\xff\xd8") {
+        let at: u64 = 2
+        while big(bytes, at, 4) is .Some(segment) && segment >> 24 == 0xff {
+            let marker = segment >> 16 & 0xff
+            let end = at + 2 + (segment & 0xffff)
+            if marker == 0xda || end > bytes.len() || segment & 0xffff < 2 { break }
+            let body = bytes[at + 4..end]
+            if marker == 0xe1 && body.starts_with(b"Exif\0\0") { return from_tiff(body[6..body.len()]) }
+            at = end
+        }
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let at: u64 = 8
+        while big(bytes, at, 4) is .Some(length) && at + 12 + length <= bytes.len() {
+            if bytes[at + 4..at + 8].starts_with(b"eXIf") { return from_tiff(bytes[at + 8..at + 8 + length]) }
+            at += 12 + length
+        }
+    } else if bytes.starts_with(b"RIFF") {
+        let at: u64 = 12
+        while little(bytes, at + 4, 4) is .Some(length) && at + 8 + length <= bytes.len() {
+            if bytes[at..at + 4].starts_with(b"EXIF") {
+                let body = bytes[at + 8..at + 8 + length]
+                return from_tiff(if body.starts_with(b"Exif\0\0") { body[6..body.len()] } else { body })
+            }
+            at += 8 + length + length % 2
+        }
+    }
+    Facts {}
+}

@@ -1,6 +1,6 @@
 # Spleen: plan for version 1
 
-The spleen filters blood and clears out old cells. Written 2026-12-23. Status: steps 1 to 3 of 7 done.
+The spleen filters blood and clears out old cells. Written 2026-12-23. Status: steps 1 to 3 of 7 done, step 4 built and waiting for its test on the owner's photos.
 
 ## Goal
 
@@ -54,7 +54,7 @@ The model's text half isn't needed: the category descriptions are fixed, so thei
 ## How it works
 
 1. **Scan** (`spleen scan DIR`): reads each photo, records size, hash, date, camera and model result. Results are cached outside the photo folder, so a second scan only reads new or changed files. HEIC and broken files are counted and reported, never silently skipped.
-2. **Suggest:** the rules from `tools/prototype/analyse.py`, limited to the version 1 types.
+2. **Suggest:** the rules from `tools/prototype/analyse.py`, limited to the version 1 types, with two changes. A photo is a copy only if it is close to the version that stays, not through a third one. Papers and screenshots count as copies only if the files are identical, because different ones can look alike.
 3. **Review** (`spleen review DIR`): opens a private local page. Nothing is selected for you beyond the suggestions, and nothing moves until you press Approve.
 4. **Move:** approved files go to `DIR/Clutter/<type>/`, keeping their subfolders.
 5. **Undo:** one click, or `spleen undo DIR`, puts a whole batch back.
@@ -94,12 +94,13 @@ Each step ends with a check that has to pass before the next one starts.
 | Known bug in 0.0.19: ordinary tests don't link on Linux with GNU `ld` (upstream #59, closed) | Run them with `--release` |
 | Other compiler bugs | Report them upstream (they take issues, not outside pull requests). Keep the Python test as a second opinion on results |
 | Few people know Blood | Accepted: it's part of the point |
+| `image` refuses valid files: PNGs with leftover data after their end, and by default anything over 32 megapixels | Both handled in `picture.blood`. Every file that cannot be read is reported and tried again in the next scan |
+| Photos from chat apps have no camera data, so screenshots without a telling name rest on the model alone. On 500 public photos it wrongly saw 9 screenshots and 3 papers | Nothing moves without review |
 | Older computers | Blood's Linux build needs an Intel Haswell, AMD Zen or newer |
 | Model download, about 170 MB | Publish it with the release. Fetch it once with `curl` and check its SHA-256, because Blood's own TLS is unaudited |
 
 ## Still to check
 
-- How many of the owner's photos are HEIC. If it's many, HEIC moves up.
 - That sharing a converted copy of the model is fine. We convert OpenAI's original file, linked from its MIT-licensed CLIP repository. The repository doesn't mention the model files' licence separately. Ship its licence text with the model.
 - Whether Nextcloud's sync treats a move as a move, not as delete plus upload. Test on a few copies.
 - Trademarks and web addresses for the name Spleen. A pixel font on GitHub already uses it.

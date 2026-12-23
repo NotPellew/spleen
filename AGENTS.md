@@ -4,3 +4,4 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 
 Tests need two runs in Blood 0.0.19 on Linux: `blood test` for generated-input tests and `blood test --release` for ordinary ones. A test counts only if it ran in one of them.
 `tools/check_model.sh` proves changes to `matrix.blood`, `vision.blood` or `picture.blood`.
+`tools/check_scan.py ./spleen CACHE_DIR` (run with `uv run --script`) proves changes to scanning and suggestions, against the Python prototype.

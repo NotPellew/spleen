@@ -12,7 +12,7 @@ pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fa
     for path in args[2..args.len()] {
         let begin = std.sys.Clock.now()
         let photo = std.sys.Fs.read(path)?
-        let patches = spleen.picture.patches(image.decode(photo, image.Caps.default())?)?
+        let patches = spleen.picture.patches(image.decode(photo, image.Caps.default())?, 1)?
         prepared += std.sys.Clock.now() - begin
         for v in model.embed(patches, mut work) { out.push_u32_le(v.to_bits()) }
     }

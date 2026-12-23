@@ -1,0 +1,109 @@
+/// Decides which of the scanned photos are clutter.
+namespace spleen.suggest
+
+const CONFIDENT: f32 = 0.6
+/// Prints that differ in at most this many of 256 bits belong to the same picture.
+const SAME_PICTURE: u64 = 20
+const SCREENSHOT_NAMES: [str; 2] = ["screenshot", "bildschirmfoto"]
+
+/// What a scan learned from a photo's contents.
+@derive(std.Json)
+pub struct Facts {
+    /// SHA-256 of the whole file.
+    sha: str
+    print: spleen.picture.Print
+    area: u64
+    camera: bool
+    shares: spleen.kinds.Shares
+}
+
+/// A photo as the scan found it. `path` is relative to the library.
+@derive(std.Json)
+pub struct Seen {
+    path: str
+    inode: u64
+    bytes: u64
+    modified_ns: i64
+    /// Absent if the file cannot be read as a picture.
+    facts: Option<Facts>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Suggestion {
+    path: str
+    kind: spleen.moves.Kind
+    /// For a copy, the better version that stays.
+    copy_of: Option<str>
+}
+
+priv struct Candidate {
+    path: str
+    bytes: u64
+    facts: Facts
+}
+
+/// Best first: more pixels, then straight from a camera, then more bytes, then the shorter name.
+priv fn better_first(a: Candidate, b: Candidate) -> std.Ordering {
+    if a.facts.area != b.facts.area { return b.facts.area.cmp(a.facts.area) }
+    if a.facts.camera != b.facts.camera { return if a.facts.camera { .Less } else { .Greater } }
+    if a.bytes != b.bytes { return b.bytes.cmp(a.bytes) }
+    if a.path.len() != b.path.len() { return a.path.len().cmp(b.path.len()) }
+    a.path.cmp(b.path)
+}
+
+/// Whether the print has enough detail to recognise the picture by. Blank pages all look alike.
+priv fn has_detail(p: spleen.picture.Print) -> bool {
+    let ones = p.distance(spleen.picture.Print { a: 0, b: 0, c: 0, d: 0 })
+    ones > SAME_PICTURE && ones < 256 - SAME_PICTURE
+}
+
+priv fn own_kind(c: Candidate) -> Option<spleen.moves.Kind> {
+    for word in SCREENSHOT_NAMES {
+        if (try std.text.find_fold_from(c.path, word, 0)).ok() is .Some(_) { return .Some(.Screenshot) }
+    }
+    if c.facts.shares.paper >= CONFIDENT { return .Some(.Paper) }
+    if c.facts.shares.screenshot >= CONFIDENT && !c.facts.camera { return .Some(.Screenshot) }
+    .None
+}
+
+/// Suggestions in the order of their paths. Screenshots and papers count as copies only if the
+/// files are identical, because different ones can look alike.
+pub fn suggestions(move photos: Vec<Seen>) -> Vec<Suggestion> {
+    let ranked: Vec<Candidate> = []
+    for seen in move photos {
+        let Seen { path, bytes, facts, .. } = move seen
+        if facts is .Some(found) { ranked.push(Candidate { path, bytes, facts: found }) }
+    }
+    ranked.sort_by(better_first)
+    let out: Vec<Suggestion> = []
+    let first_with: Map<str, str> = Map.new<str, str>()
+    let kept: Vec<u64> = []
+    for i in 0..ranked.len() {
+        let c = ranked[i]
+        if first_with.get_cloned(c.facts.sha) is .Some(original) {
+            out.push(Suggestion { path: c.path.clone(), kind: .Copy, copy_of: .Some(original) })
+            continue
+        }
+        first_with.insert(c.facts.sha.clone(), c.path.clone())
+        if own_kind(c) is .Some(kind) {
+            out.push(Suggestion { path: c.path.clone(), kind, copy_of: .None })
+            continue
+        }
+        if has_detail(c.facts.print) {
+            let twin: Option<u64> = .None
+            for k in kept {
+                if ranked[k].facts.print.distance(c.facts.print) <= SAME_PICTURE {
+                    twin = .Some(k)
+                    break
+                }
+            }
+            if twin is .Some(k) {
+                out.push(Suggestion { path: c.path.clone(), kind: .Copy, copy_of: .Some(ranked[k].path.clone()) })
+                continue
+            }
+            kept.push(i)
+        }
+    }
+    out.sort_by { a, b => a.path.cmp(b.path) }
+    move out
+}

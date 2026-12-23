@@ -6,13 +6,13 @@
 /// Nothing is overwritten, and the only thing ever removed is one of two names of the same file.
 namespace spleen.moves
 
-const CLUTTER: str = "Clutter"
+pub const CLUTTER: str = "Clutter"
 
 /// Why a file counts as clutter, which decides the folder it goes to.
 @derive(std.Json, Copy, Eq, Show)
 pub enum Kind { Screenshot, Paper, Copy }
 
-priv fn Kind.folder(k: Kind) -> str {
+pub fn Kind.folder(k: Kind) -> str {
     match k {
         .Screenshot => "Screenshots",
         .Paper => "Papers",
