@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Clutter test</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.45 system-ui,sans-serif}
+body{margin:0 auto;padding:24px;max-width:1500px}
+section{margin:0 0 48px}
+h2{margin:0 0 4px}
+p{margin:0 0 14px;max-width:70ch}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
+.card{display:flex;flex-direction:column;gap:6px}
+.pick{padding:0;border:4px solid transparent;border-radius:8px;background:#8883;cursor:pointer;height:200px;overflow:hidden;position:relative}
+.pick img{width:100%;height:100%;object-fit:contain;display:block}
+.pick[aria-pressed=true]{border-color:#d33}
+.pick[aria-pressed=true]::after{content:attr(data-mark);position:absolute;inset:auto 0 0;background:#b22;color:#fff;font-weight:600;padding:4px}
+.pair{grid-column:span 2;display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.pair figure{margin:0}.pair figure img{width:100%;height:208px;object-fit:contain;background:#8883;border-radius:8px}
+small{opacity:.8}
+.done{margin-top:16px;padding:10px 18px;font:inherit;font-weight:600;cursor:pointer}
+.saved{margin-left:12px}
+</style>
+<h1>Clutter test</h1>
+<p>Clutter means: you'd move it out of your main photo timeline. Nothing here changes your photos. Click only the mistakes, then press the button under each section, even if there were none.</p>
+<main></main>
+<script>
+const text={
+duplicate:["Duplicates and near-identical shots","Left: the one it would keep. Right: the one it would move out. Click the right one if you'd want to keep both.","Keep both"],
+screenshot:["Screenshots","Click any that should stay in your timeline.","Keep"],
+document:["Papers and receipts","Click any that should stay in your timeline.","Keep"],
+meme:["Memes and forwarded pictures","Click any that should stay in your timeline.","Keep"],
+blurry:["Blurry","Click any that should stay in your timeline.","Keep"],
+kept:["Photos it would leave alone","Click any that are clutter it missed.","Clutter"]};
+const el=(tag,props={},...kids)=>{const node=Object.assign(document.createElement(tag),props);node.append(...kids);return node};
+const picture=id=>{const image=el("img",{src:`thumb/${id}`,loading:"lazy",alt:`Photo ${id}`});return image};
+const larger=id=>el("a",{href:`large/${id}`,target:"_blank",rel:"noreferrer",textContent:"Larger"});
+const load=async()=>{
+const {sections,grades}=await (await fetch("data")).json();
+for(const [name,items] of Object.entries(sections)){
+if(!items.length)continue;
+const wrong=new Set(grades[name]?.wrong??[]),[title,help,mark]=text[name];
+const status=el("span",{className:"saved",role:"status",textContent:grades[name]?"Saved":""});
+const cards=items.map(({id,keeper})=>{
+const pick=el("button",{className:"pick",type:"button"},picture(id));
+pick.dataset.mark=mark;pick.setAttribute("aria-pressed",wrong.has(id));
+pick.onclick=()=>{wrong.has(id)?wrong.delete(id):wrong.add(id);pick.setAttribute("aria-pressed",wrong.has(id));status.textContent="Not saved yet"};
+const card=el("div",{className:"card"},pick,larger(id));
+return keeper?el("div",{className:"pair"},el("figure",{},picture(keeper),larger(keeper)),card):card});
+const done=el("button",{className:"done",type:"button",textContent:"Save this section"});
+done.onclick=async()=>{const reply=await fetch(`section/${name}`,{method:"POST",body:JSON.stringify([...wrong])}).catch(()=>null);status.textContent=reply?.ok?"Saved":"Could not save, try again"};
+document.querySelector("main").append(el("section",{},el("h2",{textContent:`${title} (${items.length})`}),el("p",{textContent:help}),el("div",{className:"grid"},...cards),done,status));}};
+load();
+</script></html>

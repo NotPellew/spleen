@@ -1,0 +1,92 @@
+namespace spleen.matrix
+
+/// Columns per packed panel. Every packed matrix has a multiple of this many columns.
+pub const PANEL: u64 = 16
+
+/// Dot products of six rows with one panel, written to `out` at column `column`.
+@overflow(wrap)
+priv fn six_rows(rows: [f32], inner: u64, panel: [f32], mut out: [f32], stride: u64, column: u64)
+requires rows.len() == 6 * inner && panel.len() == PANEL * inner {
+    let zero = std.simd.f32x8.splat(0.0f32)
+    let l0 = zero; let r0 = zero; let l1 = zero; let r1 = zero; let l2 = zero; let r2 = zero
+    let l3 = zero; let r3 = zero; let l4 = zero; let r4 = zero; let l5 = zero; let r5 = zero
+    let a0 = rows[0..inner]
+    let a1 = rows[inner..2 * inner]
+    let a2 = rows[2 * inner..3 * inner]
+    let a3 = rows[3 * inner..4 * inner]
+    let a4 = rows[4 * inner..5 * inner]
+    let a5 = rows[5 * inner..6 * inner]
+    for i in 0..inner {
+        let left = std.simd.f32x8.load_slice(panel, i * PANEL)
+        let right = std.simd.f32x8.load_slice(panel, i * PANEL + 8)
+        let x = std.simd.f32x8.splat(a0[i])
+        l0 = x.fma(left, l0); r0 = x.fma(right, r0)
+        x = std.simd.f32x8.splat(a1[i])
+        l1 = x.fma(left, l1); r1 = x.fma(right, r1)
+        x = std.simd.f32x8.splat(a2[i])
+        l2 = x.fma(left, l2); r2 = x.fma(right, r2)
+        x = std.simd.f32x8.splat(a3[i])
+        l3 = x.fma(left, l3); r3 = x.fma(right, r3)
+        x = std.simd.f32x8.splat(a4[i])
+        l4 = x.fma(left, l4); r4 = x.fma(right, r4)
+        x = std.simd.f32x8.splat(a5[i])
+        l5 = x.fma(left, l5); r5 = x.fma(right, r5)
+    }
+    store_pair(l0, r0, mut out, column)
+    store_pair(l1, r1, mut out, column + stride)
+    store_pair(l2, r2, mut out, column + 2 * stride)
+    store_pair(l3, r3, mut out, column + 3 * stride)
+    store_pair(l4, r4, mut out, column + 4 * stride)
+    store_pair(l5, r5, mut out, column + 5 * stride)
+}
+
+@inline(always) @overflow(wrap)
+priv fn store_pair(left: simd<f32, 8>, right: simd<f32, 8>, mut out: [f32], at: u64) {
+    std.simd.f32x8.store_slice(left, mut out, at)
+    std.simd.f32x8.store_slice(right, mut out, at + 8)
+}
+
+@overflow(wrap)
+priv fn one_row(row: [f32], inner: u64, panel: [f32], mut out: [f32], at: u64)
+requires row.len() == inner && panel.len() == PANEL * inner {
+    let left = std.simd.f32x8.splat(0.0f32)
+    let right = left
+    for i in 0..inner {
+        let x = std.simd.f32x8.splat(row[i])
+        left = x.fma(std.simd.f32x8.load_slice(panel, i * PANEL), left)
+        right = x.fma(std.simd.f32x8.load_slice(panel, i * PANEL + 8), right)
+    }
+    store_pair(left, right, mut out, at)
+}
+
+/// Writes `a * b` to `out`, all row-major. `a` is `rows x inner`; `packed` holds the
+/// `inner x columns` matrix `b` as panels of `PANEL` columns.
+pub fn multiply(a: [f32], rows: u64, inner: u64, packed: [f32], columns: u64, mut out: [f32])
+requires columns % PANEL == 0 && a.len() == rows * inner && packed.len() == inner * columns && out.len() == rows * columns {
+    for p in 0..columns / PANEL {
+        let panel = packed[p * PANEL * inner..(p + 1) * PANEL * inner]
+        let row: u64 = 0
+        while row + 6 <= rows {
+            six_rows(a[row * inner..(row + 6) * inner], inner, panel, mut out, columns, row * columns + p * PANEL)
+            row += 6
+        }
+        while row < rows {
+            one_row(a[row * inner..(row + 1) * inner], inner, panel, mut out, row * columns + p * PANEL)
+            row += 1
+        }
+    }
+}
+
+/// `e^x` per lane, for `x` between -80 and 80. The relative error grows with `|x|` and stays under 0.1 %.
+@inline(always)
+pub fn exp_lanes(x: simd<f32, 8>) -> simd<f32, 8> {
+    let t = x * std.simd.f32x8.splat(0.00390625f32)
+    let y = t.fma(std.simd.f32x8.splat(0.0013888889f32), std.simd.f32x8.splat(0.008333333f32))
+    y = y.fma(t, std.simd.f32x8.splat(0.041666667f32))
+    y = y.fma(t, std.simd.f32x8.splat(0.16666667f32))
+    y = y.fma(t, std.simd.f32x8.splat(0.5f32))
+    y = y.fma(t, std.simd.f32x8.splat(1.0f32))
+    y = y.fma(t, std.simd.f32x8.splat(1.0f32))
+    for _ in 0..8u64 { y = y * y }
+    y
+}

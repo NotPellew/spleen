@@ -1,0 +1,103 @@
+# Spleen: plan for version 1
+
+The spleen filters blood and clears out old cells. Written 2026-12-23. Status: step 1 of 7 done.
+
+## Goal
+
+Point Spleen at a photo folder. It suggests clutter, you review it on a local page, and approved files move to a `Clutter` folder with one-click undo. An AI agent can do the same work through MCP, but can't approve a move.
+
+**In version 1:** screenshots, papers and receipts, exact copies and near-exact copies.
+
+**Not in version 1:** blurry shots, look-alike shots, memes, trips, faces, videos, HEIC photos, deleting anything, Nextcloud's own API, a native window, Windows.
+
+## Why these types
+
+From the test on 347 of the owner's photos:
+
+| Type | Suggestions that were right |
+|---|---|
+| Screenshots | 70 of 71 |
+| Papers and receipts | 18 of 20 |
+| Copies that match almost exactly | 11 of 11 |
+| Look-alike shots taken close together | 9 of 18, so left out |
+
+## Written in Blood
+
+Everything that ships is Blood, except the review page's HTML, CSS and JavaScript. No C code, OpenBLAS or ONNX Runtime.
+
+Measured on the main PC (Ryzen 7 9800X3D) with Blood 0.0.19.
+
+| Check | Result |
+|---|---|
+| Decode a 12-megapixel JPEG and shrink it to 224 px | 92 ms including startup, against 143 ms for Pillow; every pixel identical |
+| The same with a progressive JPEG | 150 ms, against 169 ms; every pixel identical |
+| Image model's core maths, Blood's own `blas.Ref` | about 1.1 s per step, about 40 s per photo: too slow |
+| The same, our own Blood routine, one core | about 0.3 s per photo |
+| The same, OpenBLAS, one core | about 0.2 s per photo |
+
+The per-photo model times above cover only the main matrix multiplications. The full model, measured in step 1, takes about 0.28 s per photo on one core. For large photos, add about 0.1 s for decoding. 10,000 photos would then take roughly 16 minutes on 4 cores: an estimate, not a measurement.
+
+### What Blood provides, and what we write
+
+| Need | Source |
+|---|---|
+| JPEG, PNG, WebP decoding and resizing | `image` |
+| Review page server | `http`, on 127.0.0.1 only, without TLS |
+| MCP messages | `jsonrpc`; we add the line-by-line stdio framing and the MCP methods |
+| Files, tasks, JSON | `std` |
+| Tests with a fake file system | `std.sys.MemFs`, `std.sys.SimFs` |
+| EXIF (date, camera, rotation) | We write a small reader; `image` ignores EXIF |
+| Image model (CLIP ViT-B/16, picture half) | We write it, starting from the routine in `matrix.blood` |
+
+The model's text half isn't needed: the category descriptions are fixed, so their numbers are computed once and shipped.
+
+## How it works
+
+1. **Scan** (`spleen scan DIR`): reads each photo, records size, hash, date, camera and model result. Results are cached outside the photo folder, so a second scan only reads new or changed files. HEIC and broken files are counted and reported, never silently skipped.
+2. **Suggest:** the rules from `tools/prototype/analyse.py`, limited to the version 1 types.
+3. **Review** (`spleen review DIR`): opens a private local page. Nothing is selected for you beyond the suggestions, and nothing moves until you press Approve.
+4. **Move:** approved files go to `DIR/Clutter/<type>/`, keeping their subfolders.
+5. **Undo:** one click, or `spleen undo DIR`, puts a whole batch back.
+6. **Agent** (`spleen mcp DIR`): tools to scan, read progress, list suggestions, drop suggestions, and ask for a review, which opens the page on your screen.
+
+## Safety rules
+
+- **Never delete.** The only removal is the old name of a file already linked at its new place.
+- **Never overwrite.** A move is a hard link, which fails if the target exists, followed by removing the old name. If the folder's file system has no hard links, Spleen refuses to move anything and says so.
+- **Journal first.** Each batch is written and flushed to a plain log file before the first move. After a crash, the next start finishes or reverts the batch. A log is simpler to recover than `bsqlite`, which is days old.
+- **Check before moving.** A file that changed since the scan is skipped and reported.
+- **Stay inside the folder.** Symlinks are not followed.
+- **No approval tool for agents.** MCP has none, and never returns the page's private link. This stops mistakes, not a hostile agent: one with shell access as you can move files without Spleen.
+- **Pictures stay local.** The agent gets file names, types and scores, never pixels. File names do reach the agent's provider.
+
+## Order of work
+
+Each step ends with a check that has to pass before the next one starts.
+
+1. **Prove the model.** Write the picture half of CLIP in Blood. *Pass:* for at least 50 public test images, results match ONNX Runtime with similarity of 0.999 or more, at 1 s per photo or less on one core.
+   *Result, 2026-12-23:* passed. 60 COCO photos, lowest similarity 0.999999, 278 ms per photo on one core. Rerun with `tools/check_model.sh`.
+2. **Prove the plumbing.** A tiny page served by `http`, and a tiny MCP server that Claude Code connects to. *Pass:* both work from a separate project on Linux.
+3. **Moves and undo.** Built before any suggestion can use them. *Pass:* generated tests with random folders, name clashes and a crash at every step never lose or overwrite a file.
+4. **Scan and suggest.** *Pass:* on a fresh sample of the owner's photos, at least 95% of screenshot and copy suggestions and 85% of paper suggestions are right.
+5. **Review page.** Reuse the test's page, with Approve and Undo. *Pass:* a full scan, approve and undo in a real browser leaves the folder exactly as it was.
+6. **MCP.** *Pass:* Claude Code runs a cleanup up to the review page, and a direct attempt to move files through MCP is refused.
+7. **Release.** README, demo and a Linux x86-64 download. The owner uses it on a real folder first.
+
+## Risks
+
+| Risk | What we do |
+|---|---|
+| Blood is pre-alpha, its repo is 11 days old, and it breaks compatibility freely | Pin 0.0.19. Upgrade only on purpose, with the full checks |
+| Its ownership checker accepts some unsafe programs | No `Unsafe` and no C code in Spleen. File safety rests on the journal and tests, not on the compiler |
+| Known bug in 0.0.19: ordinary tests don't link on Linux with GNU `ld` (upstream #59, closed) | Run them with `--release` |
+| Other compiler bugs | Report them upstream (they take issues, not outside pull requests). Keep the Python test as a second opinion on results |
+| Few people know Blood | Accepted: it's part of the point |
+| Older computers | Blood's Linux build needs an Intel Haswell, AMD Zen or newer |
+| Model download, about 170 MB | Publish it with the release. Fetch it once with `curl` and check its SHA-256, because Blood's own TLS is unaudited |
+
+## Still to check
+
+- How many of the owner's photos are HEIC. If it's many, HEIC moves up.
+- The licence of the CLIP weights, before publishing a converted copy. OpenAI's CLIP repository is MIT, but the Hugging Face page we download from states no licence.
+- Whether Nextcloud's sync treats a move as a move, not as delete plus upload. Test on a few copies.
+- Trademarks and web addresses for the name Spleen. A pixel font on GitHub already uses it.

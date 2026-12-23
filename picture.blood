@@ -1,0 +1,37 @@
+namespace spleen.picture
+
+const GREY: u8 = 127
+const MEAN: [f32; 3] = [0.48145466, 0.4578275, 0.40821073]
+const SPREAD: [f32; 3] = [0.26862954, 0.26130258, 0.27577711]
+
+/// Centres the picture on a grey square, shrinks it to 224 px and returns its 16 px patches,
+/// one after another, each with all red values first, then green, then blue.
+pub fn patches(source: image.Image) -> Vec<f32> fails { image.Error } {
+    let width = source.w.to_u64()
+    let height = source.h.to_u64()
+    let side = if width > height { width } else { height }
+    let square: Vec<u8> = Vec.with_capacity<u8>(side * side * 4)
+    square.resize_u8(side * side * 4, GREY)
+    let left = (side - width) / 2
+    let top = (side - height) / 2
+    for y in 0..height {
+        let to = ((top + y) * side + left) * 4
+        let _ = std.slice.copy_from<u8>(mut square[to..to + width * 4], source.pixels[y * width * 4..(y + 1) * width * 4])
+    }
+    for i in 0..side * side { square[i * 4 + 3] = 255 }
+    let small = image.resample(image.Image { w: side.to_u32(), h: side.to_u32(), pixels: move square }, 224, 224, .Bicubic)?
+    let out: Vec<f32> = Vec.with_capacity<f32>(224 * 224 * 3)
+    for row in 0..14u64 {
+        for column in 0..14u64 {
+            for channel in 0..3u64 {
+                for y in 0..16u64 {
+                    for x in 0..16u64 {
+                        let at = ((row * 16 + y) * 224 + column * 16 + x) * 4 + channel
+                        out.push((small.pixels[at].to_f32() / 255.0f32 - MEAN[channel]) / SPREAD[channel])
+                    }
+                }
+            }
+        }
+    }
+    move out
+}

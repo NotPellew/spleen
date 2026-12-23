@@ -1,0 +1,245 @@
+/// The image half of CLIP ViT-B/16: a 224 px square picture in, a unit vector out.
+namespace spleen.vision
+
+pub const SIDE: u64 = 224
+pub const VECTOR: u64 = 512
+const MAGIC: [u8; 8] = b"SPLEEN01"
+const PATCH: u64 = 16
+const GRID: u64 = 14
+const PATCHES: u64 = 196
+const TOKENS: u64 = 197
+/// `TOKENS` rounded up to a whole number of panels.
+const PADDED: u64 = 208
+const WIDTH: u64 = 768
+const WIDE: u64 = 3072
+const HEADS: u64 = 12
+const HEAD: u64 = 64
+const LAYERS: u64 = 12
+const VALUES: u64 = 86_192_640
+
+@derive(Copy)
+pub enum BadWeights {
+    WrongSize { bytes: u64 }
+    WrongFormat
+}
+
+priv struct Linear {
+    inputs: u64
+    outputs: u64
+    weight: Vec<f32>
+    bias: Vec<f32>
+}
+
+priv struct Norm {
+    scale: Vec<f32>
+    bias: Vec<f32>
+}
+
+priv struct Layer {
+    before_attention: Norm
+    query: Linear
+    key: Linear
+    value: Linear
+    merge: Linear
+    before_mlp: Norm
+    widen: Linear
+    narrow: Linear
+}
+
+pub struct Model {
+    priv patch: Vec<f32>
+    priv class: Vec<f32>
+    priv position: Vec<f32>
+    priv first: Norm
+    priv layers: Vec<Layer>
+    priv last: Norm
+    priv projection: Vec<f32>
+}
+
+priv struct Reader {
+    bytes: view [u8]
+    at: u64
+}
+
+priv fn Reader.take(mut r: Reader, count: u64) -> Vec<f32> {
+    let half = r.bytes[r.at..r.at + 2 * count]
+    let out: Vec<f32> = Vec.filled<f32>(count, 0.0f32)
+    for i in 0..count {
+        out[i] = std.f16.from_bits(half[2 * i].to_u16() | half[2 * i + 1].to_u16() << 8).to_f32()
+    }
+    r.at += 2 * count
+    move out
+}
+
+priv fn Reader.linear(mut r: Reader, inputs: u64, outputs: u64) -> Linear {
+    Linear { inputs, outputs, weight: r.take(inputs * outputs), bias: r.take(outputs) }
+}
+
+priv fn Reader.norm(mut r: Reader) -> Norm { Norm { scale: r.take(WIDTH), bias: r.take(WIDTH) } }
+
+priv fn Reader.layer(mut r: Reader) -> Layer {
+    Layer {
+        before_attention: r.norm()
+        query: r.linear(WIDTH, WIDTH)
+        key: r.linear(WIDTH, WIDTH)
+        value: r.linear(WIDTH, WIDTH)
+        merge: r.linear(WIDTH, WIDTH)
+        before_mlp: r.norm()
+        widen: r.linear(WIDTH, WIDE)
+        narrow: r.linear(WIDE, WIDTH)
+    }
+}
+
+/// Reads the file `tools/convert_weights.py` writes.
+pub fn Model.from_bytes(bytes: [u8]) -> Model fails { BadWeights } {
+    if bytes.len() != MAGIC.len() + 2 * VALUES { fail .WrongSize(bytes.len()) }
+    if !bytes.starts_with(MAGIC) { fail .WrongFormat }
+    let r = Reader { bytes, at: MAGIC.len() }
+    Model {
+        patch: r.take(WIDTH * WIDTH)
+        class: r.take(WIDTH)
+        position: r.take(TOKENS * WIDTH)
+        first: r.norm()
+        layers: [r.layer() for _ in 0..LAYERS]
+        last: r.norm()
+        projection: r.take(WIDTH * VECTOR)
+    }
+}
+
+priv fn Linear.apply(l: Linear, x: [f32], mut out: [f32]) {
+    let rows = x.len() / l.inputs
+    spleen.matrix.multiply(x, rows, l.inputs, l.weight, l.outputs, mut out)
+    for row in 0..rows { add(mut out[row * l.outputs..(row + 1) * l.outputs], l.bias) }
+}
+
+priv fn add(mut to: [f32], from: [f32]) requires to.len() == from.len() {
+    for i in 0..from.len() { to[i] += from[i] }
+}
+
+priv fn Norm.apply(n: Norm, x: [f32], mut out: [f32]) requires x.len() == out.len() {
+    for row in 0..x.len() / WIDTH {
+        let from = x[row * WIDTH..(row + 1) * WIDTH]
+        let sum = std.simd.f32x8.splat(0.0f32)
+        let squares = sum
+        for i in 0..WIDTH / 8 { sum = sum + std.simd.f32x8.load_slice(from, i * 8) }
+        let mean = sum.reduce_add() / 768.0f32
+        let center = std.simd.f32x8.splat(mean)
+        for i in 0..WIDTH / 8 {
+            let d = std.simd.f32x8.load_slice(from, i * 8) - center
+            squares = d.fma(d, squares)
+        }
+        let factor = 1.0f32 / (squares.reduce_add() / 768.0f32 + 0.00001f32).sqrt()
+        for i in 0..WIDTH { out[row * WIDTH + i] = (from[i] - mean) * factor * n.scale[i] + n.bias[i] }
+    }
+}
+
+/// `x * sigmoid(1.702 x)`, the activation CLIP was trained with.
+priv fn quick_gelu(mut xs: [f32]) requires xs.len() % 8 == 0 {
+    let one = std.simd.f32x8.splat(1.0f32)
+    for i in 0..xs.len() / 8 {
+        let x = std.simd.f32x8.load_slice(xs, i * 8)
+        let power = (x * std.simd.f32x8.splat(-1.702f32)).clamp(-80.0f32, 80.0f32)
+        std.simd.f32x8.store_slice(x / (one + spleen.matrix.exp_lanes(power)), mut xs, i * 8)
+    }
+}
+
+/// Turns the first `TOKENS` scores of a row into weights that sum to 1 and clears its padding.
+priv fn softmax(mut row: [f32]) requires row.len() == PADDED {
+    for i in TOKENS..PADDED { row[i] = std.f32.NEG_INFINITY }
+    let top = std.simd.f32x8.load_slice(row, 0)
+    for i in 1..PADDED / 8 { top = top.max(std.simd.f32x8.load_slice(row, i * 8)) }
+    let highest = std.simd.f32x8.splat(top.reduce_max())
+    let total = std.simd.f32x8.splat(0.0f32)
+    for i in 0..PADDED / 8 {
+        let e = spleen.matrix.exp_lanes((std.simd.f32x8.load_slice(row, i * 8) - highest).clamp(-80.0f32, 0.0f32))
+        std.simd.f32x8.store_slice(e, mut row, i * 8)
+    }
+    for i in TOKENS..PADDED { row[i] = 0.0 }
+    for i in 0..PADDED / 8 { total = total + std.simd.f32x8.load_slice(row, i * 8) }
+    let factor = 1.0f32 / total.reduce_add()
+    for i in 0..PADDED { row[i] *= factor }
+}
+
+/// Working memory for one picture at a time, reused between pictures.
+pub struct Workspace {
+    priv x: Vec<f32>
+    priv normed: Vec<f32>
+    priv query: Vec<f32>
+    priv key: Vec<f32>
+    priv value: Vec<f32>
+    priv mixed: Vec<f32>
+    priv wide: Vec<f32>
+    priv head_query: Vec<f32>
+    priv head_key: Vec<f32>
+    priv head_value: Vec<f32>
+    priv scores: Vec<f32>
+    priv head_mixed: Vec<f32>
+}
+
+pub fn Workspace.new() -> Workspace {
+    Workspace {
+        x: Vec.filled<f32>(TOKENS * WIDTH, 0.0f32)
+        normed: Vec.filled<f32>(TOKENS * WIDTH, 0.0f32)
+        query: Vec.filled<f32>(TOKENS * WIDTH, 0.0f32)
+        key: Vec.filled<f32>(TOKENS * WIDTH, 0.0f32)
+        value: Vec.filled<f32>(TOKENS * WIDTH, 0.0f32)
+        mixed: Vec.filled<f32>(TOKENS * WIDTH, 0.0f32)
+        wide: Vec.filled<f32>(TOKENS * WIDE, 0.0f32)
+        head_query: Vec.filled<f32>(TOKENS * HEAD, 0.0f32)
+        head_key: Vec.filled<f32>(HEAD * PADDED, 0.0f32)
+        head_value: Vec.filled<f32>(PADDED * HEAD, 0.0f32)
+        scores: Vec.filled<f32>(TOKENS * PADDED, 0.0f32)
+        head_mixed: Vec.filled<f32>(TOKENS * HEAD, 0.0f32)
+    }
+}
+
+priv fn attend(l: Layer, mut w: Workspace) {
+    l.query.apply(w.normed, mut w.query)
+    l.key.apply(w.normed, mut w.key)
+    l.value.apply(w.normed, mut w.value)
+    for i in 0..TOKENS * WIDTH { w.query[i] *= 0.125f32 }
+    for head in 0..HEADS {
+        let start = head * HEAD
+        for token in 0..TOKENS {
+            let from = token * WIDTH + start
+            for i in 0..HEAD {
+                w.head_query[token * HEAD + i] = w.query[from + i]
+                w.head_key[token / 16 * 16 * HEAD + i * 16 + token % 16] = w.key[from + i]
+                w.head_value[i / 16 * 16 * PADDED + token * 16 + i % 16] = w.value[from + i]
+            }
+        }
+        spleen.matrix.multiply(w.head_query, TOKENS, HEAD, w.head_key, PADDED, mut w.scores)
+        for token in 0..TOKENS { softmax(mut w.scores[token * PADDED..(token + 1) * PADDED]) }
+        spleen.matrix.multiply(w.scores, TOKENS, PADDED, w.head_value, HEAD, mut w.head_mixed)
+        for token in 0..TOKENS {
+            for i in 0..HEAD { w.mixed[token * WIDTH + start + i] = w.head_mixed[token * HEAD + i] }
+        }
+    }
+}
+
+/// The unit vector for a picture given as `picture.squared` returns it.
+pub fn Model.embed(m: Model, patches: [f32], mut w: Workspace) -> Vec<f32> requires patches.len() == PATCHES * WIDTH {
+    spleen.matrix.multiply(patches, PATCHES, WIDTH, m.patch, WIDTH, mut w.normed[WIDTH..TOKENS * WIDTH])
+    for i in 0..WIDTH { w.normed[i] = m.class[i] }
+    add(mut w.normed, m.position)
+    m.first.apply(w.normed, mut w.x)
+    for l in m.layers {
+        l.before_attention.apply(w.x, mut w.normed)
+        attend(l, mut w)
+        l.merge.apply(w.mixed, mut w.normed)
+        add(mut w.x, w.normed)
+        l.before_mlp.apply(w.x, mut w.normed)
+        l.widen.apply(w.normed, mut w.wide)
+        quick_gelu(mut w.wide)
+        l.narrow.apply(w.wide, mut w.normed)
+        add(mut w.x, w.normed)
+    }
+    m.last.apply(w.x[0..WIDTH], mut w.normed[0..WIDTH])
+    let out: Vec<f32> = Vec.filled<f32>(VECTOR, 0.0f32)
+    spleen.matrix.multiply(w.normed[0..WIDTH], 1, WIDTH, m.projection, VECTOR, mut out)
+    let length: f32 = 0.0
+    for v in out { length += v * v }
+    length = length.sqrt()
+    for i in 0..VECTOR { out[i] /= length }
+    move out
+}

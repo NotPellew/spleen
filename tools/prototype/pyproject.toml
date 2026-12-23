@@ -1,0 +1,5 @@
+[project]
+name = "photo-clutter-test"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = ["numpy", "onnxruntime", "pillow", "pillow-heif", "tokenizers<1"]
