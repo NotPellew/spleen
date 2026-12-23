@@ -14,17 +14,20 @@ from pathlib import Path
 import numpy as np
 import torch
 
-URL = "https://huggingface.co/openai/clip-vit-base-patch16/resolve/57c216476eefef5ab752ec549e440a49ae4ae5f3/pytorch_model.bin"
+SHA256 = "5806e77cd80f8b59890b7e101eabd078d9fb84e6937f9e85e4ecb61988df416f"
+URL = f"https://openaipublic.azureedge.net/clip/models/{SHA256}/ViT-B-16.pt"
 MAGIC = b"SPLEEN01"
 PANEL = 16
 
 target = Path(sys.argv[1])
-source = target.with_suffix(".bin")
+source = target.with_suffix(".pt")
 if not source.exists():
     partial = source.with_suffix(".part")
     urllib.request.urlretrieve(URL, partial)
     partial.rename(source)
-state = {name.removeprefix("vision_model."): value.numpy() for name, value in torch.load(source, map_location="cpu", weights_only=True).items()}
+if hashlib.sha256(source.read_bytes()).hexdigest() != SHA256:
+    raise SystemExit(f"{source} is not OpenAI's file")
+state = {name.removeprefix("visual."): value.float().numpy() for name, value in torch.jit.load(source, map_location="cpu").state_dict().items() if name.startswith("visual.")}
 
 
 def panels(matrix: np.ndarray) -> np.ndarray:
@@ -40,15 +43,18 @@ def norm(name: str) -> list[np.ndarray]:
     return [state[f"{name}.weight"], state[f"{name}.bias"]]
 
 
-patches = state["embeddings.patch_embedding.weight"].reshape(768, 768).T
-parts = [panels(patches), state["embeddings.class_embedding"], state["embeddings.position_embedding.weight"], *norm("pre_layrnorm")]
+patches = state["conv1.weight"].reshape(768, 768).T
+parts = [panels(patches), state["class_embedding"], state["positional_embedding"], *norm("ln_pre")]
 for number in range(12):
-    layer = f"encoder.layers.{number}"
-    parts += norm(f"{layer}.layer_norm1")
-    for name in ("q_proj", "k_proj", "v_proj", "out_proj"):
-        parts += linear(f"{layer}.self_attn.{name}")
-    parts += norm(f"{layer}.layer_norm2") + linear(f"{layer}.mlp.fc1") + linear(f"{layer}.mlp.fc2")
-parts += norm("post_layernorm") + [panels(state["visual_projection.weight"].T)]
+    block = f"transformer.resblocks.{number}"
+    parts += norm(f"{block}.ln_1")
+    weights = np.split(state[f"{block}.attn.in_proj_weight"], 3)
+    biases = np.split(state[f"{block}.attn.in_proj_bias"], 3)
+    for weight, bias in zip(weights, biases):
+        parts += [panels(weight.T), bias]
+    parts += linear(f"{block}.attn.out_proj")
+    parts += norm(f"{block}.ln_2") + linear(f"{block}.mlp.c_fc") + linear(f"{block}.mlp.c_proj")
+parts += norm("ln_post") + [panels(state["proj"])]
 values = np.concatenate([part.ravel() for part in parts])
 data = MAGIC + values.astype("<f2").tobytes()
 target.write_bytes(data)

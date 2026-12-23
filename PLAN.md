@@ -4,7 +4,7 @@ The spleen filters blood and clears out old cells. Written 2026-12-23. Status: s
 
 ## Goal
 
-Point Spleen at a photo folder. It suggests clutter, you review it on a local page, and approved files move to a `Clutter` folder with one-click undo. An AI agent can do the same work through MCP, but can't approve a move.
+Point Spleen at a photo folder. It suggests clutter, you review it on a local page, and approved files move to a `Clutter` folder with one-click undo. An AI agent can do the same work through the command line, but there is no command to approve a move.
 
 **In version 1:** screenshots, papers and receipts, exact copies and near-exact copies.
 
@@ -43,7 +43,7 @@ The per-photo model times above cover only the main matrix multiplications. The 
 |---|---|
 | JPEG, PNG, WebP decoding and resizing | `image` |
 | Review page server | `http`, on 127.0.0.1 only, without TLS |
-| MCP messages | `jsonrpc`; we add the line-by-line stdio framing and the MCP methods |
+| Command line | `cli` |
 | Files, tasks, JSON | `std` |
 | Tests with a fake file system | `std.sys.MemFs`, `std.sys.SimFs` |
 | EXIF (date, camera, rotation) | We write a small reader; `image` ignores EXIF |
@@ -58,7 +58,7 @@ The model's text half isn't needed: the category descriptions are fixed, so thei
 3. **Review** (`spleen review DIR`): opens a private local page. Nothing is selected for you beyond the suggestions, and nothing moves until you press Approve.
 4. **Move:** approved files go to `DIR/Clutter/<type>/`, keeping their subfolders.
 5. **Undo:** one click, or `spleen undo DIR`, puts a whole batch back.
-6. **Agent** (`spleen mcp DIR`): tools to scan, read progress, list suggestions, drop suggestions, and ask for a review, which opens the page on your screen.
+6. **Agent:** uses the same commands as you: `scan`, `list` and `drop` for suggestions, `review` to open the page on your screen, and `undo`. `--json` prints results for programs, and `--help` explains everything an agent needs. No MCP server: any agent with a shell can use Spleen without setup, and nothing sits in its context until it's needed.
 
 ## Safety rules
 
@@ -67,7 +67,7 @@ The model's text half isn't needed: the category descriptions are fixed, so thei
 - **Journal first.** Each batch is written and flushed to a plain log file before the first move. After a crash, the next start finishes or reverts the batch. A log is simpler to recover than `bsqlite`, which is days old.
 - **Check before moving.** A file that changed since the scan is skipped and reported.
 - **Stay inside the folder.** Symlinks are not followed.
-- **No approval tool for agents.** MCP has none, and never returns the page's private link. This stops mistakes, not a hostile agent: one with shell access as you can move files without Spleen.
+- **Approval only on the page.** There is no approve command, and `review` never prints the page's private link. This stops mistakes, not a hostile agent: one with your shell can move files without Spleen.
 - **Pictures stay local.** The agent gets file names, types and scores, never pixels. File names do reach the agent's provider.
 
 ## Order of work
@@ -76,11 +76,11 @@ Each step ends with a check that has to pass before the next one starts.
 
 1. **Prove the model.** Write the picture half of CLIP in Blood. *Pass:* for at least 50 public test images, results match ONNX Runtime with similarity of 0.999 or more, at 1 s per photo or less on one core.
    *Result, 2026-12-23:* passed. 60 COCO photos, lowest similarity 0.999999, 278 ms per photo on one core. Rerun with `tools/check_model.sh`.
-2. **Prove the plumbing.** A tiny page served by `http`, and a tiny MCP server that Claude Code connects to. *Pass:* both work from a separate project on Linux.
+2. **Prove the plumbing.** A tiny page served by `http`, opened in the browser by a `spleen` command. *Pass:* it works on Linux from this repository, and requests without the private link are refused.
 3. **Moves and undo.** Built before any suggestion can use them. *Pass:* generated tests with random folders, name clashes and a crash at every step never lose or overwrite a file.
 4. **Scan and suggest.** *Pass:* on a fresh sample of the owner's photos, at least 95% of screenshot and copy suggestions and 85% of paper suggestions are right.
 5. **Review page.** Reuse the test's page, with Approve and Undo. *Pass:* a full scan, approve and undo in a real browser leaves the folder exactly as it was.
-6. **MCP.** *Pass:* Claude Code runs a cleanup up to the review page, and a direct attempt to move files through MCP is refused.
+6. **Agent use.** `--json` and `--help`. *Pass:* Claude Code, told only that `spleen` is installed, runs a cleanup up to the review page, and no command lets it approve.
 7. **Release.** README, demo and a Linux x86-64 download. The owner uses it on a real folder first.
 
 ## Risks
@@ -98,6 +98,6 @@ Each step ends with a check that has to pass before the next one starts.
 ## Still to check
 
 - How many of the owner's photos are HEIC. If it's many, HEIC moves up.
-- The licence of the CLIP weights, before publishing a converted copy. OpenAI's CLIP repository is MIT, but the Hugging Face page we download from states no licence.
+- That sharing a converted copy of the model is fine. We convert OpenAI's original file, linked from its MIT-licensed CLIP repository. The repository doesn't mention the model files' licence separately. Ship its licence text with the model.
 - Whether Nextcloud's sync treats a move as a move, not as delete plus upload. Test on a few copies.
 - Trademarks and web addresses for the name Spleen. A pixel font on GitHub already uses it.
