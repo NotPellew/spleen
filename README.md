@@ -21,4 +21,5 @@ Needs Blood 0.0.19, Clang 16 or newer, and `uv` for the developer tools.
 | `vision.blood` | The image half of CLIP ViT-B/16 |
 | `picture.blood` | Turns a photo into the model's input |
 | `review.blood` | The private review page |
+| `moves.blood` | Moves files, survives crashes, undoes moves. Not reachable from the command line yet |
 | `tools/prototype/` | The Python test the plan is based on, kept to check results against |

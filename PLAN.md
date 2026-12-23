@@ -1,6 +1,6 @@
 # Spleen: plan for version 1
 
-The spleen filters blood and clears out old cells. Written 2026-12-23. Status: steps 1 and 2 of 7 done.
+The spleen filters blood and clears out old cells. Written 2026-12-23. Status: steps 1 to 3 of 7 done.
 
 ## Goal
 
@@ -64,7 +64,7 @@ The model's text half isn't needed: the category descriptions are fixed, so thei
 
 - **Never delete.** The only removal is the old name of a file already linked at its new place.
 - **Never overwrite.** A move is a hard link, which fails if the target exists, followed by removing the old name. If the folder's file system has no hard links, Spleen refuses to move anything and says so.
-- **Journal first.** Each batch is written and flushed to a plain log file before the first move. After a crash, the next start finishes or reverts the batch. A log is simpler to recover than `bsqlite`, which is days old.
+- **Journal first.** Each batch is written and flushed to a plain log file before the first move. All new names are flushed to disk before any old name is removed. After a crash, the next start finishes the batch. A log is simpler to recover than `bsqlite`, which is days old.
 - **Check before moving.** A file that changed since the scan is skipped and reported.
 - **Stay inside the folder.** Symlinks are not followed.
 - **Approval only on the page.** There is no approve command, and `review` never prints the page's private link. The link the browser is started with shows up in the process list, so it works once and leads to a second, secret address. This stops mistakes, not a hostile agent: one with your shell can move files without Spleen.
@@ -79,6 +79,7 @@ Each step ends with a check that has to pass before the next one starts.
 2. **Prove the plumbing.** A tiny page served by `http`, opened in the browser by a `spleen` command. *Pass:* it works on Linux from this repository, and requests without the private link are refused.
    *Result, 2026-12-23:* passed in headless Chrome.
 3. **Moves and undo.** Built before any suggestion can use them. *Pass:* generated tests with random folders, name clashes and a crash at every step never lose or overwrite a file.
+   *Result, 2026-12-23:* passed, against a simulated disk that loses power before and after every change (and again during recovery), 2,000 random interference runs, and the real disk. Eleven deliberate breaks of the code are each caught by a test. Not tested: killing a real process, which needs step 5's Approve button, and another program changing a file in the instant between the last check and the removal.
 4. **Scan and suggest.** *Pass:* on a fresh sample of the owner's photos, at least 95% of screenshot and copy suggestions and 85% of paper suggestions are right.
 5. **Review page.** Reuse the test's page, with Approve and Undo. *Pass:* a full scan, approve and undo in a real browser leaves the folder exactly as it was.
 6. **Agent use.** `--json` and `--help`. *Pass:* Claude Code, told only that `spleen` is installed, runs a cleanup up to the review page, and no command lets it approve.

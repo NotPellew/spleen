@@ -1,0 +1,391 @@
+/// Moves files inside a library folder and puts them back.
+///
+/// Every batch is recorded on disk before its first file is touched. Files are then linked at their
+/// new place, those links are flushed, and only then are the old names removed. A crash at any point
+/// leaves every file under at least one of its two names, and `Library.recover` finishes the batch.
+/// Nothing is overwritten, and the only thing ever removed is one of two names of the same file.
+namespace spleen.moves
+
+const CLUTTER: str = "Clutter"
+
+/// Why a file counts as clutter, which decides the folder it goes to.
+@derive(std.Json, Copy, Eq, Show)
+pub enum Kind { Screenshot, Paper, Copy }
+
+priv fn Kind.folder(k: Kind) -> str {
+    match k {
+        .Screenshot => "Screenshots",
+        .Paper => "Papers",
+        .Copy => "Copies",
+    }
+}
+
+/// One file going from one place to another. Both are inside the library and relative to it, which
+/// `Library.plan` and `Library.load` make sure of. The other fields describe the file as approved.
+@derive(std.Json, Eq, Show)
+pub struct Transfer {
+    priv from: str
+    priv to: str
+    priv inode: u64
+    priv bytes: u64
+    priv modified_ns: i64
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Outcome {
+    Moved
+    /// The file is not what was approved any more.
+    Changed
+    Missing
+    /// Something else already has the target name.
+    Taken
+    /// The file system does not allow it, for example because it has no hard links.
+    Refused
+}
+
+pub struct Handled {
+    transfer: Transfer
+    outcome: Outcome
+}
+
+@derive(std.Json, Copy, Eq, Show)
+priv enum Stage { Applying, Applied, Undoing }
+
+@derive(std.Json)
+priv struct Batch {
+    stage: Stage
+    transfers: Vec<Transfer>
+}
+
+pub enum Problem {
+    /// Another Spleen is working on this library.
+    Busy
+    /// A record is unreadable or names a place outside the library. Nothing was touched.
+    Damaged { record: str }
+    NothingToUndo
+}
+
+/// A folder of photos, and the folder outside it where Spleen keeps its records.
+pub struct Library {
+    root: str
+    records: str
+}
+
+priv fn look(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        .Some(std.sys.Fs.lstat(path)?)
+    } catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound | .NotDir => .None,
+        e => fail e,
+    }
+}
+
+priv fn is_same_file(a: std.sys.Stat, b: std.sys.Stat) -> bool {
+    a.kind is .File && b.kind is .File && a.inode == b.inode && a.inode_hi == b.inode_hi && a.dev == b.dev
+}
+
+priv fn is_as_approved(st: std.sys.Stat, t: Transfer) -> bool {
+    st.kind is .File && st.inode == t.inode && st.len == t.bytes && st.modified.ns == t.modified_ns
+}
+
+/// Whether `place` names something strictly inside the library, without any detours.
+priv fn is_inside(place: str) -> bool {
+    for part in place.split("/") {
+        if part.is_empty() || part == "." || part == ".." || part.contains("\0") { return false }
+    }
+    true
+}
+
+priv fn are_inside(transfers: Vec<Transfer>) -> bool {
+    for t in transfers {
+        if !is_inside(t.from) || !is_inside(t.to) { return false }
+    }
+    true
+}
+
+/// The folders between the library and `place`, outermost first.
+priv fn folders_above(place: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..place.len() {
+        if place.byte(i) == '/' { out.push(place[0..i].clone()) }
+    }
+    move out
+}
+
+priv fn Library.at(l: Library, place: str) -> str { std.path.join(l.root, place) }
+
+/// Whether every existing folder above `place` is a real folder and not a symbolic link.
+priv fn Library.has_real_folders(l: Library, place: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in folders_above(place) {
+        match look(l.at(folder))? {
+            .None => return true,
+            .Some(st) => if !(st.kind is .Dir) { return false },
+        }
+    }
+    true
+}
+
+/// Whether both names exist, lead to the same file, and sit in different folders. Two paths to one
+/// single name would look like the same file too, and removing it would lose the file.
+priv fn Library.has_both_names(l: Library, t: Transfer) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(from) = look(l.at(t.from))? else { return false }
+    let .Some(to) = look(l.at(t.to))? else { return false }
+    if !is_same_file(from, to) { return false }
+    let from_folder = std.sys.Fs.lstat(l.at(folder_of(t.from)))?
+    let to_folder = std.sys.Fs.lstat(l.at(folder_of(t.to)))?
+    from_folder.inode != to_folder.inode || from_folder.dev != to_folder.dev
+}
+
+/// The folder holding `place`, or "" for the library itself.
+priv fn folder_of(place: str) -> str { std.path.parent(place) ?? "" }
+
+/// Gives the file its new name beside the old one. `Moved` means that both names, or only the new
+/// one, now lead to the approved file.
+priv fn Library.link(l: Library, t: Transfer) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !l.has_real_folders(t.from)? || !l.has_real_folders(t.to)? { return .Refused }
+    let target = look(l.at(t.to))?
+    let .Some(source) = look(l.at(t.from))? else {
+        if target is .Some(st) && st.kind is .File && st.inode == t.inode { return .Moved }
+        return .Missing
+    }
+    if target is .Some(_) {
+        if !l.has_both_names(t)? { return .Taken }
+        if is_as_approved(source, t) { return .Moved }
+        std.sys.Fs.remove(l.at(t.to))?
+        return .Changed
+    }
+    if !is_as_approved(source, t) { return .Changed }
+    try {
+        std.sys.Fs.make_dir_all(l.at(folder_of(t.to)))?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(l.at(t.from)), std.path.OsPath.from_str(l.at(t.to)))?
+        .Moved
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .Exists { .Taken } else { .Refused },
+    }
+}
+
+/// Removes the old name once the new one is safely on disk.
+priv fn Library.unlink(l: Library, t: Transfer) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
+    if look(l.at(t.from))? is .None { return .Moved }
+    if !l.has_both_names(t)? { return .Changed }
+    let removed = try { std.sys.Fs.remove(l.at(t.from))?; true } catch { std.sys.IoError { .. } => false }
+    if removed { return .Moved }
+    std.sys.Fs.remove(l.at(t.to))?
+    .Refused
+}
+
+priv fn Library.flush(l: Library, folders: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in folders.items_view() {
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(l.at(folder)))?
+    }
+}
+
+/// Carries out `transfers`. It is safe to run again after a crash at any point.
+priv fn Library.carry_out(l: Library, transfers: Vec<Transfer>) -> Vec<Outcome> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let outcomes: Vec<Outcome> = []
+    let new_folders: Set<str> = Set.new<str>()
+    let old_folders: Set<str> = Set.new<str>()
+    for t in transfers {
+        let outcome = l.link(t)?
+        if outcome is .Moved {
+            let _ = new_folders.insert("")
+            for folder in folders_above(t.to) { let _ = new_folders.insert(folder.clone()) }
+        }
+        outcomes.push(outcome)
+    }
+    l.flush(new_folders)?
+    for i in 0..transfers.len() {
+        if outcomes[i] is .Moved {
+            outcomes[i] = l.unlink(transfers[i])?
+            if look(l.at(folder_of(transfers[i].from)))? is .Some(_) {
+                let _ = old_folders.insert(folder_of(transfers[i].from))
+            }
+        }
+    }
+    l.flush(old_folders)?
+    move outcomes
+}
+
+/// Removes the folders that held `places`, innermost first, as far as they are empty.
+priv fn Library.drop_empty_folders(l: Library, places: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folders: Set<str> = Set.new<str>()
+    for place in places {
+        for folder in folders_above(place) { let _ = folders.insert(folder.clone()) }
+    }
+    let ordered = [folder.clone() for folder in folders.items_view()]
+    ordered.sort_by { a, b => b.len().cmp(a.len()) }
+    for folder in ordered {
+        let path = l.at(folder)
+        if !l.has_real_folders("$folder/x")? || look(path)? is .None { continue }
+        if std.sys.Fs.list(path)?.is_empty() { std.sys.Fs.remove(path)? }
+    }
+}
+
+priv fn Library.record_path(l: Library, number: u64) -> str { std.path.join(l.records, "$number.json") }
+
+priv fn Library.save(l: Library, number: u64, batch: Batch) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_durable(l.record_path(number), std.json.encode(batch), .Stable)?
+}
+
+priv fn Library.load(l: Library, number: u64) -> Batch needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let path = l.record_path(number)
+    let batch = try {
+        std.json.decode<Batch>(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        std.Malformed { .. } => fail .Damaged(path),
+        std.json.Bad { .. } => fail .Damaged(path),
+    }
+    if !are_inside(batch.transfers) { fail .Damaged(path) }
+    move batch
+}
+
+/// The numbers of all records, oldest first.
+priv fn Library.numbers(l: Library) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<u64> = []
+    for entry in std.sys.Fs.list(l.records)? {
+        if entry.name.ends_with(".json") {
+            if (try std.num.parse_u64(entry.name[0..entry.name.len() - 5])).ok() is .Some(n) { out.push(n) }
+        }
+    }
+    out.sort()
+    move out
+}
+
+priv fn paired(move transfers: Vec<Transfer>, outcomes: Vec<Outcome>) -> Vec<Handled> {
+    let out: Vec<Handled> = []
+    let i: u64 = 0
+    for transfer in move transfers {
+        out.push(Handled { transfer, outcome: outcomes[i] })
+        i += 1
+    }
+    move out
+}
+
+priv fn reversed(t: Transfer) -> Transfer {
+    Transfer { from: t.to.clone(), to: t.from.clone(), inode: t.inode, bytes: t.bytes, modified_ns: t.modified_ns }
+}
+
+/// Finishes batch `number`, whichever way it was going, and brings its record up to date.
+priv fn Library.finish(l: Library, number: u64, move batch: Batch) -> Vec<Handled> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let outcomes = l.carry_out(batch.transfers)?
+    let remaining: Vec<Transfer> = []
+    for i in 0..outcomes.len() {
+        let t = batch.transfers[i]
+        if batch.stage is .Applying {
+            if outcomes[i] is .Moved { remaining.push(t.clone()) }
+        } else if outcomes[i] is .Changed | .Taken | .Refused {
+            remaining.push(reversed(t))
+        }
+    }
+    if batch.stage is .Undoing { l.drop_empty_folders([t.from.clone() for t in batch.transfers])? }
+    if remaining.is_empty() {
+        std.sys.Fs.remove(l.record_path(number))?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(l.records))?
+    } else {
+        l.save(number, Batch { stage: .Applied, transfers: move remaining })?
+    }
+    paired(move batch.transfers, outcomes)
+}
+
+/// Makes `path` and every missing folder above it, private to this user, and flushes each new name.
+priv fn make_lasting_folder(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if look(path)? is .Some(_) { return }
+    let parent = std.path.parent(path) ?? "/"
+    make_lasting_folder(parent)?
+    try {
+        std.sys.Fs.create_dir_mode_os(std.path.OsPath.from_str(path), 448)?
+    } catch {
+        std.sys.IoError { kind, .. } if kind is .Exists => (),
+        e => fail e,
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(parent))?
+}
+
+/// Takes the library for this process. Closing the file gives it back.
+priv fn Library.take(l: Library) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    make_lasting_folder(l.records)?
+    let lock = std.sys.Fs.open(std.path.join(l.records, "lock"), .ReadWriteCreateNoFollow)?
+    try {
+        std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Fs.close_quiet(move lock)
+            if kind is .WouldBlock { fail Problem.Busy }
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    move lock
+}
+
+priv fn Library.recover_taken(l: Library) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    for number in l.numbers()? {
+        let batch = l.load(number)?
+        if !(batch.stage is .Applied) { let _ = l.finish(number, move batch)? }
+    }
+}
+
+/// Finishes whatever a crash interrupted.
+pub fn Library.recover(l: Library) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let lock = l.take()?
+    defer std.sys.Fs.close_quiet(move lock)
+    l.recover_taken()?
+}
+
+/// Where `from` goes: the same path under the folder for `kind`, with a number added if that name exists
+/// or is in `reserved`. Fails `NotFound` if `from` is not a file inside the library.
+pub fn Library.plan(l: Library, kind: Kind, from: str, mut reserved: Set<str>) -> Transfer needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
+    if !is_inside(from) || !l.has_real_folders(from)? { fail NotFound {} }
+    let .Some(st) = look(l.at(from))? else { fail NotFound {} }
+    if !(st.kind is .File) { fail NotFound {} }
+    let name = std.path.file_name(from)?
+    let extension = std.path.extension(name) ?? ""
+    let stem = if extension.is_empty() { name.clone() } else { name[0..name.len() - extension.len() - 1].clone() }
+    let folder = std.path.join("$CLUTTER/${kind.folder()}", folder_of(from))
+    let to = std.path.join(folder, name)
+    let copy: u64 = 2
+    while reserved.contains(to) || look(l.at(to))? is .Some(_) {
+        to = std.path.join(folder, if extension.is_empty() { "$stem ($copy)" } else { "$stem ($copy).$extension" })
+        copy += 1
+    }
+    let _ = reserved.insert(to.clone())
+    Transfer { from: from.clone(), to, inode: st.inode, bytes: st.len, modified_ns: st.modified.ns }
+}
+
+/// Moves approved files out of the way as one batch and says what happened to each.
+pub fn Library.apply(l: Library, move transfers: Vec<Transfer>) -> Vec<Handled> needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let lock = l.take()?
+    defer std.sys.Fs.close_quiet(move lock)
+    l.recover_taken()?
+    if transfers.is_empty() { return [] }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(l.root))?
+    let existing = l.numbers()?
+    let number = if existing.is_empty() { 1 } else { existing[existing.len() - 1] + 1 }
+    let batch = Batch { stage: .Applying, transfers: move transfers }
+    l.save(number, batch)?
+    l.finish(number, move batch)?
+}
+
+/// Puts the files of the newest batch back, including ones edited since, and says what happened to
+/// each. Files whose old name is taken stay where they are and can be tried again.
+pub fn Library.undo(l: Library) -> Vec<Handled> needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let lock = l.take()?
+    defer std.sys.Fs.close_quiet(move lock)
+    l.recover_taken()?
+    let existing = l.numbers()?
+    if existing.is_empty() { fail .NothingToUndo }
+    let number = existing[existing.len() - 1]
+    let transfers: Vec<Transfer> = []
+    for t in l.load(number)?.transfers {
+        let back = reversed(t)
+        if look(l.at(back.from))? is .Some(st) {
+            back.inode = st.inode
+            back.bytes = st.len
+            back.modified_ns = st.modified.ns
+        }
+        transfers.push(move back)
+    }
+    let batch = Batch { stage: .Undoing, transfers: move transfers }
+    l.save(number, batch)?
+    l.finish(number, move batch)?
+}
