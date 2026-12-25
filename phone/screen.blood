@@ -20,6 +20,8 @@ pub enum Msg {
     Undo
     Allow
     Again
+    Change
+    Choose { folder: u64 }
 }
 
 @derive(Copy, Eq)
@@ -38,6 +40,8 @@ priv enum What {
     Three { first: u64, count: u64 }
     /// A copy next to the version that stays.
     Pair { offer: u64 }
+    /// A folder to choose.
+    Place { folder: u64 }
 }
 
 @derive(Copy)
@@ -60,6 +64,13 @@ pub struct Model {
     edges: ui.android.Insets = ui.android.Insets.zero()
     night: bool = false
     access: Access = .Unknown
+    /// The chosen folder, as a path in the phone's storage. Empty until there is one.
+    folder: str = ""
+    /// Whether the person is choosing a folder, and the folders there are, once they are known.
+    picking: bool = false
+    folders: Option<Vec<spleen.scan.Folder>> = .None
+    /// How often a folder was chosen.
+    priv turn: u64 = 0
     scanning: bool = false
     /// Whether photos are being moved, or put back.
     busy: bool = false
@@ -67,6 +78,7 @@ pub struct Model {
     looked: bool = false
     read: u64 = 0
     photos: u64 = 0
+    priv skipped: u64 = 0
     said: str = ""
     offers: Vec<Offer> = []
     /// What the person decided since the app started, by path.
@@ -74,7 +86,8 @@ pub struct Model {
     undo: Option<spleen.moves.Undoable> = .None
     open: Option<u64> = .None
     priv rows: Vec<Row> = []
-    /// The rows that are drawn.
+    /// How far the list is scrolled down, and the rows that are drawn.
+    priv offset: f32 = 0.0
     priv first: u64 = 0
     priv last: u64 = 0
     priv slots: Map<Wish, Slot> = Map.new<Wish, Slot>()
@@ -130,7 +143,12 @@ priv fn add_row(mut rows: Vec<Row>, what: What, top: f32, height: f32) -> f32 {
 pub fn Model.arrange(mut m: Model) {
     let rows: Vec<Row> = []
     let top: f32 = 0.0
-    top = add_row(mut rows, .Title, top, m.edges.top + 126.0)
+    top = add_row(mut rows, .Title, top, m.edges.top + if m.folder.is_empty() || m.picking { 126.0 } else { 178.0 })
+    if m.picking {
+        for i in 0..(m.folders ?? []).len() { top = add_row(mut rows, .Place(i), top, 72.0) }
+        m.show_rows(move rows)
+        return
+    }
     for kind in [spleen.moves.Kind.Screenshot, .Paper, .Copy] {
         let members = [i for i in 0..m.offers.len() if m.offers[i].suggestion.kind == kind]
         if members.is_empty() { continue }
@@ -147,15 +165,69 @@ pub fn Model.arrange(mut m: Model) {
             }
         }
     }
-    m.rows = move rows
+    m.show_rows(move rows)
 }
 
-/// Takes in a fresh look at the library.
+priv fn Model.show_rows(mut m: Model, move rows: Vec<Row>) {
+    m.rows = move rows
+    let _ = m.scrolled(m.offset)
+}
+
+/// The list's name. Each list starts at its top.
+pub fn Model.list(m: Model) -> str { if m.picking { "folders" } else { "photos${m.turn}" } }
+
+/// Whether the phone's Back button goes back to something in Spleen.
+pub fn Model.has_back(m: Model) -> bool { m.open is .Some(_) || m.picking && !m.folder.is_empty() }
+
+/// Android lets the app see the photos, or does not.
+pub fn Model.permit(mut m: Model, is_given: bool) {
+    m.access = if is_given { .Given } else { .Denied }
+    if is_given { m.requests.push(.Start) }
+}
+
+/// Goes on with the folder from last time, or lets the person choose one if `folder` is empty.
+pub fn Model.start(mut m: Model, folder: str) {
+    if folder.is_empty() { m.pick() } else { m.choose(folder) }
+}
+
+priv fn Model.pick(mut m: Model) {
+    m.picking = true
+    m.requests.push(.Folders)
+    m.arrange()
+}
+
+pub fn Model.offer_folders(mut m: Model, move folders: Vec<spleen.scan.Folder>) {
+    m.folders = .Some(folders)
+    m.arrange()
+}
+
+priv fn Model.choose(mut m: Model, folder: str) {
+    m.picking = false
+    if m.folder != folder {
+        m.folder = folder.clone()
+        m.turn += 1
+        m.looked = false
+        m.read = 0
+        m.photos = 0
+        m.skipped = 0
+        m.said = ""
+        m.offers = []
+        m.decided = Map.new<str, bool>()
+        m.undo = .None
+        m.scanning = true
+        m.requests.push(.Scan)
+    }
+    m.arrange()
+}
+
+/// Takes in a fresh look at a folder. It may come late, when another folder is chosen already.
 pub fn Model.update(mut m: Model, move news: Looked) {
+    if news.folder != m.folder { return }
     let open: Option<str> = if m.open is .Some(i) { .Some(m.offers[i].suggestion.file.path.clone()) } else { .None }
     m.scanning = news.scanning
     m.read = news.read
     m.photos = news.photos
+    m.skipped = news.skipped
     m.undo = news.undo
     m.looked = true
     let offers: Vec<Offer> = []
@@ -213,6 +285,7 @@ priv fn Model.decide(mut m: Model, members: Vec<u64>, stays: bool) {
 
 /// Which rows to draw when the list is scrolled down by `offset`. Says whether that changed.
 pub fn Model.scrolled(mut m: Model, offset: f32) -> bool {
+    m.offset = offset
     let first: u64 = 0
     while first < m.rows.len() && m.rows[first].top + m.rows[first].height < offset - AHEAD { first += 1 }
     let last = first
@@ -225,8 +298,8 @@ pub fn Model.scrolled(mut m: Model, offset: f32) -> bool {
 
 priv fn Model.wishes_for(m: Model, offer: u64, size: Size) -> Vec<Wish> {
     let s = m.offers[offer].suggestion
-    let out: Vec<Wish> = [Wish { path: s.file.path.clone(), size }]
-    if s.better is .Some(better) { out.push(Wish { path: better.path.clone(), size }) }
+    let out: Vec<Wish> = [Wish { folder: m.folder.clone(), path: s.file.path.clone(), size }]
+    if s.better is .Some(better) { out.push(Wish { folder: m.folder.clone(), path: better.path.clone(), size }) }
     move out
 }
 
@@ -283,11 +356,16 @@ pub fn Model.keep(mut m: Model, handle: u64, move picture: Picture) needs { ui.W
 /// The line in the bar at the bottom.
 priv fn Model.status(m: Model) -> str {
     if m.access is .Denied { return "Spleen has to see all your photos to sort them. They never leave this phone." }
+    if m.picking {
+        let .Some(folders) = m.folders else { return "Looking for your photo folders" }
+        return if folders.is_empty() { "There are no photos in DCIM or Pictures that Spleen can read." } else { "" }
+    }
     if m.busy { return "Android asks you before anything moves." }
     if m.scanning { return if m.photos == 0 { "Getting ready" } else { "Looked at ${m.read} of ${count_of(m.photos)}" } }
     if !m.said.is_empty() { return m.said.clone() }
-    if m.looked && m.offers.is_empty() { return "Nothing to tidy up." }
-    ""
+    if !m.looked { return "" }
+    let skipped = if m.skipped == 0 { "" } else { "${count_of(m.skipped)} skipped: Spleen can't read HEIC and similar formats yet." }
+    if m.offers.is_empty() { "Nothing to tidy up. $skipped" } else { skipped }
 }
 
 priv fn font(size: f32, face: u8) -> ui.Font { ui.Font { size_pt: size, face, explicit_face: true } }
@@ -302,6 +380,32 @@ priv fn push_button(mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, fil
         pad: ui.Insets.xy(20.0, 14.0), font: ui.Font { align: .Center, ..font(16.0, ui.FACE_SEMIBOLD) }, text_align: .Some(.Center)
     })
     v.button_box(key, label, w, .Fixed(48.0), style, msg)
+}
+
+/// For small buttons that are only a word.
+priv fn link_style(mut v: ui.View<Msg>, look: Look) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(look.red), font: font(15.0, ui.FACE_SEMIBOLD), bg: .Some(look.paper), pressed_bg: .Some(look.line), radius: 22.0, pad: ui.Insets.xy(10.0, 13.0) })
+}
+
+/// A folder to choose: its name, and below that where it is and what it holds.
+priv fn Model.place(m: Model, mut v: ui.View<Msg>, at: u64, folder: u64, height: f32) {
+    let look = m.look()
+    let place = (m.folders ?? [])[folder]
+    let is_chosen = place.path == m.folder
+    let edge = if is_chosen { colour(RED) } else { look.line }
+    let style = v.style(ui.Style { bg: .Some(look.card), pressed_bg: .Some(look.line), border: .Some(edge), border_w: if is_chosen { 3.0 } else { 1.0 }, radius: 10.0, pad: ui.Insets.xy(14.0, 10.0) })
+    v.col_at("row", at, ui.Box { h: .Fixed(height) }) { mut v =>
+        v.col("place", ui.Box { h: .Fixed(height - GAP), gap: 2.0, justify: .Center, style }) { mut v =>
+            v.on_click(.Choose(folder))
+            let (name, top) = match (try place.path.find("/")).ok() {
+                .Some(end) => (place.path[end + 1..place.path.len()].clone(), "${place.path[0..end]}, "),
+                .None => ("Everything in ${place.path}", ""),
+            }
+            v.describe(0, name)
+            v.text_box("name", name, .Fill, .Fixed(22.0), text_style(mut v, 17.0, ui.FACE_SEMIBOLD, look.ink))
+            v.text_box("count", "$top${count_of(place.photos)}", .Fill, .Fixed(20.0), text_style(mut v, 14.0, ui.FACE_REGULAR, look.soft))
+        }
+    }
 }
 
 /// One photo in its place on the page. `offer` is absent for the version that stays.
@@ -356,8 +460,18 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
         .Title => {
             let pad = ui.Insets { left: 0.0, top: m.edges.top + 20.0, right: 0.0, bottom: 0.0 }
             v.col_at("row", at, ui.Box { h: .Fixed(row.height), gap: 8.0, pad }) { mut v =>
-                v.text("name", "Spleen", text_style(mut v, 32.0, ui.FACE_BOLD, look.red))
+                v.text("name", if m.picking { "Choose a folder" } else { "Spleen" }, text_style(mut v, 32.0, ui.FACE_BOLD, look.red))
                 v.describe_heading()
+                if m.picking {
+                    v.text_box("help", "Spleen can tidy up in DCIM and Pictures. Android doesn't let apps move photos anywhere else.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_REGULAR, look.soft))
+                    return
+                }
+                if !m.folder.is_empty() {
+                    v.row("folder", ui.Box { h: .Fixed(44.0), gap: GAP, align: .Center }) { mut v =>
+                        v.text_box("path", m.folder.clone(), .Fill, .Fixed(24.0), text_style(mut v, 17.0, ui.FACE_SEMIBOLD, look.ink))
+                        if !m.busy { v.button_box("change", "Change", .Hug, .Fixed(44.0), link_style(mut v, look), .Change) }
+                    }
+                }
                 v.text_box("help", "Red photos move to a Clutter folder. Tap one to let it stay. Nothing is deleted, and you can undo it.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_REGULAR, look.soft))
             }
         },
@@ -368,25 +482,25 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
                     v.describe_heading()
                     v.space()
                     let any_moves = m.offers.any({ o => o.suggestion.kind == kind && !o.stays })
-                    let style = v.style(ui.Style { color: .Some(look.red), font: font(15.0, ui.FACE_SEMIBOLD), bg: .Some(look.paper), pressed_bg: .Some(look.line), radius: 22.0, pad: ui.Insets.xy(10.0, 13.0) })
-                    v.button_box("all", if any_moves { "Keep all" } else { "Move all" }, .Hug, .Fixed(44.0), style, .All { kind, stays: any_moves })
+                    v.button_box("all", if any_moves { "Keep all" } else { "Move all" }, .Hug, .Fixed(44.0), link_style(mut v, look), .All { kind, stays: any_moves })
                 }
                 if kind is .Copy { v.text("note", "Left: what stays. Right: the copy.", text_style(mut v, 15.0, ui.FACE_REGULAR, look.soft)) }
             }
         },
+        .Place { folder } => m.place(mut v, at, folder, row.height),
         .Three { first, count } => {
             v.row_at("row", at, ui.Box { h: .Fixed(row.height), gap: GAP }) { mut v =>
                 for i in first..first + count {
-                    m.photo(mut v, "photo$i", Wish { path: m.offers[i].suggestion.file.path.clone(), size: .Small }, m.third(), .Some(i))
+                    m.photo(mut v, "photo$i", Wish { folder: m.folder.clone(), path: m.offers[i].suggestion.file.path.clone(), size: .Small }, m.third(), .Some(i))
                 }
             }
         },
         .Pair { offer } => {
             v.row_at("row", at, ui.Box { h: .Fixed(row.height), gap: GAP }) { mut v =>
                 if m.offers[offer].suggestion.better is .Some(better) {
-                    m.photo(mut v, "better", Wish { path: better.path.clone(), size: .Medium }, m.half(), .None)
+                    m.photo(mut v, "better", Wish { folder: m.folder.clone(), path: better.path.clone(), size: .Medium }, m.half(), .None)
                 }
-                m.photo(mut v, "copy", Wish { path: m.offers[offer].suggestion.file.path.clone(), size: .Medium }, m.half(), .Some(offer))
+                m.photo(mut v, "copy", Wish { folder: m.folder.clone(), path: m.offers[offer].suggestion.file.path.clone(), size: .Medium }, m.half(), .Some(offer))
             }
         },
     }
@@ -399,6 +513,10 @@ priv fn Model.bar(m: Model, mut v: ui.View<Msg>) {
     v.col("bar", ui.Box { gap: 10.0, style }) { mut v =>
         let status = m.status()
         if !status.is_empty() { v.text_box("status", status, .Fill, .Hug, text_style(mut v, 15.0, ui.FACE_REGULAR, look.ink)) }
+        if m.picking {
+            if m.has_back() { push_button(mut v, "back", "Back", .Fill, look.line, look.ink, .Close) }
+            return
+        }
         if m.scanning && m.photos > 0 {
             let width = m.width - 2.0 * MARGIN
             v.stack("progress", ui.Box { h: .Fixed(6.0) }) { mut v =>
@@ -456,7 +574,8 @@ impl ui.App<Msg> for Model {
         let look = m.look()
         v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(look.paper) }) }) { mut v =>
             v.col("page", ui.Box { h: .Fill }) { mut v =>
-                v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets.xy(MARGIN, 0.0) }) { mut v =>
+                if m.has_back() { v.key(.Escape, ui.Mods {}, .Close) }
+                v.scroll(m.list(), ui.Box { h: .Fill, pad: ui.Insets.xy(MARGIN, 0.0) }) { mut v =>
                     if m.first < m.last {
                         let end = m.rows[m.rows.len() - 1]
                         let drawn = m.rows[m.last - 1]
@@ -478,7 +597,11 @@ impl ui.App<Msg> for Model {
             .Flip { offer } => m.decide([offer], !m.offers[offer].stays),
             .All { kind, stays } => m.decide([i for i in 0..m.offers.len() if m.offers[i].suggestion.kind == kind], stays),
             .Open { offer } => m.open = .Some(offer),
-            .Close => m.open = .None,
+            .Close => {
+                m.open = .None
+                m.picking = false
+                m.arrange()
+            },
             .Move => {
                 let files: Vec<(spleen.moves.Kind, spleen.moves.Stamp)> = []
                 for o in m.offers { if !o.stays && files.len() < MOST_MOVES { files.push((o.suggestion.kind, o.suggestion.file.clone())) } }
@@ -490,6 +613,11 @@ impl ui.App<Msg> for Model {
                 m.busy = true
                 m.is_undo = true
                 m.requests.push(.Back(last.batch))
+            },
+            .Change => m.pick(),
+            .Choose { folder } => {
+                let path = (m.folders ?? [])[folder].path.clone()
+                m.choose(path)
             },
             .Allow => m.requests.push(.Access),
             .Again => {

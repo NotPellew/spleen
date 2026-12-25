@@ -13,13 +13,18 @@ const ACCESS: u32 = 4
 const SETTLED: u32 = 5
 /// Whether the phone is in dark mode, as one byte.
 const NIGHT: u32 = 6
+/// The folder chosen last time, or nothing.
+const CHOSEN: u32 = 7
+/// The number of a box with the folders to choose from.
+const FOLDERS: u32 = 8
 
 /// Something for the phone's log.
 const NOTE: u32 = 99
 
 /// Requests to Java. Those from `SCAN` on are jobs that Java gives back to `work` on another thread.
+/// They carry a number and the folder they are about.
 const ASK_ACCESS: u32 = 100
-/// Java shall move these files: a JSON list of `Errand`.
+/// Java shall move these files: an `Order` as JSON.
 const CARRY: u32 = 101
 /// Java shall repeat `LOOK` while this goes on, and once more afterwards.
 const SCAN: u32 = 110
@@ -30,13 +35,29 @@ const MOVE: u32 = 114
 const BACK: u32 = 115
 /// Follows `CARRY`.
 const SETTLE: u32 = 116
+const START: u32 = 117
+const LIST: u32 = 118
+
+/// Where Android lets an app move photos.
+const TOPS: [str; 2] = ["DCIM", "Pictures"]
 
 extern service Phone { fn tell(code: u32, data: [u8]) = "spleen_tell"; }
+
+shareable extern service Turn { fn is_over() -> i32 = "spleen_is_over"; }
+
+/// Java ends a scan when the person chooses another folder.
+layer Impatient: spleen.scan.Patience needs { Turn } { fn is_over() -> bool { Turn.is_over() != 0 } }
 
 @derive(std.Json)
 priv struct Errand {
     from: str
     to: str
+}
+
+@derive(std.Json)
+priv struct Order {
+    folder: str
+    errands: Vec<Errand>
 }
 
 /// The number of a box, as it travels: eight bytes, highest first.
@@ -47,26 +68,37 @@ fn number(bytes: [u8]) -> u64 {
 }
 
 /// Hands a request from the screen to Java.
-fn forward(move request: spleen.phone.Request) needs { Phone } {
+fn forward(folder: str, move request: spleen.phone.Request) needs { Phone } {
     match move request {
-        .Access => send(ASK_ACCESS, 0),
-        .Scan => send(SCAN, 0),
-        .Show { wish } => send(SHOW, std.hot.box_new_shared<spleen.phone.Wish>(wish)),
-        .Decide { decision } => send(DECIDE, std.hot.box_new_shared<spleen.phone.Decision>(decision)),
-        .Move { approved } => send(MOVE, std.hot.box_new_shared<spleen.phone.Approved>(approved)),
-        .Back { batch } => send(BACK, batch),
+        .Access => send(ASK_ACCESS, 0, ""),
+        .Start => send(START, 0, ""),
+        .Folders => send(LIST, 0, ""),
+        .Scan => send(SCAN, 0, folder),
+        .Show { wish } => send(SHOW, std.hot.box_new_shared<spleen.phone.Wish>(wish), ""),
+        .Decide { decision } => send(DECIDE, std.hot.box_new_shared<spleen.phone.Decision>(decision), folder),
+        .Move { approved } => send(MOVE, std.hot.box_new_shared<spleen.phone.Approved>(approved), folder),
+        .Back { batch } => send(BACK, batch, folder),
     }
 }
 
-fn send(code: u32, number: u64) needs { Phone } {
-    let bytes: Vec<u8> = [(number >> (56 - 8 * i)).to_u8() for i in 0..8u64]
-    Phone.tell(code, bytes)
+fn send(code: u32, number: u64, folder: str) needs { Phone } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_be(number)
+    bytes.push_str(folder)
+    Phone.tell(code, bytes.view_of())
 }
+
+/// The full path of `folder`, which is relative to the phone's storage.
+priv fn full(folder: str) -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var_non_empty("SPLEEN_STORAGE") ?? "", folder) }
+
+/// Where the choice of folder is kept.
+priv fn choice() -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var_non_empty("HOME") ?? "", "folder") }
 
 priv fn complain(problem: str) needs { Phone } { Phone.tell(PROBLEM, problem) }
 
-priv fn look(folder: str, scanning: bool) -> spleen.phone.Looked needs { std.sys.Fs, std.sys.Env }
+priv fn look(chosen: str, scanning: bool) -> spleen.phone.Looked needs { std.sys.Fs, std.sys.Env }
 fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
+    let folder = full(chosen)
     let known = try {
         spleen.scan.unchanged(folder)?
     } catch {
@@ -80,40 +112,56 @@ fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
         let dropped = drops.has(suggestion)
         found.push(spleen.phone.Found { suggestion, dropped })
     }
+    let names = spleen.scan.names(folder)?
     spleen.phone.Looked {
+        folder: chosen.clone()
         scanning
         read
-        photos: spleen.scan.count(folder)?
+        photos: names.photos.len()
+        skipped: names.unsupported
         found
         undo: spleen.scan.library(folder)?.newest()?
     }
 }
 
-priv fn carry(errands: Vec<spleen.moves.Transfer>) needs { Phone } {
-    let list = [Errand { from: t.source(), to: t.target() } for t in errands]
-    Phone.tell(CARRY, std.json.encode(list))
+priv fn carry(folder: str, transfers: Vec<spleen.moves.Transfer>) needs { Phone } {
+    let errands = [Errand { from: t.source(), to: t.target() } for t in transfers]
+    Phone.tell(CARRY, std.json.encode(Order { folder: folder.clone(), errands }))
 }
 
 /// Makes the picture that `wish` is about.
-priv fn show(folder: str, move wish: spleen.phone.Wish) needs { std.sys.Fs, Phone } {
+priv fn show(move wish: spleen.phone.Wish) needs { std.sys.Fs, std.sys.Env, Phone } {
     let (w, h): (u64, u64) = match wish.size {
         .Small => (216, 288),
         .Medium => (288, 384),
         .Large => (900, 1200),
     }
-    let bytes = (try std.sys.Fs.read(std.path.join(folder, wish.path))).ok() ?? []
+    let bytes = (try std.sys.Fs.read(std.path.join(full(wish.folder), wish.path))).ok() ?? []
     let made = (try spleen.picture.view(bytes, w, h, wish.size is .Large)).ok()
-    send(PICTURE, std.hot.box_new_shared<spleen.phone.Picture>(spleen.phone.Picture { wish, image: made }))
+    send(PICTURE, std.hot.box_new_shared<spleen.phone.Picture>(spleen.phone.Picture { wish, image: made }), "")
 }
 
-/// Does one job. `number` is a box from the screen, or what the job says.
-priv fn perform(job: u32, number: u64, folder: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Phone }
+/// Does one job about the folder `chosen`. `number` is a box from the screen, or what the job says.
+priv fn perform(job: u32, number: u64, chosen: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience, Phone }
 fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem, spleen.vision.BadWeights } {
+    let folder = full(chosen)
     match job {
-        SCAN => { let _ = spleen.scan.run(folder)? },
+        START => {
+            let last = (try std.sys.Fs.read_text(choice())).ok() ?? ""
+            let is_there = if (try std.sys.Fs.stat(full(last))).ok() is .Some(st) { st.kind is .Dir } else { false }
+            Phone.tell(CHOSEN, if is_there { last } else { "" })
+        },
+        LIST => send(FOLDERS, std.hot.box_new_shared<Vec<spleen.scan.Folder>>(spleen.scan.folders(full(""), TOPS)), ""),
+        SCAN => {
+            std.sys.Fs.write_atomic(choice(), chosen)?
+            let _ = try { spleen.scan.run(folder)? } catch {
+                spleen.scan.Stopped {} => return,
+                e => fail e,
+            }
+        },
         // 1 while a scan is running.
-        LOOK => send(LOOKED, std.hot.box_new_shared<spleen.phone.Looked>(look(folder, number == 1)?)),
-        SHOW => if std.hot.try_box_into_inner<spleen.phone.Wish>(number) is .Some(wish) { show(folder, move wish) },
+        LOOK => send(LOOKED, std.hot.box_new_shared<spleen.phone.Looked>(look(chosen, number == 1)?), ""),
+        SHOW => if std.hot.try_box_into_inner<spleen.phone.Wish>(number) is .Some(wish) { show(move wish) },
         DECIDE => if std.hot.try_box_into_inner<spleen.phone.Decision>(number) is .Some(d) { spleen.scan.decide(folder, d.suggestions, d.stays)? },
         MOVE => {
             let .Some(approved) = std.hot.try_box_into_inner<spleen.phone.Approved>(number) else { return }
@@ -121,21 +169,21 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
             let reserved: Set<str> = Set.new<str>()
             let transfers: Vec<spleen.moves.Transfer> = []
             for (kind, file) in approved.files { transfers.push(l.plan(kind, file, mut reserved)?) }
-            carry(l.hand_over(move transfers)?)
+            carry(chosen, l.hand_over(move transfers)?)
         },
         // The number of the batch to put back.
-        BACK => carry(spleen.scan.library(folder)?.hand_back(number)?),
-        SETTLE => send(SETTLED, std.hot.box_new_shared<spleen.phone.Settled>(spleen.phone.Settled { handled: spleen.scan.library(folder)?.settle()? })),
+        BACK => carry(chosen, spleen.scan.library(folder)?.hand_back(number)?),
+        SETTLE => send(SETTLED, std.hot.box_new_shared<spleen.phone.Settled>(spleen.phone.Settled { handled: spleen.scan.library(folder)?.settle()? }), ""),
         _ => (),
     }
 }
 
 /// What Java calls through bridge.c. Anything that goes wrong becomes a sentence for the person.
 @export("spleen_work")
-pub fn work(job: u32, number: u64) {
-    provide { std.sys.Host, std.tasks.PoolTasks, Phone } {
+pub fn work(job: u32, number: u64, folder: [u8]) {
+    provide { std.sys.Host, std.tasks.PoolTasks, Impatient, Turn, Phone } {
         try {
-            perform(job, number, std.sys.Env.var_non_empty("SPLEEN_LIBRARY") ?? "")?
+            perform(job, number, std.text.from_utf8_lossy(folder))?
         } catch {
             std.sys.IoError { kind, path } => {
                 Phone.tell(NOTE, "$kind: $path")

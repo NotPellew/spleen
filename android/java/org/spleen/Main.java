@@ -20,6 +20,7 @@ import android.provider.Settings;
 import android.util.Log;
 import android.view.WindowManager;
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,8 +33,6 @@ import org.json.JSONObject;
 
 /** The window around Blood's screen, and the things that only Android's own classes can do: ask for access and move photos. */
 public final class Main extends Activity {
-    /** The first version only ever touches this folder. */
-    private static final String FOLDER = Environment.DIRECTORY_PICTURES + "/Spleen test";
     private static final String PERMISSION = Manifest.permission.READ_MEDIA_IMAGES;
     private static final int ACCESS_ANSWER = 1, MOVE_ANSWER = 2;
 
@@ -41,17 +40,18 @@ public final class Main extends Activity {
 
     private record Errand(Uri photo, String to) {}
 
-    private final File library = new File(Environment.getExternalStorageDirectory(), FOLDER);
+    private final File storage = Environment.getExternalStorageDirectory();
     private BloodView view;
-    /** What to do once the person agrees. */
+    /** What to do once the person agrees, and the chosen folder that this is about. */
     private List<Errand> errands = List.of();
+    private String asked = "";
     private boolean hadAccess;
     private final ArrayDeque<Message> waiting = new ArrayDeque<>();
     private long askedAt;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        Engine.start(getApplicationContext(), library);
+        Engine.start(getApplicationContext(), storage);
         view = new BloodView(this, BloodView.Blending.SRGB);
         setContentView(view);
         Engine.screen = this;
@@ -64,7 +64,6 @@ public final class Main extends Activity {
         if (access == hadAccess && access) return;
         hadAccess = access;
         say(Engine.ACCESS, flag(access));
-        if (access) Engine.scan(this);
     }
 
     @Override protected void onDestroy() {
@@ -114,63 +113,70 @@ public final class Main extends Activity {
         }
     }
 
-    /** Asks the person whether the photos in {@code json}, a list of places inside the library, may go where it says. */
+    /** Asks the person whether the photos in {@code json}, a folder and places inside it, may go where it says. */
     void carry(String json) {
         Engine.desk.execute(() -> {
+            String folder = "";
             try {
+                JSONObject order = new JSONObject(json);
+                folder = order.getString("folder");
                 List<Errand> found = new ArrayList<>();
-                JSONArray list = new JSONArray(json);
+                JSONArray list = order.getJSONArray("errands");
                 for (int i = 0; i < list.length(); i++) {
                     JSONObject one = list.getJSONObject(i);
-                    Uri photo = find(new File(library, one.getString("from")));
-                    if (photo != null) found.add(new Errand(photo, one.getString("to")));
+                    Uri photo = find(new File(storage, folder + "/" + one.getString("from")));
+                    if (photo != null) found.add(new Errand(photo, folder + "/" + one.getString("to")));
                 }
                 if (found.isEmpty()) {
-                    settle();
+                    settle(folder);
                     return;
                 }
                 List<Uri> photos = new ArrayList<>();
                 for (Errand e : found) photos.add(e.photo);
                 PendingIntent question = MediaStore.createWriteRequest(getContentResolver(), photos);
+                String about = folder;
                 runOnUiThread(() -> {
                     errands = found;
+                    asked = about;
                     try {
                         startIntentSenderForResult(question.getIntentSender(), MOVE_ANSWER, null, 0, 0, 0);
                     } catch (IntentSender.SendIntentException e) {
                         Log.e("Spleen", "Android did not ask", e);
-                        Engine.desk.execute(Main::settle);
+                        Engine.desk.execute(() -> settle(about));
                     }
                 });
             } catch (JSONException | RuntimeException e) {
                 Log.e("Spleen", "cannot ask for these photos", e);
-                settle();
+                settle(folder);
             }
         });
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != MOVE_ANSWER) return;
+        // If Android ended the app meanwhile, the next scan sorts out what was left.
+        if (request != MOVE_ANSWER || asked.isEmpty()) return;
         List<Errand> agreed = result == RESULT_OK ? errands : List.of();
+        String folder = asked;
         errands = List.of();
         Engine.desk.execute(() -> {
             for (Errand e : agreed) move(e);
-            settle();
+            settle(folder);
         });
     }
 
     /** Blood looks where every photo is now, whatever happened before. */
-    private static void settle() {
-        Engine.work(Engine.SETTLE, 0);
-        Engine.work(Engine.LOOK, 0);
+    private static void settle(String folder) {
+        byte[] name = folder.getBytes(StandardCharsets.UTF_8);
+        Engine.work(Engine.SETTLE, 0, name);
+        Engine.work(Engine.LOOK, 0, name);
     }
 
     private void move(Errand e) {
-        File target = new File(library, e.to);
+        File target = new File(storage, e.to);
         if (target.exists()) return;
         ContentValues place = new ContentValues();
-        String folder = new File(e.to).getParent();
-        place.put(MediaStore.MediaColumns.RELATIVE_PATH, folder == null ? FOLDER + "/" : FOLDER + "/" + folder + "/");
+        place.put(MediaStore.MediaColumns.RELATIVE_PATH, new File(e.to).getParent() + "/");
         place.put(MediaStore.MediaColumns.DISPLAY_NAME, target.getName());
         try {
             getContentResolver().update(e.photo, place, null, null);

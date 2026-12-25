@@ -132,7 +132,7 @@ fn complain(message: str) -> u8 needs { std.sys.Stdio } {
 
 fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
 
-fn scan(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+fn scan(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
     try {
         let report = spleen.scan.run(o.folder)?
         let drops = spleen.scan.drops(o.folder)?
@@ -162,6 +162,7 @@ fn scan(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.task
         0
     } catch {
         std.sys.IoError { kind, path, .. } => complain("$kind: $path"),
+        spleen.scan.Stopped {} => complain("the scan was stopped"),
         spleen.vision.BadWeights.WrongSize { .. } | spleen.vision.BadWeights.WrongFormat => complain("the image model is damaged"),
         spleen.scan.Problem.NotAFolder => complain(explain_scan(.NotAFolder, o.folder)),
         spleen.scan.Problem.NoHome => complain(explain_scan(.NoHome, o.folder)),
@@ -326,7 +327,7 @@ pub fn main() -> u8 {
         if args.len() >= 4 && args[0] == "embed" { return embed(args.slice(1, args.len())) }
         if understand(args) is .Some(o) {
             match (o.command, o.photos.is_empty()) {
-                ("scan", true) => return provide { std.tasks.PoolTasks } { scan(o) },
+                ("scan", true) => return provide { std.tasks.PoolTasks, spleen.scan.Endless } { scan(o) },
                 ("list", true) => return list(o),
                 ("drop", false) => return drop(o, true),
                 ("undrop", false) => return drop(o, false),

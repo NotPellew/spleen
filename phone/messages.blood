@@ -7,12 +7,15 @@ pub struct Found {
     dropped: bool
 }
 
-/// What is known about the library at one moment.
+/// What is known about a folder at one moment.
 pub struct Looked {
+    folder: str
     scanning: bool
     /// Photos that were read already, out of `photos`.
     read: u64
     photos: u64
+    /// Photos in formats Spleen does not know yet.
+    skipped: u64
     found: Vec<Found>
     undo: Option<spleen.moves.Undoable>
 }
@@ -29,6 +32,7 @@ pub enum Size {
 
 @derive(Eq, Hash)
 pub struct Wish {
+    folder: str
     path: str
     size: Size
 }
@@ -50,10 +54,15 @@ pub struct Settled {
     handled: Vec<spleen.moves.Handled>
 }
 
+/// All but the first three are about the chosen folder.
 pub enum Request {
     /// Ask the person for access to the photos.
     Access
-    /// Look through the library, with a `Looked` every now and then and one at the end.
+    /// Say which folder was chosen last time.
+    Start
+    /// List the folders to choose from.
+    Folders
+    /// Look through the folder, with a `Looked` every now and then and one at the end.
     Scan
     Show { wish: Wish }
     Decide { decision: Decision }

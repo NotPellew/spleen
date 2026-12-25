@@ -1,0 +1,26 @@
+namespace spleen.scan
+
+fn put(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, "a photo")?
+}
+
+test "Clutter that Spleen made further down is no photo folder, but somebody's own is" {
+    provide { std.sys.MemFs } {
+        for path in ["a.jpg", "Clutter/b.jpg", "trip/c.jpg", "trip/Clutter/Copies/d.jpg", "room/Clutter/Copies/e.jpg", "room/Clutter/f.jpg"] { put("/photos/$path")? }
+        let found = walk("/photos").photos
+        found.sort()
+        assert found == ["a.jpg", "room/Clutter/Copies/e.jpg", "room/Clutter/f.jpg", "trip/c.jpg"]
+    }
+}
+
+test "folders to choose from are those with photos, and a whole only if it is more than its one part" {
+    provide { std.sys.MemFs } {
+        for path in ["DCIM/Camera/a.jpg", "DCIM/Camera/2024/b.jpg", "Pictures/loose.png", "Pictures/Trip/c.jpg", "Pictures/Notes/list.txt", "Pictures/.thumbnails/d.jpg"] { put("/phone/$path")? }
+        assert folders("/phone", ["DCIM", "Pictures", "Absent"]) == [
+            Folder { path: "DCIM/Camera", photos: 2 },
+            Folder { path: "Pictures", photos: 2 },
+            Folder { path: "Pictures/Trip", photos: 1 },
+        ]
+    }
+}

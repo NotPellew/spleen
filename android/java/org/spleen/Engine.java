@@ -3,6 +3,7 @@ package org.spleen;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -10,6 +11,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -18,7 +20,7 @@ import java.util.concurrent.TimeUnit;
 /** Runs Blood's jobs on threads of their own and carries messages. The numbers are those in engine.blood. */
 final class Engine {
     static final int PROBLEM = 3, ACCESS = 4, NIGHT = 6;
-    static final int NOTE = 99, ASK_ACCESS = 100, CARRY = 101, SCAN = 110, LOOK = 111, SHOW = 112, SETTLE = 116;
+    static final int NOTE = 99, ASK_ACCESS = 100, CARRY = 101, SCAN = 110, LOOK = 111, SHOW = 112, SETTLE = 116, START = 117, LIST = 118;
     private static final String MODEL = "clip-vit-b16.spleen";
 
     private static final Handler main = new Handler(Looper.getMainLooper());
@@ -27,19 +29,25 @@ final class Engine {
     /** Everything else that touches files, one after another. */
     static final ScheduledExecutorService desk = Executors.newSingleThreadScheduledExecutor();
     private static boolean started;
-    private static volatile boolean scanning;
+    /** The folder of the running scan, if any. Only the main thread changes it. */
+    private static volatile byte[] scanned;
+    /** The number of the newest scan. */
+    private static volatile int turn;
     /** The screen that is open, if any. */
     static volatile Main screen;
 
     private Engine() {}
 
-    /** Does one job of engine.blood. */
-    static native void work(int job, long number);
+    /** Does one job of engine.blood about a folder, a path in the phone's storage. */
+    static native void work(int job, long number, byte[] folder);
+
+    /** Whether the running scan shall end. */
+    private static native void end(boolean now);
 
     private static native void set(String variable, String value);
 
     /** Loads Blood once, and tells it where its folders are. */
-    static void start(Context context, File library) {
+    static void start(Context context, File storage) {
         if (started) return;
         started = true;
         System.loadLibrary("spleen");
@@ -47,7 +55,7 @@ final class Engine {
         set("HOME", home);
         set("XDG_DATA_HOME", home + "/data");
         set("XDG_STATE_HOME", home + "/state");
-        set("SPLEEN_LIBRARY", library.getPath());
+        set("SPLEEN_STORAGE", storage.getPath());
     }
 
     /** Blood calls this from any of its threads. */
@@ -60,40 +68,56 @@ final class Engine {
         } else if (code == ASK_ACCESS) {
             main.post(() -> { if (screen != null) screen.askAccess(); });
         } else if (code == CARRY) {
-            String errands = new String(data, StandardCharsets.UTF_8);
-            main.post(() -> { if (screen != null) screen.carry(errands); });
+            String order = new String(data, StandardCharsets.UTF_8);
+            main.post(() -> { if (screen != null) screen.carry(order); });
         } else {
             long number = ByteBuffer.wrap(data).getLong();
-            if (code == SCAN) main.post(() -> { if (screen != null) scan(screen); });
-            else (code == SHOW ? painters : desk).execute(() -> work(code, number));
+            byte[] folder = Arrays.copyOfRange(data, 8, data.length);
+            if (code == SCAN) main.post(() -> { if (screen != null) scan(screen, folder); });
+            else (code == SHOW || code == START || code == LIST ? painters : desk).execute(() -> work(code, number, folder));
         }
     }
 
-    /** Looks through the library, with the screen following along. */
-    static void scan(Main from) {
-        if (scanning) return;
-        scanning = true;
+    /** Looks through a folder, with the screen following along. A scan of another folder ends first. */
+    private static void scan(Main from, byte[] folder) {
         from.keepAwake(true);
+        if (Arrays.equals(folder, scanned)) return;
+        scanned = folder;
+        int mine;
+        synchronized (Engine.class) {
+            mine = ++turn;
+            end(true);
+        }
         Context context = from.getApplicationContext();
-        desk.execute(Engine::follow);
+        desk.execute(() -> follow(mine, folder));
         scanner.execute(() -> {
+            synchronized (Engine.class) {
+                if (mine != turn) return;
+                end(false);
+            }
             try {
                 unpackModel(context);
-                work(SCAN, 0);
+                work(SCAN, 0, folder);
             } catch (IOException e) {
                 Log.e("Spleen", "cannot unpack the image model", e);
                 told(PROBLEM, "There is not enough free space on your phone.".getBytes(StandardCharsets.UTF_8));
             }
-            scanning = false;
-            desk.execute(() -> work(LOOK, 0));
-            main.post(() -> { if (screen != null) screen.keepAwake(false); });
+            main.post(() -> {
+                if (mine != turn) return;
+                scanned = null;
+                if (screen != null) screen.keepAwake(false);
+                desk.execute(() -> work(LOOK, 0, folder));
+            });
         });
     }
 
-    private static void follow() {
-        if (!scanning) return;
-        work(LOOK, 1);
-        desk.schedule(Engine::follow, 1500, TimeUnit.MILLISECONDS);
+    /** Looks at what is known so far, more rarely if that takes long. */
+    private static void follow(int mine, byte[] folder) {
+        if (mine != turn || scanned == null) return;
+        long start = SystemClock.elapsedRealtime();
+        work(LOOK, 1, folder);
+        long pause = Math.max(1500, 4 * (SystemClock.elapsedRealtime() - start));
+        desk.schedule(() -> follow(mine, folder), pause, TimeUnit.MILLISECONDS);
     }
 
     private static void unpackModel(Context context) throws IOException {

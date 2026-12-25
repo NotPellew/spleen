@@ -16,6 +16,14 @@ pub enum Problem {
     NeverScanned
 }
 
+/// `Patience` ran out during a scan. What was read so far is remembered.
+pub struct Stopped {}
+
+/// Whether to go on with a long scan. The command line always does.
+pub shareable service Patience default Endless { fn is_over() -> bool }
+
+pub layer Endless: Patience { fn is_over() -> bool { false } }
+
 pub struct Report {
     photos: u64
     /// Photos read in this scan. The others were known already.
@@ -28,10 +36,19 @@ pub struct Report {
     unreachable: u64
 }
 
-priv struct Listing {
-    photos: Vec<spleen.suggest.Seen>
+/// What the names in a folder say, without a look at the files.
+pub struct Names {
+    /// Relative paths of the photos Spleen can read.
+    photos: Vec<str>
     unsupported: u64
     unreachable: u64
+}
+
+/// A folder to choose, and how many photos Spleen can read in it.
+@derive(Eq, Show)
+pub struct Folder {
+    path: str
+    photos: u64
 }
 
 priv fn home_for(variable: str, fallback: str) -> str needs { std.sys.Env } fails { Problem } {
@@ -56,9 +73,18 @@ priv fn has_extension(name: str, among: [str]) -> bool {
     false
 }
 
-/// Every photo below `root`, without hidden files, symbolic links and Spleen's own folder.
-priv fn walk(root: str) -> Listing needs { std.sys.Fs } {
-    let out = Listing { photos: [], unsupported: 0, unreachable: 0 }
+/// Whether `found` is all that is in a Clutter folder made by Spleen.
+priv fn is_ours(found: [std.sys.DirEntry]) -> bool {
+    for entry in found {
+        if !(entry.kind is .Dir) || !(entry.name == "Screenshots" || entry.name == "Papers" || entry.name == "Copies") { return false }
+    }
+    found.len() > 0
+}
+
+/// Every photo below `root`, without hidden files and symbolic links. Clutter stays out: the one of
+/// this folder, and those that Spleen made in folders further down.
+priv fn walk(root: str) -> Names needs { std.sys.Fs } {
+    let out = Names { photos: [], unsupported: 0, unreachable: 0 }
     let open: Vec<str> = [""]
     while (try open.pop()).ok() is .Some(folder) {
         let listing = try std.sys.Fs.list_lossless(std.path.join(root, folder))
@@ -66,6 +92,7 @@ priv fn walk(root: str) -> Listing needs { std.sys.Fs } {
             out.unreachable += 1
             continue
         }
+        if folder.ends_with("/${spleen.moves.CLUTTER}") && is_ours(found.entries) { continue }
         out.unreachable += found.invalid.len()
         for entry in found.entries {
             if entry.name.starts_with(".") { continue }
@@ -74,17 +101,34 @@ priv fn walk(root: str) -> Listing needs { std.sys.Fs } {
                 .Dir => if place != spleen.moves.CLUTTER { open.push(place) },
                 .File => {
                     if has_extension(entry.name, LATER) { out.unsupported += 1 }
-                    if has_extension(entry.name, READABLE) {
-                        if (try std.sys.Fs.lstat(std.path.join(root, place))).ok() is .Some(st) {
-                            out.photos.push(at(place, st))
-                        } else {
-                            out.unreachable += 1
-                        }
-                    }
+                    if has_extension(entry.name, READABLE) { out.photos.push(place) }
                 },
                 _ => (),
             }
         }
+    }
+    move out
+}
+
+/// The folders in `storage` that a person can choose from: each of `tops` as a whole, then the folders
+/// in it that hold photos, by name. One that is all there is to its top stands for both.
+pub fn folders(storage: str, tops: [str]) -> Vec<Folder> needs { std.sys.Fs } {
+    let out: Vec<Folder> = []
+    for top in tops {
+        let photos = walk(std.path.join(storage, top)).photos
+        let inside: Map<str, u64> = Map.new<str, u64>()
+        for photo in photos {
+            if (try photo.find("/")).ok() is .Some(end) {
+                let name = "$top/${photo[0..end]}"
+                inside.insert(name.clone(), (inside.get_cloned(name) ?? 0) + 1)
+            }
+        }
+        let names = inside.keys()
+        names.sort()
+        let parts = [Folder { path: name.clone(), photos: inside.get_cloned(name) ?? 0 } for name in names]
+        let is_one = parts.len() == 1 && parts[0].photos == photos.len()
+        if photos.len() > 0 && !is_one { out.push(Folder { path: top.clone(), photos: photos.len() }) }
+        out.append_move(move parts)
     }
     move out
 }
@@ -132,26 +176,33 @@ needs { std.sys.Fs } {
 }
 
 /// Reads all photos of the library in `folder` that are new or have changed.
-pub fn run(folder: str) -> Report needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
-fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights } {
+pub fn run(folder: str) -> Report needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience }
+fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights, Stopped } {
     let (root, state) = places(folder)?
     library(folder)?.recover()?
     let known = remembered(state)?
-    let listing = walk(root)
+    let names = walk(root)
+    let photos: Vec<spleen.suggest.Seen> = []
     let fresh: Vec<u64> = []
-    for i in 0..listing.photos.len() {
-        match known.get_cloned(listing.photos[i].path) {
-            // Files that could not be read get another chance: the disk may have had a bad moment.
-            .Some(before) if before.facts is .Some(_) && before.stamp() == listing.photos[i].stamp() => listing.photos[i].facts = before.facts,
-            _ => fresh.push(i),
+    for path in names.photos {
+        let .Some(st) = (try std.sys.Fs.lstat(std.path.join(root, path))).ok() else {
+            names.unreachable += 1
+            continue
         }
+        let seen = at(path, st)
+        match known.get_cloned(path) {
+            // Files that could not be read get another chance: the disk may have had a bad moment.
+            .Some(before) if before.facts is .Some(_) && before.stamp() == seen.stamp() => seen.facts = before.facts,
+            _ => fresh.push(photos.len()),
+        }
+        photos.push(move seen)
     }
     if !fresh.is_empty() {
-        for (i, facts) in move read_all(root, state, listing.photos, fresh)? { listing.photos[i].facts = facts }
+        for (i, facts) in move read_all(root, state, photos, fresh)? { photos[i].facts = facts }
     }
     let text = std.bytes.Bytes.new()
     let present: Set<str> = Set.new<str>()
-    for seen in listing.photos {
+    for seen in photos {
         text.push_str(line_for(seen))
         let _ = present.insert(seen.path.clone())
     }
@@ -160,17 +211,17 @@ fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights
         if !present.contains(path) && known.get_cloned(path) is .Some(before) { text.push_str(line_for(before)) }
     }
     std.sys.Fs.write_atomic(memory_file(state), text.view_of())?
-    let unreadable = [seen.path.clone() for seen in listing.photos if seen.facts is .None]
+    let unreadable = [seen.path.clone() for seen in photos if seen.facts is .None]
     Report {
-        photos: listing.photos.len()
+        photos: photos.len()
         read: fresh.len() - unreadable.len()
         unreadable
-        unsupported: listing.unsupported
-        unreachable: listing.unreachable
+        unsupported: names.unsupported
+        unreachable: names.unreachable
     }
 }
 
-/// Takes the next photo from `fresh` until none are left.
+/// Takes the next photo from `fresh` until none are left or patience runs out.
 priv fn work_through(
     root: str,
     memory: std.os.Fd,
@@ -179,12 +230,12 @@ priv fn work_through(
     model: spleen.vision.Model,
     table: spleen.kinds.Table,
     next: std.sync.Atomic<u64>,
-) -> Vec<(u64, Option<spleen.suggest.Facts>)> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+) -> Vec<(u64, Option<spleen.suggest.Facts>)> needs { std.sys.Fs, std.sys.Stdio, Patience } fails { std.sys.IoError } {
     let work = spleen.vision.Workspace.new()
     let out: Vec<(u64, Option<spleen.suggest.Facts>)> = []
     loop {
         let turn = next.fetch_add(1, .Relaxed)
-        if turn >= fresh.len() { return out }
+        if turn >= fresh.len() || Patience.is_over() { return out }
         let i = fresh[turn]
         let seen = photos[i].clone()
         seen.facts = facts_of(std.path.join(root, seen.path), model, table, mut work)
@@ -197,7 +248,7 @@ priv fn work_through(
 /// The facts of `photos` at the places in `fresh`. Each result is written down at once, so
 /// that an interrupted scan can go on where it stopped.
 priv fn read_all(root: str, state: str, photos: Vec<spleen.suggest.Seen>, fresh: Vec<u64>) -> Vec<(u64, Option<spleen.suggest.Facts>)>
-needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Problem, spleen.vision.BadWeights } {
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience } fails { std.sys.IoError, Problem, spleen.vision.BadWeights, Stopped } {
     let model_path = std.path.join(home_for("XDG_DATA_HOME", ".local/share")?, MODEL_FILE)
     if !std.sys.Fs.exists(model_path)? { fail .NoModel(model_path) }
     let weights = std.sys.Fs.read(model_path)?
@@ -220,6 +271,7 @@ needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { std.sy
         }
     }
     if failure is .Some(e) { fail e }
+    if found.len() < fresh.len() { fail Stopped {} }
     move found
 }
 
@@ -229,10 +281,10 @@ pub fn library(folder: str) -> spleen.moves.Library needs { std.sys.Fs, std.sys.
     spleen.moves.Library { root, records: std.path.join(state, "moves") }
 }
 
-/// How many photos are in `folder` now.
-pub fn count(folder: str) -> u64 needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+/// The photos that are in `folder` now.
+pub fn names(folder: str) -> Names needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
     let (root, _) = places(folder)?
-    walk(root).photos.len()
+    walk(root)
 }
 
 /// What the last scan of `folder` saw, or the running one so far, without photos that changed or

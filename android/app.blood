@@ -10,16 +10,15 @@ priv struct App {
 }
 
 /// Blood's name for the list, to ask how far it is scrolled.
-priv fn list() -> ui.Id { ui.key("root").child("page").child("list") }
+priv fn App.list(a: App) -> ui.Id { ui.key("root").child("page").child(a.model.list()) }
 
 /// A message from Java or from a job.
 priv fn App.hear(mut a: App, handle: u64, code: i32, data: [u8]) needs { ui.WindowHost } {
     let is_on = data.len() > 0 && data[0] == 1
     match code.to_u32() {
-        ACCESS => {
-            a.model.access = if is_on { .Given } else { .Denied }
-            a.model.scanning = is_on
-        },
+        ACCESS => a.model.permit(is_on),
+        CHOSEN => a.model.start(std.text.from_utf8_lossy(data)),
+        FOLDERS => if std.hot.try_box_into_inner<Vec<spleen.scan.Folder>>(number(data)) is .Some(folders) { a.model.offer_folders(move folders) },
         NIGHT => a.model.night = is_on,
         PROBLEM => {
             a.model.trouble(std.text.from_utf8_lossy(data))
@@ -84,13 +83,13 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, t_ns: u64, reduc
                 ui.android.route(mut app.surface.inner.window, mut app.model, ui.engine.HostEvent { kind, mods, a, b, t_ns })
             },
         }
-        if app.model.scrolled(app.surface.inner.window.scroll_of(list())) { app.surface.inner.window.invalidate() }
+        if app.model.scrolled(app.surface.inner.window.scroll_of(app.list())) { app.surface.inner.window.invalidate() }
         app.model.fetch()
-        for request in move std.mem.take(mut app.model.requests) { forward(move request) }
+        for request in move std.mem.take(mut app.model.requests) { forward(app.model.folder, move request) }
         if kind == ui.engine.EV_TICK {
             app.surface.frame(app.model, handle)
             if app.has_reader { app.readable = app.surface.project_reader([]) }
         }
     }
-    app.surface.requests(0, false) | if app.model.open is .Some(_) { ui.android.REQ_BACK } else { 0 }
+    app.surface.requests(0, false) | if app.model.has_back() { ui.android.REQ_BACK } else { 0 }
 }

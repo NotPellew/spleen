@@ -10,7 +10,7 @@ fn suggested(path: str, kind: spleen.moves.Kind) -> spleen.suggest.Suggestion {
 /// A look that finds `paths`, all of them screenshots except the receipt. `dropped` was turned down before.
 fn seen(paths: Vec<str>, dropped: str) -> Looked {
     let found = [Found { suggestion: suggested(path, if path == "receipt" { .Paper } else { .Screenshot }), dropped: path == dropped } for path in paths]
-    Looked { scanning: false, read: 9, photos: 9, found, undo: .None }
+    Looked { folder: "Pictures", scanning: false, read: 9, photos: 9, skipped: 0, found, undo: .None }
 }
 
 fn names(m: Model) -> Vec<str> { ["${o.suggestion.file.path}${if o.stays { " stays" } else { "" }}" for o in m.offers] }
@@ -21,7 +21,7 @@ fn tap(mut m: Model, msg: Msg) {
 }
 
 test "what the person decided outlives the next look, and older refusals stay hidden" {
-    let m = Model { width: 400.0, height: 800.0 }
+    let m = Model { width: 400.0, height: 800.0, folder: "Pictures" }
     m.update(seen(["receipt", "shot 1", "shot 2", "old"], "old"))
     assert names(m) == ["shot 1", "shot 2", "receipt"]
 
@@ -37,7 +37,7 @@ test "what the person decided outlives the next look, and older refusals stay hi
 }
 
 test "every photo of a long list is drawn somewhere on the way down, and few at once" {
-    let m = Model { width: 400.0, height: 800.0 }
+    let m = Model { width: 400.0, height: 800.0, folder: "Pictures" }
     m.update(seen(["shot ${1000 + i}" for i in 0..1000u64], ""))
     let drawn: Set<str> = Set.new<str>()
     let offset: f32 = 0.0
@@ -49,4 +49,35 @@ test "every photo of a long list is drawn somewhere on the way down, and few at 
         offset += 700.0
     }
     assert drawn.len() == 1000
+}
+
+test "a new folder starts empty, and news about the one before no longer count" {
+    let m = Model { width: 400.0, height: 800.0 }
+    m.start("")
+    assert m.picking && !m.has_back()
+    m.offer_folders([spleen.scan.Folder { path: "DCIM/Camera", photos: 2 }, spleen.scan.Folder { path: "Pictures", photos: 9 }])
+    let _ = m.scrolled(0.0)
+    tap(mut m, .Choose(1))
+    // Blood draws right after a tap, so the rows to draw have to fit the new list at once.
+    assert m.wishes().is_empty()
+    assert !m.picking && m.folder == "Pictures"
+    m.update(seen(["shot 1", "receipt"], ""))
+    tap(mut m, .Flip(0))
+
+    tap(mut m, .Change)
+    assert m.wishes().is_empty() && m.has_back()
+    tap(mut m, .Close)
+    assert names(m) == ["shot 1 stays", "receipt"]
+
+    tap(mut m, .Change)
+    tap(mut m, .Choose(0))
+    let last = m.requests.pop()?
+    assert last is .Scan && m.folder == "DCIM/Camera"
+    m.update(seen(["shot 1"], ""))
+    assert names(m).is_empty() && m.scanning
+
+    let news = seen(["shot 1"], "")
+    news.folder = "DCIM/Camera"
+    m.update(move news)
+    assert names(m) == ["shot 1"]
 }
