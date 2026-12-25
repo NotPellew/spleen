@@ -1,19 +1,25 @@
 namespace spleen
 
-const USAGE: str = "usage: spleen scan FOLDER          find clutter\n       spleen list [--json] FOLDER show what the last scan suggests\n       spleen review FOLDER        open the review page"
+const USAGE: str = "usage: spleen scan FOLDER          find clutter\n       spleen list [--json] FOLDER show what the last scan suggests\n       spleen review FOLDER        open the review page\n       spleen undo FOLDER          put the files of the last move back"
 
 fn complain(message: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("spleen: $message")
     1
 }
 
-fn review(folder: str) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio } {
+fn review(folder: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio } {
     try {
         spleen.review.run(folder)?
         0
     } catch {
         std.sys.IoError { kind, path, .. } => complain("$kind: $path"),
-        spleen.review.Problem.NotAFolder => complain("$folder is not a folder"),
+        spleen.scan.Problem.NotAFolder => complain("$folder is not a folder"),
+        spleen.scan.Problem.NoHome => complain("HOME is not set"),
+        spleen.scan.Problem.NoModel { path } => complain("the image model is missing: $path"),
+        spleen.scan.Problem.NeverScanned => complain("scan it first: spleen scan $folder"),
+        spleen.moves.Problem.Busy => complain("another Spleen is moving files in $folder"),
+        spleen.moves.Problem.Damaged { record } => complain("this record of an unfinished move is damaged: $record"),
+        spleen.moves.Problem.NothingToUndo => complain("nothing to undo"),
         spleen.review.Problem.NoBrowser => complain("cannot open a browser: xdg-open is missing"),
         std.os.Errno { .. } => complain("the system gave no random numbers"),
         http.RouteConflict.Duplicate { .. }
@@ -73,6 +79,30 @@ fn list(folder: str, json: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.
     }
 }
 
+fn undo(folder: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    try {
+        let back: u64 = 0
+        let handled = spleen.scan.library(folder)?.undo()?
+        for h in handled {
+            match h.outcome {
+                .Moved => back += 1,
+                .Missing => say("not in ${spleen.moves.CLUTTER} any more: ${h.path()}")?,
+                .Taken => say("its old name is taken: ${h.path()}")?,
+                .Changed | .Refused => say("could not be moved: ${h.path()}")?,
+            }
+        }
+        say("$back of ${handled.len()} files are back")?
+        if back == handled.len() { 0 } else { 1 }
+    } catch {
+        std.sys.IoError { kind, path, .. } => complain("$kind: $path"),
+        spleen.scan.Problem.NotAFolder => complain("$folder is not a folder"),
+        spleen.scan.Problem.NoHome => complain("HOME is not set"),
+        spleen.scan.Problem.NoModel { .. } | spleen.scan.Problem.NeverScanned | spleen.moves.Problem.NothingToUndo => complain("nothing to undo"),
+        spleen.moves.Problem.Busy => complain("another Spleen is moving files in $folder"),
+        spleen.moves.Problem.Damaged { record } => complain("this record of an unfinished move is damaged: $record"),
+    }
+}
+
 /// Developer command, left out of the usage text: see `tools/check_model.sh`.
 fn embed(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     try {
@@ -92,6 +122,7 @@ pub fn main() -> u8 {
         if args.len() == 2 && args[0] == "list" { return list(args[1], false) }
         if args.len() == 3 && args[0] == "list" && args[1] == "--json" { return list(args[2], true) }
         if args.len() == 2 && args[0] == "review" { return review(args[1]) }
+        if args.len() == 2 && args[0] == "undo" { return undo(args[1]) }
         if args.len() >= 4 && args[0] == "embed" { return embed(args.slice(1, args.len())) }
         std.sys.Stdio.eprintln(USAGE)
         2

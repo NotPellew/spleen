@@ -3,29 +3,99 @@
 namespace spleen.review
 
 const OPEN: u32 = 0
-const PAGE: u32 = 1
-const FINISH: u32 = 2
-const SECURITY: str = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
-const STYLE: str = ":root{color-scheme:light dark;font:17px/1.5 system-ui,sans-serif}body{max-width:40rem;margin:15vh auto;padding:0 1.5rem}code{overflow-wrap:anywhere}button{font:inherit;padding:.6rem 1.2rem}"
+const HTML: u32 = 1
+const STYLE: u32 = 2
+const SCRIPT: u32 = 3
+const DATA: u32 = 4
+const PHOTO: u32 = 5
+const BETTER: u32 = 6
+const MOVE: u32 = 7
+const UNDO: u32 = 8
+const FINISH: u32 = 9
+const ICON: u32 = 10
+const SECURITY: str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 @derive(Copy)
-pub enum Problem {
-    NotAFolder
-    NoBrowser
+pub enum Problem { NoBrowser }
+
+/// A suggestion together with the files it was made for.
+@derive(Eq)
+priv struct Offer {
+    kind: spleen.moves.Kind
+    file: spleen.moves.Stamp
+    /// For a copy, the better version that stays.
+    better: Option<spleen.moves.Stamp>
 }
+
+/// What the page shows. Its number changes with the contents, so that a choice made on an outdated
+/// page is not taken for one made on this one.
+priv struct View {
+    number: u64
+    offers: Vec<Offer>
+}
+
+@derive(std.Json)
+priv struct Shown {
+    folder: str
+    view: u64
+    offers: Vec<ShownOffer>
+    undo: Option<spleen.moves.Undoable>
+}
+
+/// `id` is the offer's place in the view.
+@derive(std.Json)
+priv struct ShownOffer {
+    id: u64
+    kind: spleen.moves.Kind
+    path: str
+    copy_of: Option<str>
+}
+
+@derive(std.Json)
+priv struct MoveOrder {
+    view: u64
+    photos: Vec<u64>
+}
+
+@derive(std.Json, Copy)
+priv struct UndoOrder { batch: u64 }
+
+@derive(std.Json)
+priv struct Done {
+    moved: u64
+    left: Vec<Left>
+}
+
+@derive(std.Json)
+priv struct Left {
+    path: str
+    why: spleen.moves.Outcome
+}
+
+@derive(Copy)
+priv enum Refusal { Outdated }
 
 /// What the serving loop needs to know about the page's state.
 pub service Session {
     fn is_finished() -> bool;
 }
 
-pub layer Session.Page(move folder: str, move code: str, move secret: str): http.App, Session {
+pub layer Session.Page(move folder: str, move code: str, move secret: str): http.App, Session needs { std.sys.Fs, std.sys.Env } {
     let opened: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
     let finished: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    let view: std.sync.Mutex<View> = std.sync.Mutex.new<View>(View { number: 0, offers: [] })
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/open/{code}", OPEN)?
-        b.add(.Get, "/{secret}/", PAGE)?
+        b.add(.Get, "/{secret}/", HTML)?
+        b.add(.Get, "/{secret}/style.css", STYLE)?
+        b.add(.Get, "/{secret}/script.js", SCRIPT)?
+        b.add(.Get, "/{secret}/icon.svg", ICON)?
+        b.add(.Get, "/{secret}/data", DATA)?
+        b.add(.Get, "/{secret}/photo/{view}/{id}", PHOTO)?
+        b.add(.Get, "/{secret}/better/{view}/{id}", BETTER)?
+        b.add(.Post, "/{secret}/move", MOVE)?
+        b.add(.Post, "/{secret}/undo", UNDO)?
         b.add(.Post, "/{secret}/finish", FINISH)?
     }
 
@@ -34,17 +104,25 @@ pub layer Session.Page(move folder: str, move code: str, move secret: str): http
         let given: str = req.param(0) ?? ""
         let expected = if req.route_id() == OPEN { code } else { secret }
         if !std.crypto.ct_eq(given, expected) { return refused() }
-        match req.route_id() {
+        private(match req.route_id() {
             OPEN => {
                 if !(req.method() is .Get) || opened.swap(true, .AcqRel) { return refused() }
-                private(http.Response.empty(303)).with_header("Location", "/$secret/")
+                http.Response.empty(303).with_header("Location", "/$secret/")
+            },
+            HTML => http.Response.text(200, spleen.page.HTML.clone()).with_content_type("text/html; charset=utf-8"),
+            STYLE => http.Response.text(200, spleen.page.STYLE.clone()).with_content_type("text/css; charset=utf-8"),
+            SCRIPT => http.Response.text(200, spleen.page.SCRIPT.clone()).with_content_type("text/javascript; charset=utf-8"),
+            ICON => http.Response.text(200, spleen.page.ICON.clone()).with_content_type("image/svg+xml"),
+            PHOTO | BETTER => {
+                let .Some(file) = asked_for(view, req.param(1) ?? "", req.param(2) ?? "", req.route_id() == BETTER) else { return refused() }
+                photo(folder, file)
             },
             FINISH => {
                 finished.store(true, .Release)
-                document("Finished", "You can close this tab.", false)
+                http.Response.no_content()
             },
-            _ => document("Review", folder, true),
-        }
+            _ => work(folder, view, req),
+        })
     }
 
     fn is_finished() -> bool { finished.load(.Acquire) }
@@ -59,15 +137,112 @@ priv fn private(move r: http.Response) -> http.Response {
         .with_header("Content-Security-Policy", SECURITY)
 }
 
-priv fn document(title: str, detail: str, can_finish: bool) -> http.Response {
-    let html = http.HtmlBuf.new()
-    html.raw("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Spleen</title><style>")
-    html.raw(STYLE)
-    html.raw("</style>")
-    html.elem("h1", [], title)
-    html.elem("p", [], detail)
-    if can_finish { html.raw("<form method=\"post\" action=\"finish\"><button>Finish</button></form>") }
-    private(http.Response.text(200, html.finish().into_str())).with_content_type("text/html; charset=utf-8")
+/// The suggestions that hold right now.
+priv fn offers(folder: str) -> Vec<Offer> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem } {
+    let seen = spleen.scan.unchanged(folder)?
+    let stamps: Map<str, spleen.moves.Stamp> = Map.new<str, spleen.moves.Stamp>()
+    for one in seen { stamps.insert(one.path.clone(), one.stamp()) }
+    let out: Vec<Offer> = []
+    for s in spleen.suggest.suggestions(move seen) {
+        let .Some(file) = stamps.get_cloned(s.path) else { continue }
+        let better: Option<spleen.moves.Stamp> = match s.copy_of { .Some(path) => stamps.get_cloned(path), .None => .None }
+        out.push(Offer { kind: s.kind, file, better })
+    }
+    move out
+}
+
+priv fn show(folder: str, view: std.sync.Mutex<View>) -> Shown
+needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
+    let current = offers(folder)?
+    let undo = spleen.scan.library(folder)?.newest()?
+    let shown: Vec<ShownOffer> = []
+    for i in 0..current.len() {
+        let copy_of: Option<str> = match current[i].better { .Some(better) => .Some(better.path.clone()), .None => .None }
+        shown.push(ShownOffer { id: i, kind: current[i].kind, path: current[i].file.path.clone(), copy_of })
+    }
+    let number = view.with { mut v =>
+        if v.number == 0 || v.offers != current {
+            v.number += 1
+            v.offers = current.clone()
+        }
+        v.number
+    }
+    Shown { folder: folder.clone(), view: number, offers: move shown, undo }
+}
+
+priv fn asked_for(view: std.sync.Mutex<View>, number: str, id: str, wants_better: bool) -> Option<spleen.moves.Stamp> {
+    let wanted = (try std.num.parse_u64(number)).ok()?
+    let place = (try std.num.parse_u64(id)).ok()?
+    view.with { mut v =>
+        if v.number != wanted || place >= v.offers.len() { .None }
+        else if wants_better { v.offers[place].better.clone() }
+        else { .Some(v.offers[place].file.clone()) }
+    }
+}
+
+/// The photo itself, if it is still the one on the page. The browser shrinks it and turns it the right way up.
+priv fn photo(folder: str, file: spleen.moves.Stamp) -> http.Response needs { std.sys.Fs } {
+    let path = std.path.join(folder, file.path)
+    let extension = std.path.extension(path) ?? ""
+    let kind = if std.text.eq_fold(extension, "png") { "image/png" } else if std.text.eq_fold(extension, "webp") { "image/webp" } else { "image/jpeg" }
+    try {
+        if !file.is(std.sys.Fs.lstat(path)?) { return refused() }
+        http.Response.bytes(200, std.sys.Fs.read(path)?).with_content_type(kind)
+    } catch {
+        std.sys.IoError { .. } => refused(),
+    }
+}
+
+/// Moves the chosen photos, as far as each one is still suggested for the reason on the page.
+priv fn move_out(folder: str, view: std.sync.Mutex<View>, order: MoveOrder) -> Done
+needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem, Refusal } {
+    let (number, shown) = view.with { mut v => (v.number, v.offers.clone()) }
+    if order.view != number { fail Refusal.Outdated }
+    let current = offers(folder)?
+    let library = spleen.scan.library(folder)?
+    let reserved: Set<str> = Set.new<str>()
+    let transfers: Vec<spleen.moves.Transfer> = []
+    let left: Vec<Left> = []
+    let chosen: Set<u64> = Set.new<u64>()
+    for id in order.photos {
+        if id >= shown.len() { fail Refusal.Outdated }
+        if !chosen.insert(id) { continue }
+        let offer = shown[id]
+        if !current.contains(offer) {
+            left.push(Left { path: offer.file.path.clone(), why: .Changed })
+            continue
+        }
+        if (try library.plan(offer.kind, offer.file, mut reserved)).ok() is .Some(t) { transfers.push(t) }
+        else { left.push(Left { path: offer.file.path.clone(), why: .Missing }) }
+    }
+    done(library.apply(move transfers)?, move left)
+}
+
+priv fn done(handled: Vec<spleen.moves.Handled>, move left: Vec<Left>) -> Done {
+    let moved: u64 = 0
+    for h in handled {
+        if h.outcome is .Moved { moved += 1 } else { left.push(Left { path: h.path(), why: h.outcome }) }
+    }
+    Done { moved, left: move left }
+}
+
+/// Answers the page's questions and orders.
+priv fn work(folder: str, view: std.sync.Mutex<View>, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Env } {
+    try {
+        match req.route_id() {
+            MOVE => http.Response.json(200, move_out(folder, view, req.json<MoveOrder>()?)?),
+            UNDO => http.Response.json(200, done(spleen.scan.library(folder)?.undo(.Some(req.json<UndoOrder>()?.batch))?, [])),
+            _ => http.Response.json(200, show(folder, view)?),
+        }
+    } catch {
+        http.Answered { answer } => answer,
+        Refusal.Outdated | spleen.moves.Problem.NothingToUndo => http.Response.text(409, "The folder changed since this page was loaded, so nothing was done. Please look again."),
+        spleen.moves.Problem.Busy => http.Response.text(409, "Another Spleen is moving files in this folder. Please try again."),
+        spleen.moves.Problem.Damaged { record } => http.Response.text(500, "This record of an unfinished move is damaged: $record"),
+        std.sys.IoError { kind, path, .. } => http.Response.text(500, "$kind: $path"),
+        spleen.scan.Problem.NeverScanned => http.Response.text(409, "Scan this folder again first."),
+        spleen.scan.Problem.NotAFolder | spleen.scan.Problem.NoHome | spleen.scan.Problem.NoModel { .. } => http.Response.text(500, "The folder is gone."),
+    }
 }
 
 priv fn random_name() -> str needs { std.sys.Random } fails { std.os.Errno } {
@@ -88,10 +263,11 @@ priv fn open_browser(move link: str) needs { std.sys.Process } fails { std.sys.I
 
 /// Opens the review page for `folder` in the browser and serves it until the page is finished or
 /// the program is interrupted.
-pub fn run(folder: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process }
-fails { std.sys.IoError, std.os.Errno, http.RouteConflict, Problem } {
-    let path = std.sys.Fs.resolve(folder)?
-    if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail .NotAFolder }
+pub fn run(folder: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process }
+fails { std.sys.IoError, std.os.Errno, http.RouteConflict, Problem, spleen.scan.Problem, spleen.moves.Problem } {
+    let _ = spleen.scan.unchanged(folder)?
+    let library = spleen.scan.library(folder)?
+    library.recover()?
     let code = random_name()?
     let secret = random_name()?
     let signals = std.sys.Signals.open([.Int, .Term])?
@@ -100,7 +276,7 @@ fails { std.sys.IoError, std.os.Errno, http.RouteConflict, Problem } {
     defer { std.sys.Net.close(move listener) ?? () }
     open_browser("http://127.0.0.1:${std.sys.Net.local_port(listener)?}/open/$code")?
     let options = http.ServeOptions { tick_ms: .Some(200), drain_ms: 1000 }
-    provide { Session.Page(move path, move code, move secret) } {
+    provide { Session.Page(library.root.clone(), move code, move secret) } {
         http.serve_on_signals(listener, signals, options) { _ => if Session.is_finished() { .Stop } else { .Continue } }?
     }
 }

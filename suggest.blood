@@ -28,6 +28,10 @@ pub struct Seen {
     facts: Option<Facts>
 }
 
+pub fn Seen.stamp(s: Seen) -> spleen.moves.Stamp {
+    spleen.moves.Stamp { path: s.path.clone(), inode: s.inode, bytes: s.bytes, modified_ns: s.modified_ns }
+}
+
 @derive(std.Json, Eq, Show)
 pub struct Suggestion {
     path: str

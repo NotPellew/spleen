@@ -20,6 +20,20 @@ pub fn Kind.folder(k: Kind) -> str {
     }
 }
 
+/// A file as somebody saw it. `path` is relative to the library.
+@derive(std.Json, Eq, Show)
+pub struct Stamp {
+    path: str
+    inode: u64
+    bytes: u64
+    modified_ns: i64
+}
+
+/// Whether `st` describes the very same, unchanged file.
+pub fn Stamp.is(s: Stamp, st: std.sys.Stat) -> bool {
+    st.kind is .File && st.inode == s.inode && st.len == s.bytes && st.modified.ns == s.modified_ns
+}
+
 /// One file going from one place to another. Both are inside the library and relative to it, which
 /// `Library.plan` and `Library.load` make sure of. The other fields describe the file as approved.
 @derive(std.Json, Eq, Show)
@@ -48,6 +62,9 @@ pub struct Handled {
     outcome: Outcome
 }
 
+/// Where the file was before this step.
+pub fn Handled.path(h: Handled) -> str { h.transfer.from.clone() }
+
 @derive(std.Json, Copy, Eq, Show)
 priv enum Stage { Applying, Applied, Undoing }
 
@@ -62,7 +79,15 @@ pub enum Problem {
     Busy
     /// A record is unreadable or names a place outside the library. Nothing was touched.
     Damaged { record: str }
+    /// There is no batch, or not the expected one.
     NothingToUndo
+}
+
+/// The batch that an undo would put back.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Undoable {
+    batch: u64
+    files: u64
 }
 
 /// A folder of photos, and the folder outside it where Spleen keeps its records.
@@ -332,12 +357,12 @@ pub fn Library.recover(l: Library) needs { std.sys.Fs } fails { std.sys.IoError,
     l.recover_taken()?
 }
 
-/// Where `from` goes: the same path under the folder for `kind`, with a number added if that name exists
-/// or is in `reserved`. Fails `NotFound` if `from` is not a file inside the library.
-pub fn Library.plan(l: Library, kind: Kind, from: str, mut reserved: Set<str>) -> Transfer needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
-    if !is_inside(from) || !l.has_real_folders(from)? { fail NotFound {} }
-    let .Some(st) = look(l.at(from))? else { fail NotFound {} }
-    if !(st.kind is .File) { fail NotFound {} }
+/// Where `file` goes: the same path under the folder for `kind`, with a number added if that name exists
+/// or is in `reserved`. Whether the file is still what `file` says is checked when it is moved.
+/// Fails `NotFound` if the path does not lead into the library.
+pub fn Library.plan(l: Library, kind: Kind, file: Stamp, mut reserved: Set<str>) -> Transfer needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
+    let from = file.path
+    if !is_inside(from) { fail NotFound {} }
     let name = std.path.file_name(from)?
     let extension = std.path.extension(name) ?? ""
     let stem = if extension.is_empty() { name.clone() } else { name[0..name.len() - extension.len() - 1].clone() }
@@ -349,7 +374,7 @@ pub fn Library.plan(l: Library, kind: Kind, from: str, mut reserved: Set<str>) -
         copy += 1
     }
     let _ = reserved.insert(to.clone())
-    Transfer { from: from.clone(), to, inode: st.inode, bytes: st.len, modified_ns: st.modified.ns }
+    Transfer { from: from.clone(), to, inode: file.inode, bytes: file.bytes, modified_ns: file.modified_ns }
 }
 
 /// Moves approved files out of the way as one batch and says what happened to each.
@@ -366,15 +391,26 @@ pub fn Library.apply(l: Library, move transfers: Vec<Transfer>) -> Vec<Handled> 
     l.finish(number, move batch)?
 }
 
+/// The newest batch, if any.
+pub fn Library.newest(l: Library) -> Option<Undoable> needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    if look(l.records)? is .None { return .None }
+    let existing = l.numbers()?
+    if existing.is_empty() { return .None }
+    let batch = existing[existing.len() - 1]
+    .Some(Undoable { batch, files: l.load(batch)?.transfers.len() })
+}
+
 /// Puts the files of the newest batch back, including ones edited since, and says what happened to
-/// each. Files whose old name is taken stay where they are and can be tried again.
-pub fn Library.undo(l: Library) -> Vec<Handled> needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+/// each. Files whose old name is taken stay where they are and can be tried again. With
+/// `expected`, it does nothing unless that is the newest batch.
+pub fn Library.undo(l: Library, expected: Option<u64> = .None) -> Vec<Handled> needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
     let lock = l.take()?
     defer std.sys.Fs.close_quiet(move lock)
     l.recover_taken()?
     let existing = l.numbers()?
     if existing.is_empty() { fail .NothingToUndo }
     let number = existing[existing.len() - 1]
+    if expected is .Some(n) && n != number { fail .NothingToUndo }
     let transfers: Vec<Transfer> = []
     for t in l.load(number)?.transfers {
         let back = reversed(t)

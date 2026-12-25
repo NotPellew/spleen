@@ -30,7 +30,10 @@ fn tree(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } 
 fn plan_all(l: Library, places: Vec<str>) -> Vec<Transfer> needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
     let reserved: Set<str> = Set.new<str>()
     let out: Vec<Transfer> = []
-    for place in places { out.push(l.plan(.Copy, place, mut reserved)?) }
+    for place in places {
+        let st = std.sys.Fs.lstat("${l.root}/$place")?
+        out.push(l.plan(.Copy, Stamp { path: place.clone(), inode: st.inode, bytes: st.len, modified_ns: st.modified.ns }, mut reserved)?)
+    }
     move out
 }
 

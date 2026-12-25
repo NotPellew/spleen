@@ -93,10 +93,6 @@ priv fn at(path: str, st: std.sys.Stat) -> spleen.suggest.Seen {
     spleen.suggest.Seen { path: path.clone(), inode: st.inode, bytes: st.len, modified_ns: st.modified.ns, facts: .None }
 }
 
-priv fn is_same(a: spleen.suggest.Seen, b: spleen.suggest.Seen) -> bool {
-    a.inode == b.inode && a.bytes == b.bytes && a.modified_ns == b.modified_ns
-}
-
 /// Everything remembered under `state`, by path. A line cut short by a crash is left out.
 priv fn remembered(state: str) -> Map<str, spleen.suggest.Seen> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Map<str, spleen.suggest.Seen> = Map.new<str, spleen.suggest.Seen>()
@@ -139,15 +135,14 @@ needs { std.sys.Fs } {
 pub fn run(folder: str) -> Report needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
 fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights } {
     let (root, state) = places(folder)?
-    let library = spleen.moves.Library { root: root.clone(), records: std.path.join(state, "moves") }
-    library.recover()?
+    library(folder)?.recover()?
     let known = remembered(state)?
     let listing = walk(root)
     let fresh: Vec<u64> = []
     for i in 0..listing.photos.len() {
         match known.get_cloned(listing.photos[i].path) {
             // Files that could not be read get another chance: the disk may have had a bad moment.
-            .Some(before) if before.facts is .Some(_) && is_same(before, listing.photos[i]) => listing.photos[i].facts = before.facts,
+            .Some(before) if before.facts is .Some(_) && before.stamp() == listing.photos[i].stamp() => listing.photos[i].facts = before.facts,
             _ => fresh.push(i),
         }
     }
@@ -220,15 +215,25 @@ needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { std.sy
     move found
 }
 
-/// Suggestions for the last scan of `folder`, without photos that changed or went away since.
-pub fn suggestions(folder: str) -> Vec<spleen.suggest.Suggestion> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+/// The library in `folder`, for moving its files.
+pub fn library(folder: str) -> spleen.moves.Library needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+    let (root, state) = places(folder)?
+    spleen.moves.Library { root, records: std.path.join(state, "moves") }
+}
+
+/// What the last scan of `folder` saw, without photos that changed or went away since.
+pub fn unchanged(folder: str) -> Vec<spleen.suggest.Seen> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
     let (root, state) = places(folder)?
     if !std.sys.Fs.exists(memory_file(state))? { fail .NeverScanned }
     let known = remembered(state)?
     let current: Vec<spleen.suggest.Seen> = []
     for path in known.keys() {
         let .Some(seen) = known.get_cloned(path) else { continue }
-        if (try std.sys.Fs.lstat(std.path.join(root, path))).ok() is .Some(st) && st.kind is .File && is_same(seen, at(path, st)) { current.push(seen) }
+        if (try std.sys.Fs.lstat(std.path.join(root, path))).ok() is .Some(st) && seen.stamp().is(st) { current.push(seen) }
     }
-    spleen.suggest.suggestions(move current)
+    move current
+}
+
+pub fn suggestions(folder: str) -> Vec<spleen.suggest.Suggestion> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+    spleen.suggest.suggestions(unchanged(folder)?)
 }

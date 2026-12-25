@@ -1,6 +1,6 @@
 # Spleen: plan for version 1
 
-The spleen filters blood and clears out old cells. Written 2026-12-23. Status: steps 1 to 4 of 7 done.
+The spleen filters blood and clears out old cells. Written 2026-12-23. Status: steps 1 to 5 of 7 done.
 
 ## Goal
 
@@ -79,12 +79,14 @@ Each step ends with a check that has to pass before the next one starts.
 2. **Prove the plumbing.** A tiny page served by `http`, opened in the browser by a `spleen` command. *Pass:* it works on Linux from this repository, and requests without the private link are refused.
    *Result, 2026-12-23:* passed in headless Chrome.
 3. **Moves and undo.** Built before any suggestion can use them. *Pass:* generated tests with random folders, name clashes and a crash at every step never lose or overwrite a file.
-   *Result, 2026-12-23:* passed, against a simulated disk that loses power before and after every change (and again during recovery), 2,000 random interference runs, and the real disk. Eleven deliberate breaks of the code are each caught by a test. Not tested: killing a real process, which needs step 5's Approve button, and another program changing a file in the instant between the last check and the removal.
+   *Result, 2026-12-23:* passed, against a simulated disk that loses power before and after every change (and again during recovery), 2,000 random interference runs, and the real disk. Eleven deliberate breaks of the code are each caught by a test. Killing a real process was tested in step 5. Not tested: another program changing a file in the instant between the last check and the removal.
 4. **Scan and suggest.** *Pass:* on a fresh sample of the owner's photos, at least 95% of screenshot and copy suggestions and 85% of paper suggestions are right.
    *Result, 2026-12-25:* passed on 326 photos the rules had never seen, graded by the owner. Right: 70 of 72 screenshots (97%), 39 of 41 papers (95%), 23 of 23 copies, 22 of them identical files. 44 of the 72 screenshots had a telling name; of the 28 found by the model alone, 27 were right.
    *Missed:* 13 of 80 photos it left alone were screenshots or papers. For 12 of them, the model split its score between "screenshot" and "paper", so neither reached 0.6 or camera data ruled out a screenshot. Adding the two scores would have caught all 12, with 3 wrong ones among the graded photos.
    *Tried and dropped:* on photos that rule didn't come from, adding the scores did worse. It added 15 wrong suggestions for 1,000 public photos of ordinary scenes (the limit set beforehand was 10), and on the owner's first sample 4 of the 7 graded photos it added were wrong. A stricter limit of 0.7 adds only 4 per 1,000, but the same 4 of 7 are wrong.
 5. **Review page.** Reuse the test's page, with Approve and Undo. *Pass:* a full scan, approve and undo in a real browser leaves the folder exactly as it was.
+   *Result, 2026-12-25:* passed in headless Chrome on a made-up folder: names, contents, times and file numbers were all the same after undo. Spleen was also ended 40 times without warning around a move of 1,524 files, 8 of them halfway through; the next start finished the batch or left it alone, and undo restored everything. 3,500 suggestions load in 0.3 s and move in 0.4 s. Rerun with `tools/check_review.py`.
+   *Differs from the plan:* the page shows the original files and lets the browser shrink them, because making small versions would block Spleen's only server thread. A photo you let stay is remembered only while the page is open; keeping that for good belongs with `drop` in step 6.
 6. **Agent use.** `--json` and `--help`. *Pass:* Claude Code, told only that `spleen` is installed, runs a cleanup up to the review page, and no command lets it approve.
 7. **Release.** README, demo and a Linux x86-64 download. The owner uses it on a real folder first.
 
