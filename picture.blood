@@ -46,7 +46,14 @@ priv fn without_leftovers(bytes: [u8]) -> [u8] {
     bytes
 }
 
-pub fn prepare(file: [u8]) -> Prepared fails { image.Error } {
+priv struct Opened {
+    source: image.Image
+    header: image.Header
+    facts: spleen.exif.Facts
+}
+
+/// Decodes a photo. A large JPEG comes out smaller, but never with a long side below `long_side`.
+priv fn open(file: [u8], long_side: u64) -> Opened fails { image.Error } {
     let bytes = without_leftovers(file)
     let caps = image.Caps { max_pixels: MAX_JPEG }
     let .Some(header) = image.probe(bytes, caps) else { fail .Unsupported }
@@ -55,7 +62,7 @@ pub fn prepare(file: [u8]) -> Prepared fails { image.Error } {
     let source = if header.format is .Jpeg {
         let long = (if header.w > header.h { header.w } else { header.h }).to_u64()
         let eighths: u32 = 8
-        while eighths > 1 && long * (eighths / 2).to_u64() / 8 >= LONG_SIDE { eighths /= 2 }
+        while eighths > 1 && long * (eighths / 2).to_u64() / 8 >= long_side { eighths /= 2 }
         image.jpeg_decode_with(bytes, caps, image.JpegOptions { scale: eighths })?
     } else {
         image.decode(bytes, caps)?
@@ -63,12 +70,61 @@ pub fn prepare(file: [u8]) -> Prepared fails { image.Error } {
     if header.has_alpha {
         for i in 0..source.pixels.len() / 4 { source.pixels[i * 4 + 3] = 255 }
     }
+    Opened { source, header, facts }
+}
+
+pub fn prepare(file: [u8]) -> Prepared fails { image.Error } {
+    let photo = open(file, LONG_SIDE)?
     Prepared {
-        patches: patches(source, facts.turn)?
-        print: print(source, facts.turn)?
-        area: header.w.to_u64() * header.h.to_u64()
-        camera: facts.camera
+        patches: patches(photo.source, photo.facts.turn)?
+        print: print(photo.source, photo.facts.turn)?
+        area: photo.header.w.to_u64() * photo.header.h.to_u64()
+        camera: photo.facts.camera
     }
+}
+
+/// The middle `w` by `h` of `source`.
+priv fn middle(source: image.Image, w: u64, h: u64) -> image.Image {
+    let left = (source.w.to_u64() - w) / 2
+    let top = (source.h.to_u64() - h) / 2
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
+    pixels.resize_u8(w * h * 4, 0)
+    for y in 0..h {
+        let from = ((top + y) * source.w.to_u64() + left) * 4
+        let _ = std.slice.copy_from<u8>(mut pixels[y * w * 4..(y + 1) * w * 4], source.pixels[from..from + w * 4])
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels }
+}
+
+priv fn at_least_one(n: u64) -> u64 { if n == 0 { 1 } else { n } }
+
+/// A photo for showing on a screen, the right way up: shrunk to fit into `w` by `h` if `whole`, and
+/// otherwise filling it, without the edges that stick out.
+pub fn view(file: [u8], w: u64, h: u64, whole: bool) -> image.Image fails { image.Error } requires w > 0 && h > 0 {
+    let photo = open(file, if w > h { w } else { h })?
+    let turn = photo.facts.turn
+    // The sizes as they are stored, which is before turning.
+    let (tw, th): (u64, u64) = if turn >= 5 { (h, w) } else { (w, h) }
+    let (sw, sh) = (photo.source.w.to_u64(), photo.source.h.to_u64())
+    let is_wider = sw * th > tw * sh
+    let source = photo.source
+    if whole {
+        if is_wider { th = at_least_one(sh * tw / sw) } else { tw = at_least_one(sw * th / sh) }
+    } else if is_wider {
+        source = middle(source, at_least_one(sh * tw / th), sh)
+    } else {
+        source = middle(source, sw, at_least_one(sw * th / tw))
+    }
+    let small = image.resample(source, tw.to_u32(), th.to_u32(), .Bicubic)?
+    let (width, height): (u64, u64) = if turn >= 5 { (th, tw) } else { (tw, th) }
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(width * height * 4)
+    for y in 0..height {
+        for x in 0..width {
+            let from = stored_at(turn, tw, th, x, y) * 4
+            for i in 0..4u64 { pixels.push(small.pixels[from + i]) }
+        }
+    }
+    image.Image { w: width.to_u32(), h: height.to_u32(), pixels }
 }
 
 /// Where the picture stored in a `w` by `h` grid with EXIF orientation `turn` has the spot shown at

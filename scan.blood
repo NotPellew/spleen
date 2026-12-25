@@ -150,7 +150,15 @@ fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights
         for (i, facts) in move read_all(root, state, listing.photos, fresh)? { listing.photos[i].facts = facts }
     }
     let text = std.bytes.Bytes.new()
-    for seen in listing.photos { text.push_str(line_for(seen)) }
+    let present: Set<str> = Set.new<str>()
+    for seen in listing.photos {
+        text.push_str(line_for(seen))
+        let _ = present.insert(seen.path.clone())
+    }
+    // Photos in Clutter are remembered under their old names, so that an undo needs no new scan.
+    for path in library(folder)?.away()? {
+        if !present.contains(path) && known.get_cloned(path) is .Some(before) { text.push_str(line_for(before)) }
+    }
     std.sys.Fs.write_atomic(memory_file(state), text.view_of())?
     let unreadable = [seen.path.clone() for seen in listing.photos if seen.facts is .None]
     Report {
@@ -221,8 +229,15 @@ pub fn library(folder: str) -> spleen.moves.Library needs { std.sys.Fs, std.sys.
     spleen.moves.Library { root, records: std.path.join(state, "moves") }
 }
 
-/// What the last scan of `folder` saw, without photos that changed or went away since.
-priv fn unchanged(folder: str) -> Vec<spleen.suggest.Seen> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+/// How many photos are in `folder` now.
+pub fn count(folder: str) -> u64 needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+    let (root, _) = places(folder)?
+    walk(root).photos.len()
+}
+
+/// What the last scan of `folder` saw, or the running one so far, without photos that changed or
+/// went away since.
+pub fn unchanged(folder: str) -> Vec<spleen.suggest.Seen> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
     let (root, state) = places(folder)?
     if !std.sys.Fs.exists(memory_file(state))? { fail .NeverScanned }
     let known = remembered(state)?

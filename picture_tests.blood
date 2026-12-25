@@ -1,0 +1,28 @@
+namespace spleen.picture
+
+/// A wide picture: red on the left, green in the middle, blue on the right.
+fn wide() -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = []
+    for _ in 0..20u64 {
+        for x in 0..60u64 {
+            for c in 0..3u64 { pixels.push(if x / 20 == c { 255 } else { 0 }) }
+            pixels.push(255)
+        }
+    }
+    image.png_encode(image.Image { w: 60, h: 20, pixels })?
+}
+
+/// Which of red, green and blue is strongest at this spot.
+fn strongest(i: image.Image, x: u64, y: u64) -> u64 {
+    let at = (y * i.w.to_u64() + x) * 4
+    if i.pixels[at] > 128 { 0 } else if i.pixels[at + 1] > 128 { 1 } else { 2 }
+}
+
+test "a view shows the whole photo, or fills its frame with the middle" {
+    let whole = view(wide()?, 30, 30, true)?
+    assert (whole.w, whole.h) == (30, 10)
+    assert [strongest(whole, x, 5) for x in [2u64, 15, 27]] == [0, 1, 2]
+    let filled = view(wide()?, 10, 10, false)?
+    assert (filled.w, filled.h) == (10, 10)
+    assert [strongest(filled, x, 5) for x in [1u64, 5, 8]] == [1, 1, 1]
+}

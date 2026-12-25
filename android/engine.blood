@@ -1,0 +1,153 @@
+/// What the app does away from the screen. Java calls `work` on its own threads, and each job answers
+/// with a message for the screen or for Java.
+namespace spleen.android
+
+/// Messages for the screen. `LOOKED`, `PICTURE` and `SETTLED` carry the number of a `std.hot` box with
+/// the value of that name, because only bytes get through Java.
+const LOOKED: u32 = 1
+const PICTURE: u32 = 2
+/// A sentence for the person.
+const PROBLEM: u32 = 3
+/// Whether the app may see the photos, as one byte.
+const ACCESS: u32 = 4
+const SETTLED: u32 = 5
+/// Whether the phone is in dark mode, as one byte.
+const NIGHT: u32 = 6
+
+/// Something for the phone's log.
+const NOTE: u32 = 99
+
+/// Requests to Java. Those from `SCAN` on are jobs that Java gives back to `work` on another thread.
+const ASK_ACCESS: u32 = 100
+/// Java shall move these files: a JSON list of `Errand`.
+const CARRY: u32 = 101
+/// Java shall repeat `LOOK` while this goes on, and once more afterwards.
+const SCAN: u32 = 110
+const LOOK: u32 = 111
+const SHOW: u32 = 112
+const DECIDE: u32 = 113
+const MOVE: u32 = 114
+const BACK: u32 = 115
+/// Follows `CARRY`.
+const SETTLE: u32 = 116
+
+extern service Phone { fn tell(code: u32, data: [u8]) = "spleen_tell"; }
+
+@derive(std.Json)
+priv struct Errand {
+    from: str
+    to: str
+}
+
+/// The number of a box, as it travels: eight bytes, highest first.
+fn number(bytes: [u8]) -> u64 {
+    let out: u64 = 0
+    for b in bytes { out = out << 8 | b.to_u64() }
+    out
+}
+
+/// Hands a request from the screen to Java.
+fn forward(move request: spleen.phone.Request) needs { Phone } {
+    match move request {
+        .Access => send(ASK_ACCESS, 0),
+        .Scan => send(SCAN, 0),
+        .Show { wish } => send(SHOW, std.hot.box_new_shared<spleen.phone.Wish>(wish)),
+        .Decide { decision } => send(DECIDE, std.hot.box_new_shared<spleen.phone.Decision>(decision)),
+        .Move { approved } => send(MOVE, std.hot.box_new_shared<spleen.phone.Approved>(approved)),
+        .Back { batch } => send(BACK, batch),
+    }
+}
+
+fn send(code: u32, number: u64) needs { Phone } {
+    let bytes: Vec<u8> = [(number >> (56 - 8 * i)).to_u8() for i in 0..8u64]
+    Phone.tell(code, bytes)
+}
+
+priv fn complain(problem: str) needs { Phone } { Phone.tell(PROBLEM, problem) }
+
+priv fn look(folder: str, scanning: bool) -> spleen.phone.Looked needs { std.sys.Fs, std.sys.Env }
+fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
+    let known = try {
+        spleen.scan.unchanged(folder)?
+    } catch {
+        spleen.scan.Problem.NeverScanned => [],
+        e => fail e,
+    }
+    let drops = spleen.scan.drops(folder)?
+    let found: Vec<spleen.phone.Found> = []
+    let read = known.len()
+    for suggestion in move spleen.suggest.suggestions(move known) {
+        let dropped = drops.has(suggestion)
+        found.push(spleen.phone.Found { suggestion, dropped })
+    }
+    spleen.phone.Looked {
+        scanning
+        read
+        photos: spleen.scan.count(folder)?
+        found
+        undo: spleen.scan.library(folder)?.newest()?
+    }
+}
+
+priv fn carry(errands: Vec<spleen.moves.Transfer>) needs { Phone } {
+    let list = [Errand { from: t.source(), to: t.target() } for t in errands]
+    Phone.tell(CARRY, std.json.encode(list))
+}
+
+/// Makes the picture that `wish` is about.
+priv fn show(folder: str, move wish: spleen.phone.Wish) needs { std.sys.Fs, Phone } {
+    let (w, h): (u64, u64) = match wish.size {
+        .Small => (216, 288),
+        .Medium => (288, 384),
+        .Large => (900, 1200),
+    }
+    let bytes = (try std.sys.Fs.read(std.path.join(folder, wish.path))).ok() ?? []
+    let made = (try spleen.picture.view(bytes, w, h, wish.size is .Large)).ok()
+    send(PICTURE, std.hot.box_new_shared<spleen.phone.Picture>(spleen.phone.Picture { wish, image: made }))
+}
+
+/// Does one job. `number` is a box from the screen, or what the job says.
+priv fn perform(job: u32, number: u64, folder: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Phone }
+fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem, spleen.vision.BadWeights } {
+    match job {
+        SCAN => { let _ = spleen.scan.run(folder)? },
+        // 1 while a scan is running.
+        LOOK => send(LOOKED, std.hot.box_new_shared<spleen.phone.Looked>(look(folder, number == 1)?)),
+        SHOW => if std.hot.try_box_into_inner<spleen.phone.Wish>(number) is .Some(wish) { show(folder, move wish) },
+        DECIDE => if std.hot.try_box_into_inner<spleen.phone.Decision>(number) is .Some(d) { spleen.scan.decide(folder, d.suggestions, d.stays)? },
+        MOVE => {
+            let .Some(approved) = std.hot.try_box_into_inner<spleen.phone.Approved>(number) else { return }
+            let l = spleen.scan.library(folder)?
+            let reserved: Set<str> = Set.new<str>()
+            let transfers: Vec<spleen.moves.Transfer> = []
+            for (kind, file) in approved.files { transfers.push(l.plan(kind, file, mut reserved)?) }
+            carry(l.hand_over(move transfers)?)
+        },
+        // The number of the batch to put back.
+        BACK => carry(spleen.scan.library(folder)?.hand_back(number)?),
+        SETTLE => send(SETTLED, std.hot.box_new_shared<spleen.phone.Settled>(spleen.phone.Settled { handled: spleen.scan.library(folder)?.settle()? })),
+        _ => (),
+    }
+}
+
+/// What Java calls through bridge.c. Anything that goes wrong becomes a sentence for the person.
+@export("spleen_work")
+pub fn work(job: u32, number: u64) {
+    provide { std.sys.Host, std.tasks.PoolTasks, Phone } {
+        try {
+            perform(job, number, std.sys.Env.var_non_empty("SPLEEN_LIBRARY") ?? "")?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                Phone.tell(NOTE, "$kind: $path")
+                complain("Your phone could not read or save a file. Try again.")
+            },
+            std.NotFound { .. } => complain("A photo is not where it was. Look again."),
+            spleen.scan.Problem.NotAFolder => complain("There is no folder for Spleen to look at."),
+            spleen.scan.Problem.NoHome | spleen.scan.Problem.NoModel { .. } | spleen.scan.Problem.NeverScanned
+            | spleen.vision.BadWeights.WrongSize { .. } | spleen.vision.BadWeights.WrongFormat => complain("Spleen is not installed properly. Install it again."),
+            spleen.moves.Problem.Busy => complain("Spleen is still moving photos."),
+            spleen.moves.Problem.Damaged { .. } => complain("Spleen's notes about the last move are damaged, so it leaves your photos alone."),
+            spleen.moves.Problem.NothingToUndo => complain("There is nothing to put back."),
+        }
+    }
+}

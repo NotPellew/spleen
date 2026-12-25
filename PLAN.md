@@ -97,9 +97,8 @@ Each step ends with a check that has to pass before the next one starts.
 
 | Risk | What we do |
 |---|---|
-| Blood is pre-alpha, its repo is 11 days old, and it breaks compatibility freely | Pin 0.0.19. Upgrade only on purpose, with the full checks |
-| Its ownership checker accepts some unsafe programs | No `Unsafe` and no C code in Spleen. File safety rests on the journal and tests, not on the compiler |
-| Known bug in 0.0.19: ordinary tests don't link on Linux with GNU `ld` (upstream #59, closed) | Run them with `--release` |
+| Blood is pre-alpha, its repo is 11 days old, and it breaks compatibility freely | Pin one version, now 0.0.23. Upgrade only on purpose, with the full checks |
+| Its ownership checker accepts some unsafe programs | No `Unsafe` in Spleen, and no C code except a small bridge to Java in the Android app. File safety rests on the journal and tests, not on the compiler |
 | Other compiler bugs | Report them upstream (they take issues, not outside pull requests). Keep the Python test as a second opinion on results |
 | Few people know Blood | Accepted: it's part of the point |
 | `image` refuses valid files: PNGs with leftover data after their end, and by default anything over 32 megapixels | Both handled in `picture.blood`. Every file that cannot be read is reported and tried again in the next scan |

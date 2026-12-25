@@ -1,0 +1,52 @@
+namespace spleen.phone
+
+fn suggested(path: str, kind: spleen.moves.Kind) -> spleen.suggest.Suggestion {
+    spleen.suggest.Suggestion {
+        file: spleen.moves.Stamp { path: path.clone(), inode: 1, bytes: 1, modified_ns: 1 }
+        sha: "sha of $path", kind, reason: .Looks, score: .None, better: .None
+    }
+}
+
+/// A look that finds `paths`, all of them screenshots except the receipt. `dropped` was turned down before.
+fn seen(paths: Vec<str>, dropped: str) -> Looked {
+    let found = [Found { suggestion: suggested(path, if path == "receipt" { .Paper } else { .Screenshot }), dropped: path == dropped } for path in paths]
+    Looked { scanning: false, read: 9, photos: 9, found, undo: .None }
+}
+
+fn names(m: Model) -> Vec<str> { ["${o.suggestion.file.path}${if o.stays { " stays" } else { "" }}" for o in m.offers] }
+
+fn tap(mut m: Model, msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    m.on(msg, mut cmds)
+}
+
+test "what the person decided outlives the next look, and older refusals stay hidden" {
+    let m = Model { width: 400.0, height: 800.0 }
+    m.update(seen(["receipt", "shot 1", "shot 2", "old"], "old"))
+    assert names(m) == ["shot 1", "shot 2", "receipt"]
+
+    tap(mut m, .Flip(1))
+    m.update(seen(["receipt", "shot 1", "shot 2"], "shot 2"))
+    assert names(m) == ["shot 1", "shot 2 stays", "receipt"]
+    assert m.approved() == 2
+
+    tap(mut m, .Move)
+    let last = m.requests.pop()?
+    let files = match last { .Move { approved } => [file.path.clone() for (_, file) in approved.files], _ => [] }
+    assert files == ["shot 1", "receipt"]
+}
+
+test "every photo of a long list is drawn somewhere on the way down, and few at once" {
+    let m = Model { width: 400.0, height: 800.0 }
+    m.update(seen(["shot ${1000 + i}" for i in 0..1000u64], ""))
+    let drawn: Set<str> = Set.new<str>()
+    let offset: f32 = 0.0
+    while offset < 70_000.0 {
+        let _ = m.scrolled(offset)
+        let wishes = m.wishes()
+        assert wishes.len() < 40
+        for wish in wishes { let _ = drawn.insert(wish.path.clone()) }
+        offset += 700.0
+    }
+    assert drawn.len() == 1000
+}

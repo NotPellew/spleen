@@ -1,0 +1,96 @@
+/// Connects the screen with Android. Blood's `BloodView` calls these functions, always on the same thread.
+namespace spleen.android
+
+priv struct App {
+    model: spleen.phone.Model
+    surface: ui.android.Surface<spleen.phone.Msg>
+    /// Whether a screen reader is on, and what it can read.
+    has_reader: bool = false
+    readable: Vec<u8> = []
+}
+
+/// Blood's name for the list, to ask how far it is scrolled.
+priv fn list() -> ui.Id { ui.key("root").child("page").child("list") }
+
+/// A message from Java or from a job.
+priv fn App.hear(mut a: App, handle: u64, code: i32, data: [u8]) needs { ui.WindowHost } {
+    let is_on = data.len() > 0 && data[0] == 1
+    match code.to_u32() {
+        ACCESS => {
+            a.model.access = if is_on { .Given } else { .Denied }
+            a.model.scanning = is_on
+        },
+        NIGHT => a.model.night = is_on,
+        PROBLEM => {
+            a.model.trouble(std.text.from_utf8_lossy(data))
+        },
+        LOOKED => if std.hot.try_box_into_inner<spleen.phone.Looked>(number(data)) is .Some(news) { a.model.update(move news) },
+        SETTLED => if std.hot.try_box_into_inner<spleen.phone.Settled>(number(data)) is .Some(settled) { a.model.report(settled) },
+        PICTURE => if std.hot.try_box_into_inner<spleen.phone.Picture>(number(data)) is .Some(picture) { a.model.keep(handle, move picture) },
+        _ => (),
+    }
+}
+
+@export("blood_android_open")
+pub fn open(saved: [u8]) -> u64 {
+    let _ = saved
+    std.hot.box_new<App>(App { model: spleen.phone.Model.new(), surface: ui.android.Surface.new<spleen.phone.Msg>(4096, .Light) })
+}
+
+@export("blood_android_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<App>(handle) }
+
+/// Nothing to save: every start looks at the library again.
+@export("blood_android_snapshot")
+pub fn snapshot(handle: u64, mut out: [u8]) -> u64 { 0 }
+
+@export("blood_android_reader")
+pub fn reader(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    let size = app.readable.len()
+    if out.len() >= size { let _ = std.slice.copy_from<u8>(mut out[0..size], app.readable) }
+    size
+}
+
+@export("blood_android_event")
+pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, t_ns: u64, reduced: bool, data: [u8]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    provide { ui.WindowHost, Phone } {
+        match kind {
+            ui.android.EV_EXTERNAL => {
+                app.hear(handle, a, data)
+                app.surface.inner.window.invalidate()
+            },
+            ui.android.EV_ACCESS => {
+                app.has_reader = app.surface.reader_enabled(ui.engine.HostEvent { kind, mods, a, b, t_ns })
+                app.readable = []
+            },
+            ui.android.EV_ACCESS_ACTION => {
+                let _ = app.surface.scroll_page(ui.engine.HostEvent { kind, mods, a, b, t_ns })
+            },
+            ui.android.EV_EDGES => {
+                if ui.android.Edges.decode(data) is .Some(edges) { app.model.edges = edges.combined() }
+                app.model.arrange()
+                app.surface.inner.window.invalidate()
+            },
+            _ => {
+                if kind == ui.engine.EV_RESIZE {
+                    app.model.width = a.to_f32() / 16.0
+                    app.model.height = b.to_f32() / 16.0
+                    app.model.arrange()
+                }
+                ui.android.route(mut app.surface.inner.window, mut app.model, ui.engine.HostEvent { kind, mods, a, b, t_ns })
+            },
+        }
+        if app.model.scrolled(app.surface.inner.window.scroll_of(list())) { app.surface.inner.window.invalidate() }
+        app.model.fetch()
+        for request in move std.mem.take(mut app.model.requests) { forward(move request) }
+        if kind == ui.engine.EV_TICK {
+            app.surface.frame(app.model, handle)
+            if app.has_reader { app.readable = app.surface.project_reader([]) }
+        }
+    }
+    app.surface.requests(0, false) | if app.model.open is .Some(_) { ui.android.REQ_BACK } else { 0 }
+}

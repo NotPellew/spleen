@@ -1,0 +1,10 @@
+/// The screen of the phone apps. It knows nothing of the system it runs on, so that its tests run anywhere.
+Package {
+    name: "spleen.phone"
+    deps: [
+        Dep { name: "spleen", source: .Path { path: ".." }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.android", source: .Blood, allow_ffi: true }
+    ]
+}

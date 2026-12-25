@@ -1,0 +1,26 @@
+/// The phone app. `tools/build_android.py` builds it and first fetches the C files, which belong to Blood.
+Package {
+    name: "spleen.android"
+    deps: [
+        Dep { name: "spleen", source: .Path { path: ".." }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "spleen.phone", source: .Path { path: "../phone" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.android", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["blood_android_*", "spleen_*"]
+        common: Link {
+            c_sources: [
+                "bridge.c",
+                "blood/android/host/native_activity.c",
+                "blood/android/host/vulkan_android.c",
+                "blood/android/host/vulkan_text_android.c",
+                "blood/android/host/text_android.c",
+                "blood/android/host/text_atlas_android.c",
+            ]
+            include_dirs: ["blood/android"]
+            c_flags: ["-std=gnu23", "-DBLOOD_ANDROID_VIEW"]
+            libs: ["android", "log", "m", "dl"]
+        }
+    }
+}

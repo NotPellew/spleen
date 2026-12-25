@@ -1,0 +1,64 @@
+/// What the screen asks for, and what it is told. The work happens elsewhere, on another thread.
+namespace spleen.phone
+
+pub struct Found {
+    suggestion: spleen.suggest.Suggestion
+    /// Whether the person turned it down before.
+    dropped: bool
+}
+
+/// What is known about the library at one moment.
+pub struct Looked {
+    scanning: bool
+    /// Photos that were read already, out of `photos`.
+    read: u64
+    photos: u64
+    found: Vec<Found>
+    undo: Option<spleen.moves.Undoable>
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Size {
+    /// A third of the screen's width.
+    Small
+    /// Half of it.
+    Medium
+    /// The whole photo.
+    Large
+}
+
+@derive(Eq, Hash)
+pub struct Wish {
+    path: str
+    size: Size
+}
+
+pub struct Picture {
+    wish: Wish
+    /// Absent if the photo cannot be shown.
+    image: Option<image.Image>
+}
+
+pub struct Decision {
+    suggestions: Vec<spleen.suggest.Suggestion>
+    stays: bool
+}
+
+pub struct Approved { files: Vec<(spleen.moves.Kind, spleen.moves.Stamp)> }
+
+pub struct Settled {
+    handled: Vec<spleen.moves.Handled>
+}
+
+pub enum Request {
+    /// Ask the person for access to the photos.
+    Access
+    /// Look through the library, with a `Looked` every now and then and one at the end.
+    Scan
+    Show { wish: Wish }
+    Decide { decision: Decision }
+    /// Move these files, then answer with `Settled` and `Looked`.
+    Move { approved: Approved }
+    /// Put this batch back, and answer in the same way.
+    Back { batch: u64 }
+}

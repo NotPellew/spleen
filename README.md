@@ -8,15 +8,20 @@ Filters the clutter out of your photos. Written in [Blood](https://github.com/an
 
 Any agent with a shell can use Spleen: `spleen --help` tells it everything. It can scan, list and drop suggestions and open the review page, but only you can approve a move, on that page. Spleen gives the agent file names, types and scores, but no pictures. File names do reach the agent's provider. An agent that may read your files could also open the photos itself; the help tells it not to, but only the agent's own permissions can prevent it.
 
+## On an Android phone
+
+A first test version for Android 13 and newer. It scans the folder `Pictures/Spleen test` and nothing else, shows what it found, and moves what you approve to the folder's own `Clutter`. Android asks you before the app may see your photos and before each move. Undo works as on the PC.
+
+The app is Blood too, except for the window, permissions and the moves themselves, which only Android's Java classes can do. Build it with `tools/build_android.py`, which says what it needs.
+
 ## Develop
 
-Needs Blood 0.0.19, Clang 16 or newer, and `uv` for the developer tools.
+Needs Blood 0.0.23, Clang 16 or newer, and `uv` for the developer tools.
 
 | Command | What it does |
 |---|---|
 | `blood check && blood lint` | Type-check and lint |
-| `blood test` | Generated-input tests |
-| `blood test --release` | Ordinary tests. Without `--release` they don't link on Linux with GNU `ld` in Blood 0.0.19 |
+| `BLOOD_TEST_VM=1 blood test` | All tests. The setting runs the phone screen's tests without Blood's window code, which doesn't compile for tests on Linux in Blood 0.0.23 |
 | `tools/check_scan.py`, `tools/check_review.py` | Check a built `spleen` on a made-up folder, the second one in Google Chrome. Both take `./spleen CACHE_DIR` and run with `uv run --script` |
 | `tools/check_agent.py` | Lets Claude Code tidy a made-up folder. Uses your Claude account |
 | `tools/check_model.sh CACHE_DIR` | Compares the Blood model with ONNX Runtime on the photos in `CACHE_DIR/images` |
@@ -31,4 +36,6 @@ Needs Blood 0.0.19, Clang 16 or newer, and `uv` for the developer tools.
 | `picture.blood`, `exif.blood` | Turns a photo's bytes into what Spleen compares |
 | `review.blood`, `page.blood` | The private review page: its server, and its HTML, CSS and JavaScript |
 | `moves.blood` | Moves files, survives crashes, undoes moves |
+| `phone/` | The phone app's screen |
+| `android/` | What connects that screen and the engine above with Android |
 | `tools/prototype/` | The Python test the plan is based on, kept to check results against |

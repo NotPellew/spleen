@@ -8,3 +8,6 @@
 *.obj
 /spleen
 __pycache__/
+/android/blood/
+*.apk
+*.apk.idsig

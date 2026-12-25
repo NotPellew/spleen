@@ -387,3 +387,102 @@ test "the old name stays if the new one vanishes or is replaced halfway" {
         }
     }
 }
+
+/// Moves the files like the phone's system would, but forgets `forgotten`.
+fn system_moves(l: Library, errands: Vec<Transfer>, forgotten: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for t in errands {
+        if t.source() == forgotten { continue }
+        let to = "${l.root}/${t.target()}"
+        std.sys.Fs.make_dir_all(std.path.parent(to) ?? "/")?
+        std.sys.Fs.rename("${l.root}/${t.source()}", to)?
+    }
+}
+
+fn try_handing_over(l: Library, forgotten: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        system_moves(l, l.hand_over(plan_all(l, ["a.jpg", "trip/day 1/b.jpg", "trip/c.jpg"])?)?, forgotten)?
+        let _ = l.settle()?
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        _ => fail as_io("hand over"),
+    }
+}
+
+fn try_handing_back(l: Library, forgotten: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let .Some(newest) = l.newest()? else { return }
+        system_moves(l, l.hand_back(newest.batch)?, forgotten)?
+        let _ = l.settle()?
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        _ => fail as_io("hand back"),
+    }
+}
+
+/// After a power cut at any moment, whatever the system did move can be put back.
+fn returns(l: Library) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !holds_all(l, ["one", "two", "three", "bystander", "older clutter"])? { return false }
+    try_recover(l)?
+    try_handing_back(l, "")?
+    is_tree(l, BEFORE)?
+}
+
+layer HandOverCut: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } { set_up(library())? }
+    fn run() fails { std.sys.IoError } { try_handing_over(library(), "")? }
+    fn verify() -> bool fails { std.sys.IoError } { returns(library())? }
+}
+
+layer HandBackCut: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        set_up(library())?
+        try_handing_over(library(), "trip/c.jpg")?
+    }
+    fn run() fails { std.sys.IoError } { try_handing_back(library(), "")? }
+    fn verify() -> bool fails { std.sys.IoError } { returns(library())? }
+}
+
+test "no power cut makes Spleen forget what the system moved" {
+    let over = provide { std.sim.SimDisk, std.sys.SimFs, HandOverCut } { std.sim.sim_fs_cut_sweep()? }
+    assert over.edges() > 5
+    assert over.passed()
+    assert over.first_bad() == (0, false)
+    let back = provide { std.sim.SimDisk, std.sys.SimFs, HandBackCut } { std.sim.sim_fs_cut_sweep()? }
+    assert back.edges() > 5
+    assert back.passed()
+    assert back.first_bad() == (0, false)
+}
+
+test "files that the system leaves alone are reported and stay out of the undo" {
+    provide { std.sys.MemFs } {
+        let l = library()
+        set_up(l)?
+        let planned = plan_all(l, ["a.jpg", "trip/day 1/b.jpg", "trip/c.jpg"])?
+        put("${l.root}/trip/day 1/b.jpg", "edited since")?
+        let ready = l.hand_over(move planned)?
+        assert [t.source() for t in ready] == ["a.jpg", "trip/c.jpg"]
+        system_moves(l, ready, "trip/c.jpg")?
+        assert [h.outcome for h in l.settle()?] == [Outcome.Moved, .Changed, .Refused]
+        assert l.newest()? is .Some(rest) && rest.files == 1
+
+        put("${l.root}/a.jpg", "newcomer")?
+        assert l.hand_back(1)?.is_empty()
+        assert [h.outcome for h in l.settle()?] == [Outcome.Taken]
+        std.sys.Fs.remove("${l.root}/a.jpg")?
+        system_moves(l, l.hand_back(1)?, "")?
+        assert [h.outcome for h in l.settle()?] == [Outcome.Moved]
+        assert l.newest()? is .None
+        assert std.sys.Fs.read_text("${l.root}/a.jpg")? == "one"
+    }
+}
+
+test "a request that the person turns down leaves no trace" {
+    provide { std.sys.MemFs } {
+        let l = library()
+        set_up(l)?
+        assert l.hand_over(plan_all(l, ["a.jpg", "trip/c.jpg"])?)?.len() == 2
+        for h in l.settle()? { assert h.outcome is .Refused }
+        assert is_tree(l, BEFORE)?
+        assert l.newest()? is .None
+    }
+}

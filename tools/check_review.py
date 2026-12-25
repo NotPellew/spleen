@@ -31,6 +31,10 @@ environment = {**os.environ, "PATH": f"{base}/bin:{os.environ['PATH']}", "XDG_DA
 faults: list[str] = []
 
 
+# Pictures that are still on their way when Spleen ends would count as faults.
+LOADED = "[...document.images].every(image => !image.src || image.complete)"
+
+
 def check(holds: bool, what: str) -> None:
     if not holds:
         faults.append(what)
@@ -139,11 +143,14 @@ with sync_playwright() as playwright:
     # The same after a restart, with undo on the command line.
     page.click("#move")
     until(page, "document.querySelector('#status').textContent.startsWith('Moved')")
+    until(page, LOADED)
     page.click("#finish")
     until(page, "document.body.textContent.includes('You can close this tab')")
     check(process.wait(10) == 0, "Finish did not end the program well")
     check([entry["path"] for entry in json.loads(run("list", "--json", "--dropped").stdout)] == [kept_path], "the photo that stays is still suggested")
+    run("scan")
     check(run("undo").returncode == 0 and tree() == before, "spleen undo did not restore the folder")
+    check(len(json.loads(run("list", "--json").stdout)) == count - 1, "a scan before the undo made Spleen forget the photos in Clutter")
     check(run("undo").returncode == 1, "a second undo should have nothing to do")
 
     process, link = start()
@@ -152,6 +159,7 @@ with sync_playwright() as playwright:
     check(page.locator(".frame[aria-pressed]").count() == count - 1 and page.inner_text("#hidden").startswith("1 photo not shown"), "the page does not say what was dropped before")
     if pictures:
         page.screenshot(path=pictures / "dropped.png")
+    until(page, LOADED)
     process.send_signal(signal.SIGINT)
     check(process.wait(10) == 0, "Ctrl-C did not end the program well")
 
