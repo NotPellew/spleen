@@ -4,8 +4,9 @@ namespace spleen.picture
 const GREY: u8 = 127
 const MEAN: [f32; 3] = [0.48145466, 0.4578275, 0.40821073]
 const SPREAD: [f32; 3] = [0.26862954, 0.26130258, 0.27577711]
-/// Large JPEGs are decoded at a fraction of their size, but never with a long side below this.
-const LONG_SIDE: u64 = 1024
+/// Large JPEGs are decoded at a fraction of their size, which is much faster, but never with a long side
+/// below this.
+const LONG_SIDE: u64 = 2 * spleen.vision.SIDE
 const MAX_JPEG: u64 = 250_000_000
 /// Lower, because these are decoded at full size and take 4 bytes per pixel.
 const MAX_OTHER: u64 = 64_000_000
@@ -24,7 +25,7 @@ pub fn Print.distance(p: Print, q: Print) -> u64 {
 }
 
 pub struct Prepared {
-    patches: Vec<f32>
+    patches: spleen.vision.Patches
     print: Print
     /// Pixels in the original.
     area: u64
@@ -75,9 +76,10 @@ priv fn open(file: [u8], long_side: u64) -> Opened fails { image.Error } {
 
 pub fn prepare(file: [u8]) -> Prepared fails { image.Error } {
     let photo = open(file, LONG_SIDE)?
+    let source = small(photo.source)?
     Prepared {
-        patches: patches(photo.source, photo.facts.turn)?
-        print: print(photo.source, photo.facts.turn)?
+        patches: patches(source, photo.facts.turn)
+        print: print(source, photo.facts.turn)?
         area: photo.header.w.to_u64() * photo.header.h.to_u64()
         camera: photo.facts.camera
     }
@@ -159,35 +161,37 @@ priv fn print(source: image.Image, turn: u8) -> Print fails { image.Error } {
     Print { a: bits[0], b: bits[1], c: bits[2], d: bits[3] }
 }
 
-/// Centres the picture on a grey square, shrinks it to 224 px, turns it the right way up and
-/// returns its 16 px patches, one after another, each with all red values first, then green, then
-/// blue.
-pub fn patches(source: image.Image, turn: u8) -> Vec<f32> fails { image.Error } {
-    let width = source.w.to_u64()
-    let height = source.h.to_u64()
-    let side = if width > height { width } else { height }
-    let square: Vec<u8> = Vec.with_capacity<u8>(side * side * 4)
-    square.resize_u8(side * side * 4, GREY)
-    let left = (side - width) / 2
-    let top = (side - height) / 2
-    for y in 0..height {
-        let to = ((top + y) * side + left) * 4
-        let _ = std.slice.copy_from<u8>(mut square[to..to + width * 4], source.pixels[y * width * 4..(y + 1) * width * 4])
-    }
-    for i in 0..side * side { square[i * 4 + 3] = 255 }
-    let small = image.resample(image.Image { w: side.to_u32(), h: side.to_u32(), pixels: move square }, 224, 224, .Bicubic)?
-    let out: Vec<f32> = Vec.with_capacity<f32>(224 * 224 * 3)
-    for row in 0..14u64 {
-        for column in 0..14u64 {
+/// `n` of `long` pixels, when `long` becomes `spleen.vision.SIDE`.
+priv fn fitted(n: u64, long: u64) -> u32 { at_least_one((2 * n * spleen.vision.SIDE + long) / (2 * long)).to_u32() }
+
+/// `source` with a long side of `spleen.vision.SIDE`.
+priv fn small(source: image.Image) -> image.Image fails { image.Error } {
+    let (w, h) = (source.w.to_u64(), source.h.to_u64())
+    let long = std.num.max<u64>(w, h)
+    image.resample(source, fitted(w, long), fitted(h, long), .Bicubic)?
+}
+
+/// The patches of a picture from `small`, the right way up. Patches at the edge are filled up with grey.
+fn patches(small: image.Image, turn: u8) -> spleen.vision.Patches {
+    let (w, h) = (small.w.to_u64(), small.h.to_u64())
+    let (width, height): (u64, u64) = if turn >= 5 { (h, w) } else { (w, h) }
+    let across = (width + spleen.vision.PATCH - 1) / spleen.vision.PATCH
+    let down = (height + spleen.vision.PATCH - 1) / spleen.vision.PATCH
+    // What each of the 256 levels of a channel becomes, one channel after another.
+    let levels: Vec<f32> = [((i % 256).to_f32() / 255.0f32 - MEAN[i / 256]) / SPREAD[i / 256] for i in 0..768u64]
+    let values: Vec<f32> = Vec.filled<f32>(across * down * spleen.vision.DEPTH, 0.0f32)
+    let area = spleen.vision.PATCH * spleen.vision.PATCH
+    for y in 0..down * spleen.vision.PATCH {
+        for x in 0..across * spleen.vision.PATCH {
+            let patch = y / spleen.vision.PATCH * across + x / spleen.vision.PATCH
+            let to = patch * spleen.vision.DEPTH + y % spleen.vision.PATCH * spleen.vision.PATCH + x % spleen.vision.PATCH
+            let is_inside = x < width && y < height
+            let from = if is_inside { stored_at(turn, w, h, x, y) * 4 } else { 0 }
             for channel in 0..3u64 {
-                for y in 0..16u64 {
-                    for x in 0..16u64 {
-                        let at = stored_at(turn, 224, 224, column * 16 + x, row * 16 + y) * 4 + channel
-                        out.push((small.pixels[at].to_f32() / 255.0f32 - MEAN[channel]) / SPREAD[channel])
-                    }
-                }
+                let value = if is_inside { small.pixels[from + channel] } else { GREY }
+                values[to + channel * area] = levels[channel * 256 + value.to_u64()]
             }
         }
     }
-    move out
+    spleen.vision.Patches { values, across, down }
 }

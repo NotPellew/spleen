@@ -22,7 +22,7 @@ base = Path(work.name)
 library = base / "photos"
 (base / "bin").mkdir()
 (base / "data/spleen").mkdir(parents=True)
-(base / "data/spleen/clip-vit-b16.spleen").symlink_to(cache / "clip-vit-b16.spleen")
+(base / "data/spleen/kinds-1.spleen").symlink_to(cache / "kinds-1.spleen")
 scripts = {
     "xdg-open": f'printf %s "$1" > {base}/link.part && mv {base}/link.part {base}/link',
     "spleen": f'XDG_DATA_HOME={base}/data XDG_STATE_HOME={base}/state exec {spleen} "$@"',

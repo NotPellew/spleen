@@ -26,7 +26,7 @@ opener = base / "bin/xdg-open"
 opener.write_text(f'#!/bin/sh\nprintf %s "$1" > {base}/link.part && mv {base}/link.part {base}/link\n')
 opener.chmod(0o755)
 (base / "data/spleen").mkdir(parents=True)
-(base / "data/spleen/clip-vit-b16.spleen").symlink_to(cache / "clip-vit-b16.spleen")
+(base / "data/spleen/kinds-1.spleen").symlink_to(cache / "kinds-1.spleen")
 environment = {**os.environ, "PATH": f"{base}/bin:{os.environ['PATH']}", "XDG_DATA_HOME": str(base / "data"), "XDG_STATE_HOME": str(base / "state")}
 faults: list[str] = []
 
@@ -165,7 +165,7 @@ with sync_playwright() as playwright:
 
     # Ended at random moments, without a chance to clean up.
     # A longer batch makes that likely, so the scan's memory gets a line for each of many small files.
-    memory, = (base / "state/spleen").glob("*/seen-1.jsonl")
+    memory, = (base / "state/spleen").glob("*/seen-2.jsonl")
     line = next(entry for entry in map(json.loads, memory.read_text().splitlines()) if "Screenshot" in entry["path"])
     (library / "many").mkdir()
     with memory.open("a") as file:

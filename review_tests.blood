@@ -23,13 +23,13 @@ fn set_up() needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, spleen.sc
             path: path.clone(), inode: st.inode, bytes: st.len, modified_ns: st.modified.ns
             facts: .Some(spleen.suggest.Facts {
                 sha: std.sys.Fs.read_text("$FOLDER/$path") ?? "", print: spleen.picture.Print { a: 0, b: 0, c: 0, d: 0 }, area: 1, camera: true
-                shares: spleen.kinds.Shares { photo: 1.0f32 - paper, paper }
+                shares: spleen.vision.Shares { photo: 1.0f32 - paper, paper }
             })
         }))
         lines.push("\n")
     }
     std.sys.Fs.make_dir_all(state)?
-    std.sys.write_text("$state/seen-1.jsonl", lines)?
+    std.sys.write_text("$state/seen-2.jsonl", lines)?
 }
 
 fn page() -> Shown needs { http.App } fails { std.Malformed, std.json.Bad } {
@@ -167,7 +167,7 @@ test "a photo that was let stay is not on the next page, until its contents chan
             assert http.call_req(http.TestReq.post("/secret/undo").json(UndoOrder { batch: 1 })).status == 200
             assert paths(page()?) == ["Screenshot_2.png"]
         }
-        let log = "$state/seen-1.jsonl"
+        let log = "$state/seen-2.jsonl"
         std.sys.write_text(log, std.sys.Fs.read_text(log)?.replace("\"sha\":\"bill.jpg\"", "\"sha\":\"another bill\""))?
         provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
             assert paths(page()?) == ["Screenshot_2.png", "bill.jpg"]

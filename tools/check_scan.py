@@ -1,7 +1,7 @@
-"""Scan a made-up library with Spleen and compare it with the Python prototype. Usage: check_scan.py SPLEEN CACHE_DIR"""
+"""Scan a made-up library with Spleen and check the result, also against the same model in Python. Usage: check_scan.py SPLEEN CACHE_DIR"""
 # /// script
 # requires-python = "==3.12.*"
-# dependencies = ["numpy", "onnxruntime", "pillow", "pillow-heif", "tokenizers<1"]
+# dependencies = ["numpy", "pillow"]
 # ///
 import hashlib
 import json
@@ -19,14 +19,17 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
 spleen, cache = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 work = tempfile.TemporaryDirectory(prefix="spleen-scan-", dir="/var/tmp")
 base = Path(work.name)
-os.environ["DEV_JOB_SCRATCH"], os.environ["DEV_JOB_ARTIFACTS"] = str(cache), str(base)
-sys.path.insert(0, str(Path(__file__).parent / "prototype"))
-from analyse import PROMPTS, difference_hash  # noqa: E402
-from model import ImageModel, pixels, text_vectors  # noqa: E402
+sys.path.insert(0, str(Path(__file__).parent))
+from reference import Reference, shrunk  # noqa: E402
 
 library = base / "library"
 expected: dict[str, tuple[str, str | None]] = {}
 font = ImageFont.load_default(40)
+
+
+def difference_hash(grey: Image.Image) -> np.ndarray:
+    small = np.asarray(grey.resize((17, 16), Image.Resampling.LANCZOS), dtype=np.int16)
+    return (small[:, 1:] > small[:, :-1]).ravel()
 
 
 def save(image: Image.Image, name: str, camera: bool = False, turn: int = 1, wanted: tuple[str, str | None] | None = None, **options) -> None:
@@ -100,7 +103,7 @@ for photo in sorted((cache / "images").iterdir())[:30]:
 
 data = base / "data/spleen"
 data.mkdir(parents=True)
-(data / "clip-vit-b16.spleen").symlink_to(cache / "clip-vit-b16.spleen")
+(data / "kinds-1.spleen").symlink_to(cache / "kinds-1.spleen")
 environment = {**os.environ, "XDG_DATA_HOME": str(base / "data"), "XDG_STATE_HOME": str(base / "state")}
 
 
@@ -125,7 +128,7 @@ for name in broken:
         faults.append(f"{name} not reported")
 if "\n1 skipped: HEIC" not in report:
     faults.append("HEIC not reported")
-memory, = (base / "state/spleen").glob("*/seen-1.jsonl")
+memory, = (base / "state/spleen").glob("*/seen-2.jsonl")
 seen = {entry["path"]: entry for entry in map(json.loads, memory.read_text().splitlines())}
 unexpected = {name for name in seen if name.startswith(("Clutter", ".hidden", "loop", "linked"))}
 if unexpected:
@@ -188,30 +191,35 @@ if f" {len(seen) - len(broken) - done} of them new" not in run("scan"):
 if {entry["path"]: (entry["kind"], entry["copy_of"]) for entry in json.loads(run("list", "--json"))} != suggested:
     faults.append("suggestions differ after an interrupted scan")
 
-images, names = ImageModel(), [kind for kind, prompts in PROMPTS.items() for _ in prompts]
-texts = text_vectors([prompt for prompts in PROMPTS.values() for prompt in prompts])
+model = Reference(cache / "kinds-1.spleen")
 worst_bits, worst_share = (0, ""), (0.0, "")
 for name, entry in seen.items():
     if entry["facts"] is None:
         continue
-    raw = (library / name).read_bytes()
+    raw, facts = (library / name).read_bytes(), entry["facts"]
+    if hashlib.sha256(raw).hexdigest() != facts["sha"]:
+        faults.append(f"{name}: wrong SHA-256")
+    if suggested.get(name) == ("Screenshot", None) and entries[name]["reason"] == "Name":
+        continue
     with Image.open(library / name) as opened:
-        camera, size = bool(opened.getexif().get(271)), opened.size
-        opened.draft("RGB", (2048, 2048))
-        image = ImageOps.exif_transpose(opened).convert("RGB")
-    image.thumbnail((2048, 2048))
-    facts, mask = entry["facts"], (1 << 64) - 1
-    bits = difference_hash(image.convert("L"))
-    number = sum(1 << i for i, bit in enumerate(bits) if bit)
+        camera, size, turn = bool(opened.getexif().get(271)), opened.size, opened.getexif().get(274, 1)
+        eighths = 8
+        while eighths > 1 and max(size) * (eighths // 2) // 8 >= 448:
+            eighths //= 2
+        opened.draft(None, tuple(n * eighths // 8 for n in size))
+        small = shrunk(opened.convert("RGB"))
+    small.getexif()[274] = turn
+    upright = ImageOps.exif_transpose(small)
+    mask = (1 << 64) - 1
+    number = sum(1 << i for i, bit in enumerate(difference_hash(upright.convert("L"))) if bit)
     distance = sum(((number >> 64 * i & mask) ^ facts["print"][part]).bit_count() for i, part in enumerate("abcd"))
-    scores = np.exp(100 * images.vectors([pixels(image)])[0] @ texts.T)
-    shares = {kind: float(sum(v for v, n in zip(scores, names) if n == kind) / scores.sum()) for kind in PROMPTS}
-    gap = max(abs(shares[mine] - facts["shares"][theirs]) for mine, theirs in {"photo": "photo", "screenshot": "screenshot", "document": "paper", "meme": "meme"}.items())
+    shares = model.shares(upright)
+    gap = max(abs(share - facts["shares"][kind]) for kind, share in shares.items())
     worst_bits, worst_share = max(worst_bits, (distance, name)), max(worst_share, (gap, name))
-    if (hashlib.sha256(raw).hexdigest(), camera, size[0] * size[1]) != (facts["sha"], facts["camera"], facts["area"]):
+    if (camera, size[0] * size[1]) != (facts["camera"], facts["area"]):
         faults.append(f"{name}: wrong basic facts")
 print(f"compared {len(seen) - len(broken)} photos; largest difference in print {worst_bits}, in share {worst_share}")
 if worst_bits[0] > 12 or worst_share[0] > 0.05:
-    faults.append("too far from the prototype")
+    faults.append("too far from the reference")
 print("\n".join(faults) or "ok")
 sys.exit(bool(faults))

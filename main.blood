@@ -19,7 +19,7 @@ usage: spleen COMMAND [--json] FOLDER [PHOTO...]
 
   scan FOLDER
       Looks at every photo and says how many of each kind it suggests to move. Moves nothing.
-      Allow about 0.1 s per photo the first time. Later scans only read new and changed
+      Allow about 30 s for 1,000 photos the first time. Later scans only read new and changed
       photos, and an interrupted scan goes on where it stopped. Reads JPEG, PNG and WebP.
 
   list FOLDER
@@ -46,8 +46,8 @@ With --json, commands print one JSON value. In list, each suggestion has:
   kind      Screenshot, Paper or Copy
   reason    Name (the file name says so), Looks (the image model says so), SameFile (the same
             contents as copy_of) or SamePicture (shows the same picture as copy_of)
-  score     for a Screenshot or Paper, how much it looks like one, from 0 to 100. Those found by
-            their looks have at least 60; near that, mistakes are more likely.
+  score     with the reason Looks, how much it looks like one, from 60 to 100. Near 60, mistakes
+            are more likely.
   copy_of   for a Copy, the better version that stays
 
 For AI agents: do not open the photos. They are private, and opening one sends it to your
@@ -280,10 +280,10 @@ fn undo(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     }
 }
 
-/// Developer command, left out of the usage text: see `tools/check_model.sh`.
-fn embed(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+/// Developer command, left out of the usage text: see `tools/train/compare.py`.
+fn judge(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     try {
-        spleen.embed.run(args)?
+        spleen.judge.run(args)?
         0
     } catch {
         std.sys.IoError { .. } => complain("cannot read or write a file"),
@@ -324,7 +324,7 @@ pub fn main() -> u8 {
         if asks_for_help(args) {
             return if (try say(HELP)) is .Ok(_) { 0 } else { 1 }
         }
-        if args.len() >= 4 && args[0] == "embed" { return embed(args.slice(1, args.len())) }
+        if args.len() >= 3 && args[0] == "judge" { return judge(args.slice(1, args.len())) }
         if understand(args) is .Some(o) {
             match (o.command, o.photos.is_empty()) {
                 ("scan", true) => return provide { std.tasks.PoolTasks, spleen.scan.Endless } { scan(o) },

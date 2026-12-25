@@ -47,9 +47,9 @@ The per-photo model times above cover only the main matrix multiplications. The 
 | Files, tasks, JSON | `std` |
 | Tests with a fake file system | `std.sys.MemFs`, `std.sys.SimFs` |
 | EXIF (date, camera, rotation) | We write a small reader; `image` ignores EXIF |
-| Image model (CLIP ViT-B/16, picture half) | We write it, starting from the routine in `matrix.blood` |
+| Image model | We write it, starting from the routine in `matrix.blood` |
 
-The model's text half isn't needed: the category descriptions are fixed, so their numbers are computed once and shipped.
+Steps 1 to 6 used the picture half of CLIP ViT-B/16. A small model that learned from it has replaced it; see "The small model".
 
 ## How it works
 
@@ -59,6 +59,31 @@ The model's text half isn't needed: the category descriptions are fixed, so thei
 4. **Move:** approved files go to `DIR/Clutter/<type>/`, keeping their subfolders.
 5. **Undo:** one click, or `spleen undo DIR`, puts a whole batch back.
 6. **Agent:** uses the same commands as you: `scan`, `list`, `drop` and `undrop` for suggestions, `review` to open the page on your screen, and `undo`. `--json` prints results for programs, and `--help` explains everything an agent needs. No MCP server: any agent with a shell can use Spleen without setup, and nothing sits in its context until it's needed.
+
+## The small model
+
+Added 2026-12-25, because the phone app needed over 6 minutes for 1,000 photos. `tools/train/` teaches a small model (TinyCLIP's 8-million-weight picture half) to answer like CLIP ViT-B/16 on about 80,000 public and made-up pictures, and corrects CLIP where the kind of a picture is known. It answers directly with shares for photo, screenshot, paper and meme.
+
+| | Before | Now |
+|---|---|---|
+| Scan of 1,000 photos in the app on a Pixel 7a | over 6 minutes | 24 s |
+| The same with the command line on the main PC | not measured | 6 s |
+| Model file | 172 MB | 16 MB |
+
+Most of the rest of the gain comes from shrinking photos while decoding them, 16-bit arithmetic on newer phones, using all cores, and not asking the model about photos named like screenshots.
+
+Compared on collections the small model did not learn from. Their results did decide which kinds of pictures were added to the training, so they flatter it a little:
+
+| Pictures | Right with CLIP ViT-B/16 | Right with the small model |
+|---|---|---|
+| Computer screens | 81 of 82 | 82 |
+| Desktop screens with several windows | 101 of 105 | 104 |
+| Websites | 206 of 216 | 194 |
+| Invoices and receipts | 400 of 400 | 399 |
+| Old scanned office pages | 357 of 400 | 326 |
+| Ordinary photos wrongly called screenshots or papers | 69 of 2,000 | 16 |
+
+Not repeated: the check of step 4 on the owner's own photos.
 
 ## Safety rules
 
@@ -76,7 +101,7 @@ The model's text half isn't needed: the category descriptions are fixed, so thei
 Each step ends with a check that has to pass before the next one starts.
 
 1. **Prove the model.** Write the picture half of CLIP in Blood. *Pass:* for at least 50 public test images, results match ONNX Runtime with similarity of 0.999 or more, at 1 s per photo or less on one core.
-   *Result, 2026-12-23:* passed. 60 COCO photos, lowest similarity 0.999999, 278 ms per photo on one core. Rerun with `tools/check_model.sh`.
+   *Result, 2026-12-23:* passed. 60 COCO photos, lowest similarity 0.999999, 278 ms per photo on one core. The small model has replaced this one since.
 2. **Prove the plumbing.** A tiny page served by `http`, opened in the browser by a `spleen` command. *Pass:* it works on Linux from this repository, and requests without the private link are refused.
    *Result, 2026-12-23:* passed in headless Chrome.
 3. **Moves and undo.** Built before any suggestion can use them. *Pass:* generated tests with random folders, name clashes and a crash at every step never lose or overwrite a file.
@@ -102,12 +127,12 @@ Each step ends with a check that has to pass before the next one starts.
 | Other compiler bugs | Report them upstream (they take issues, not outside pull requests). Keep the Python test as a second opinion on results |
 | Few people know Blood | Accepted: it's part of the point |
 | `image` refuses valid files: PNGs with leftover data after their end, and by default anything over 32 megapixels | Both handled in `picture.blood`. Every file that cannot be read is reported and tried again in the next scan |
-| Photos from chat apps have no camera data, so screenshots without a telling name rest on the model alone. On 1,500 public photos it wrongly saw 38 screenshots and 5 papers | Nothing moves without review |
+| Photos from chat apps have no camera data, so screenshots without a telling name rest on the model alone. On 2,000 public photos it wrongly saw 14 screenshots and 2 papers | Nothing moves without review |
 | Older computers | Blood's Linux build needs an Intel Haswell, AMD Zen or newer |
-| Model download, about 170 MB | Publish it with the release. Fetch it once with `curl` and check its SHA-256, because Blood's own TLS is unaudited |
+| Model download, 16 MB | Publish it with the release. Fetch it once with `curl` and check its SHA-256, because Blood's own TLS is unaudited |
 
 ## Still to check
 
-- That sharing a converted copy of the model is fine. We convert OpenAI's original file, linked from its MIT-licensed CLIP repository. The repository doesn't mention the model files' licence separately. Ship its licence text with the model.
+- That sharing the small model is fine. It started from TinyCLIP (MIT) and learned from OpenAI's CLIP, whose MIT-licensed repository doesn't mention the model files' licence separately. Its pictures are under CC BY 4.0, Apache 2.0 or MIT, except the COCO photos: people on Flickr chose their licences, and some forbid commercial use. Name all sources with the model.
 - Whether Nextcloud's sync treats a move as a move, not as delete plus upload. Test on a few copies.
 - Trademarks and web addresses for the name Spleen. A pixel font on GitHub already uses it.

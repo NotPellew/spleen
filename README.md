@@ -2,7 +2,7 @@
 
 Filters the clutter out of your photos. Written in [Blood](https://github.com/anomalyco/blood).
 
-**Status:** early, tested on made-up folders only. `spleen scan FOLDER` finds clutter, and `spleen review FOLDER` opens a page where you choose what moves to `FOLDER/Clutter`. Nothing is ever deleted: the page's Undo button or `spleen undo FOLDER` puts the last move back. Photos you let stay are not suggested again. The scan needs the image model at `~/.local/share/spleen/clip-vit-b16.spleen`, made with `tools/convert_weights.py`. See the [plan](PLAN.md).
+**Status:** early, tested on made-up folders only. `spleen scan FOLDER` finds clutter, and `spleen review FOLDER` opens a page where you choose what moves to `FOLDER/Clutter`. Nothing is ever deleted: the page's Undo button or `spleen undo FOLDER` puts the last move back. Photos you let stay are not suggested again. The scan needs the image model at `~/.local/share/spleen/kinds-1.spleen` (16 MB), made with `tools/train/`. See the [plan](PLAN.md).
 
 ## Use it with an AI agent
 
@@ -12,7 +12,7 @@ Any agent with a shell can use Spleen: `spleen --help` tells it everything. It c
 
 A first test version for Android 13 and newer. You choose a folder in `DCIM` or `Pictures`, or everything in one of them. Android doesn't let apps move photos anywhere else, so downloads and WhatsApp's own folder stay out of reach. The app looks through the folder, shows what it found, and moves what you approve to the folder's own `Clutter`. Android asks you before the app may see your photos and before each move. Undo works as on the PC.
 
-A Pixel 7a looks at two to three photos a second, and only new ones the next time. Keep the app open meanwhile: in the background Android slows it down or stops it, and then it goes on when you come back. If another app syncs the folder, it will sync the moves too.
+A Pixel 7a looks at about 40 photos a second, and only new ones the next time. Keep the app open meanwhile: in the background Android slows it down or stops it, and then it goes on when you come back. If another app syncs the folder, it will sync the moves too.
 
 The app is Blood too, except for the window, permissions and the moves themselves, which only Android's Java classes can do. Build it with `tools/build_android.py`, which says what it needs.
 
@@ -26,18 +26,20 @@ Needs Blood 0.0.23, Clang 16 or newer, and `uv` for the developer tools.
 | `BLOOD_TEST_VM=1 blood test` | All tests. The setting runs the phone screen's tests without Blood's window code, which doesn't compile for tests on Linux in Blood 0.0.23 |
 | `tools/check_scan.py`, `tools/check_review.py` | Check a built `spleen` on a made-up folder, the second one in Google Chrome. Both take `./spleen CACHE_DIR` and run with `uv run --script` |
 | `tools/check_agent.py` | Lets Claude Code tidy a made-up folder. Uses your Claude account |
-| `tools/check_model.sh CACHE_DIR` | Compares the Blood model with ONNX Runtime on the photos in `CACHE_DIR/images` |
+| `tools/train/pictures.py`, then `tools/train/train.py` | Make the image model. Needs an Nvidia card with 16 GB |
+| `tools/train/compare.py` | Compares that model with the big one it learned from, on folders of your own |
+| `spleen judge MODEL PHOTO...` | Says how well each photo fits each kind, and how long that took |
 
 | Path | Contents |
 |---|---|
 | `matrix.blood` | Fast matrix multiplication |
-| `vision.blood` | The image half of CLIP ViT-B/16 |
+| `vision.blood`, `judge.blood` | The image model, and a command to try it |
 | `scan.blood` | Looks through a folder and remembers what it saw |
 | `suggest.blood`, `drops.blood` | Decide what is clutter, and remember what you let stay |
-| `kinds.blood`, `kinds_table.blood` | Compares a photo with descriptions of each kind |
 | `picture.blood`, `exif.blood` | Turns a photo's bytes into what Spleen compares |
 | `review.blood`, `page.blood` | The private review page: its server, and its HTML, CSS and JavaScript |
 | `moves.blood` | Moves files, survives crashes, undoes moves |
 | `phone/` | The phone app's screen |
 | `android/` | What connects that screen and the engine above with Android |
+| `tools/train/` | Teaches the image model what CLIP ViT-B/16 knows about photos, screenshots, papers and memes |
 | `tools/prototype/` | The Python test the plan is based on, kept to check results against |

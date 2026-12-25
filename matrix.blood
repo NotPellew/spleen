@@ -1,12 +1,83 @@
+/// Matrix products in the numbers the processor is fastest with: 32-bit ones, or 16-bit ones, which
+/// newer phones multiply eight at a time.
 namespace spleen.matrix
 
-/// Columns per packed panel. Every packed matrix has a multiple of this many columns.
-pub const PANEL: u64 = 16
+/// Every packed matrix has a multiple of this many columns.
+pub const PANEL: u64 = 32
+/// Columns per panel of 32-bit numbers. Panels of 16-bit numbers have `PANEL`.
+const FULL: u64 = 16
+/// The most values per row that `multiply` takes.
+const LONGEST: u64 = 1024
+
+/// The right side of a product, as panels: the first few columns of all rows, then the next few.
+pub struct Packed {
+    priv rows: u64
+    priv columns: u64
+    priv numbers: Numbers
+    /// Only the list for `numbers` is filled.
+    priv full: Vec<f32>
+    priv half: Vec<f16>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Numbers { Full, Half }
+
+/// The faster numbers on this processor. Compilers imitate 16-bit arithmetic where it is missing, which is
+/// slow, so this tries both.
+pub fn fastest() -> Numbers {
+    let a: Vec<f32> = Vec.filled<f32>(6 * 256, 0.5f32)
+    let out: Vec<f32> = Vec.filled<f32>(6 * 64, 0.0f32)
+    let best: [u64; 2] = [std.u64.MAX; 2]
+    for _ in 0..5u64 {
+        for (i, numbers) in [(0u64, Numbers.Full), (1, Numbers.Half)] {
+            let b = Packed.zeros(256, 64, numbers)
+            let start = std.perf.now_ns()
+            for _ in 0..20u64 { multiply(a, 6, b, mut out) }
+            best[i] = std.num.min<u64>(best[i], (std.perf.now_ns() - start).black_box())
+        }
+    }
+    if best[1] < best[0] { .Half } else { .Full }
+}
+
+pub fn Packed.zeros(rows: u64, columns: u64, numbers: Numbers) -> Packed requires columns % PANEL == 0 {
+    let count = rows * columns
+    Packed {
+        rows, columns, numbers
+        full: Vec.filled<f32>(if numbers is .Full { count } else { 0 }, 0.0f32)
+        half: Vec.filled<f16>(if numbers is .Half { count } else { 0 }, (0.0f32).to_f16())
+    }
+}
+
+/// Packs `values`, given row by row.
+pub fn Packed.from(values: [f32], rows: u64, columns: u64, numbers: Numbers) -> Packed
+requires columns % PANEL == 0 && values.len() == rows * columns {
+    let out = Packed.zeros(rows, columns, numbers)
+    for row in 0..rows { out.put(row, 0, values[row * columns..(row + 1) * columns]) }
+    move out
+}
+
+/// Writes `values` into `row`, starting at `column`.
+@overflow(wrap)
+pub fn Packed.put(mut p: Packed, row: u64, column: u64, values: [f32]) {
+    match p.numbers {
+        .Full => for i in 0..values.len() { p.full[(column + i) / FULL * FULL * p.rows + row * FULL + (column + i) % FULL] = values[i] },
+        .Half => for i in 0..values.len() { p.half[(column + i) / PANEL * PANEL * p.rows + row * PANEL + (column + i) % PANEL] = values[i].to_f16() },
+    }
+}
+
+/// Writes `values` down `column`, from the first row on.
+@overflow(wrap)
+pub fn Packed.put_column(mut p: Packed, column: u64, values: [f32]) {
+    match p.numbers {
+        .Full => for i in 0..values.len() { p.full[column / FULL * FULL * p.rows + column % FULL + i * FULL] = values[i] },
+        .Half => for i in 0..values.len() { p.half[column / PANEL * PANEL * p.rows + column % PANEL + i * PANEL] = values[i].to_f16() },
+    }
+}
 
 /// Dot products of six rows with one panel, written to `out` at column `column`.
 @overflow(wrap)
 priv fn six_rows(rows: [f32], inner: u64, panel: [f32], mut out: [f32], stride: u64, column: u64)
-requires rows.len() == 6 * inner && panel.len() == PANEL * inner {
+requires rows.len() == 6 * inner && panel.len() == FULL * inner {
     let zero = std.simd.f32x8.splat(0.0f32)
     let l0 = zero; let r0 = zero; let l1 = zero; let r1 = zero; let l2 = zero; let r2 = zero
     let l3 = zero; let r3 = zero; let l4 = zero; let r4 = zero; let l5 = zero; let r5 = zero
@@ -17,8 +88,8 @@ requires rows.len() == 6 * inner && panel.len() == PANEL * inner {
     let a4 = rows[4 * inner..5 * inner]
     let a5 = rows[5 * inner..6 * inner]
     for i in 0..inner {
-        let left = std.simd.f32x8.load_slice(panel, i * PANEL)
-        let right = std.simd.f32x8.load_slice(panel, i * PANEL + 8)
+        let left = std.simd.f32x8.load_slice(panel, i * FULL)
+        let right = std.simd.f32x8.load_slice(panel, i * FULL + 8)
         let x = std.simd.f32x8.splat(a0[i])
         l0 = x.fma(left, l0); r0 = x.fma(right, r0)
         x = std.simd.f32x8.splat(a1[i])
@@ -48,33 +119,131 @@ priv fn store_pair(left: simd<f32, 8>, right: simd<f32, 8>, mut out: [f32], at: 
 
 @overflow(wrap)
 priv fn one_row(row: [f32], inner: u64, panel: [f32], mut out: [f32], at: u64)
-requires row.len() == inner && panel.len() == PANEL * inner {
+requires row.len() == inner && panel.len() == FULL * inner {
     let left = std.simd.f32x8.splat(0.0f32)
     let right = left
     for i in 0..inner {
         let x = std.simd.f32x8.splat(row[i])
-        left = x.fma(std.simd.f32x8.load_slice(panel, i * PANEL), left)
-        right = x.fma(std.simd.f32x8.load_slice(panel, i * PANEL + 8), right)
+        left = x.fma(std.simd.f32x8.load_slice(panel, i * FULL), left)
+        right = x.fma(std.simd.f32x8.load_slice(panel, i * FULL + 8), right)
     }
     store_pair(left, right, mut out, at)
 }
 
-/// Writes `a * b` to `out`, all row-major. `a` is `rows x inner`; `packed` holds the
-/// `inner x columns` matrix `b` as panels of `PANEL` columns.
-pub fn multiply(a: [f32], rows: u64, inner: u64, packed: [f32], columns: u64, mut out: [f32])
-requires columns % PANEL == 0 && a.len() == rows * inner && packed.len() == inner * columns && out.len() == rows * columns {
-    for p in 0..columns / PANEL {
-        let panel = packed[p * PANEL * inner..(p + 1) * PANEL * inner]
+/// The same with 16-bit numbers and a panel twice as wide. `out` is six rows of `PANEL`.
+@overflow(wrap)
+priv fn six_halves(rows: [f16], inner: u64, panel: [f16], mut out: [f16])
+requires rows.len() == 6 * inner && panel.len() == PANEL * inner && out.len() == 6 * PANEL {
+    let zero = std.simd.f16x8.splat((0.0f32).to_f16())
+    let a0 = zero; let a1 = zero; let a2 = zero; let a3 = zero
+    let b0 = zero; let b1 = zero; let b2 = zero; let b3 = zero
+    let c0 = zero; let c1 = zero; let c2 = zero; let c3 = zero
+    let d0 = zero; let d1 = zero; let d2 = zero; let d3 = zero
+    let e0 = zero; let e1 = zero; let e2 = zero; let e3 = zero
+    let f0 = zero; let f1 = zero; let f2 = zero; let f3 = zero
+    let r0 = rows[0..inner]
+    let r1 = rows[inner..2 * inner]
+    let r2 = rows[2 * inner..3 * inner]
+    let r3 = rows[3 * inner..4 * inner]
+    let r4 = rows[4 * inner..5 * inner]
+    let r5 = rows[5 * inner..6 * inner]
+    for i in 0..inner {
+        let p0 = std.simd.f16x8.load_slice(panel, i * PANEL)
+        let p1 = std.simd.f16x8.load_slice(panel, i * PANEL + 8)
+        let p2 = std.simd.f16x8.load_slice(panel, i * PANEL + 16)
+        let p3 = std.simd.f16x8.load_slice(panel, i * PANEL + 24)
+        let x = std.simd.f16x8.splat(r0[i])
+        a0 = x.fma(p0, a0); a1 = x.fma(p1, a1); a2 = x.fma(p2, a2); a3 = x.fma(p3, a3)
+        x = std.simd.f16x8.splat(r1[i])
+        b0 = x.fma(p0, b0); b1 = x.fma(p1, b1); b2 = x.fma(p2, b2); b3 = x.fma(p3, b3)
+        x = std.simd.f16x8.splat(r2[i])
+        c0 = x.fma(p0, c0); c1 = x.fma(p1, c1); c2 = x.fma(p2, c2); c3 = x.fma(p3, c3)
+        x = std.simd.f16x8.splat(r3[i])
+        d0 = x.fma(p0, d0); d1 = x.fma(p1, d1); d2 = x.fma(p2, d2); d3 = x.fma(p3, d3)
+        x = std.simd.f16x8.splat(r4[i])
+        e0 = x.fma(p0, e0); e1 = x.fma(p1, e1); e2 = x.fma(p2, e2); e3 = x.fma(p3, e3)
+        x = std.simd.f16x8.splat(r5[i])
+        f0 = x.fma(p0, f0); f1 = x.fma(p1, f1); f2 = x.fma(p2, f2); f3 = x.fma(p3, f3)
+    }
+    std.simd.f16x8.store_slice(a0, mut out, 0)
+    std.simd.f16x8.store_slice(a1, mut out, 8)
+    std.simd.f16x8.store_slice(a2, mut out, 16)
+    std.simd.f16x8.store_slice(a3, mut out, 24)
+    std.simd.f16x8.store_slice(b0, mut out, 32)
+    std.simd.f16x8.store_slice(b1, mut out, 40)
+    std.simd.f16x8.store_slice(b2, mut out, 48)
+    std.simd.f16x8.store_slice(b3, mut out, 56)
+    std.simd.f16x8.store_slice(c0, mut out, 64)
+    std.simd.f16x8.store_slice(c1, mut out, 72)
+    std.simd.f16x8.store_slice(c2, mut out, 80)
+    std.simd.f16x8.store_slice(c3, mut out, 88)
+    std.simd.f16x8.store_slice(d0, mut out, 96)
+    std.simd.f16x8.store_slice(d1, mut out, 104)
+    std.simd.f16x8.store_slice(d2, mut out, 112)
+    std.simd.f16x8.store_slice(d3, mut out, 120)
+    std.simd.f16x8.store_slice(e0, mut out, 128)
+    std.simd.f16x8.store_slice(e1, mut out, 136)
+    std.simd.f16x8.store_slice(e2, mut out, 144)
+    std.simd.f16x8.store_slice(e3, mut out, 152)
+    std.simd.f16x8.store_slice(f0, mut out, 160)
+    std.simd.f16x8.store_slice(f1, mut out, 168)
+    std.simd.f16x8.store_slice(f2, mut out, 176)
+    std.simd.f16x8.store_slice(f3, mut out, 184)
+}
+
+/// Writes `a * b` to `out`, both row by row. `a` has `rows` rows.
+pub fn multiply(a: [f32], rows: u64, b: Packed, mut out: [f32]) {
+    match b.numbers {
+        .Full => multiply_full(a, rows, b.rows, b.full, b.columns, mut out),
+        .Half => multiply_half(a, rows, b.rows, b.half, b.columns, mut out),
+    }
+}
+
+priv fn multiply_full(a: [f32], rows: u64, inner: u64, packed: [f32], columns: u64, mut out: [f32])
+requires a.len() == rows * inner && packed.len() == inner * columns && out.len() == rows * columns {
+    for p in 0..columns / FULL {
+        let panel = packed[p * FULL * inner..(p + 1) * FULL * inner]
         let row: u64 = 0
         while row + 6 <= rows {
-            six_rows(a[row * inner..(row + 6) * inner], inner, panel, mut out, columns, row * columns + p * PANEL)
+            six_rows(a[row * inner..(row + 6) * inner], inner, panel, mut out, columns, row * columns + p * FULL)
             row += 6
         }
         while row < rows {
-            one_row(a[row * inner..(row + 1) * inner], inner, panel, mut out, row * columns + p * PANEL)
+            one_row(a[row * inner..(row + 1) * inner], inner, panel, mut out, row * columns + p * FULL)
             row += 1
         }
     }
+}
+
+@overflow(wrap)
+priv fn multiply_half(a: [f32], rows: u64, inner: u64, packed: [f16], columns: u64, mut out: [f32])
+requires a.len() == rows * inner && inner <= LONGEST && packed.len() == inner * columns && out.len() == rows * columns {
+    let zero = (0.0f32).to_f16()
+    // Six rows of `LONGEST`, and six of `PANEL`.
+    let six: [f16; 6144] = [zero; 6144]
+    let made: [f16; 192] = [zero; 192]
+    let row: u64 = 0
+    while row < rows {
+        // Missing rows at the end repeat old values, and their results are left out.
+        let real = std.num.min<u64>(6, rows - row)
+        to_halves(a[row * inner..(row + real) * inner], mut six[0..real * inner])
+        for p in 0..columns / PANEL {
+            six_halves(six[0..6 * inner], inner, packed[p * PANEL * inner..(p + 1) * PANEL * inner], mut made)
+            for r in 0..real {
+                for i in 0..PANEL / 8 {
+                    let lanes = std.simd.f16x8.load_slice(made, r * PANEL + i * 8).to_f32()
+                    std.simd.f32x8.store_slice(lanes, mut out, (row + r) * columns + p * PANEL + i * 8)
+                }
+            }
+        }
+        row += real
+    }
+}
+
+@overflow(wrap)
+priv fn to_halves(from: [f32], mut to: [f16]) requires from.len() == to.len() {
+    for i in 0..from.len() / 8 { std.simd.f16x8.store_slice(std.simd.f32x8.load_slice(from, i * 8).to_f16(), mut to, i * 8) }
+    for i in from.len() / 8 * 8..from.len() { to[i] = from[i].to_f16() }
 }
 
 /// `e^x` per lane, for `x` between -80 and 80. The relative error grows with `|x|` and stays under 0.1 %.

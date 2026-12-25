@@ -1,15 +1,5 @@
 namespace spleen.matrix
 
-fn packed(b: [f32], inner: u64, columns: u64) -> Vec<f32> {
-    let out: Vec<f32> = Vec.with_capacity<f32>(b.len())
-    for p in 0..columns / PANEL {
-        for i in 0..inner {
-            for lane in 0..PANEL { out.push(b[i * columns + p * PANEL + lane]) }
-        }
-    }
-    move out
-}
-
 fn small_integers(mut random: std.Tape, count: u64) -> Vec<f32> {
     Vec.from_fn<f32>(count) { _ => random.pick(17).to_f32() - 8.0f32 }
 }
@@ -21,13 +11,14 @@ test "multiply matches the plain definition for every row remainder" (seed: u64,
     let a = small_integers(mut random, rows * inner)
     let b = small_integers(mut random, inner * columns)
     let out: Vec<f32> = Vec.filled<f32>(rows * columns, 99.0f32)
-    let ready = packed(b, inner, columns)
-    multiply(a, rows, inner, ready, columns, mut out)
-    for r in 0..rows {
-        for c in 0..columns {
-            let expected: f32 = 0.0
-            for i in 0..inner { expected += a[r * inner + i] * b[i * columns + c] }
-            assert out[r * columns + c] == expected
+    for numbers in [Numbers.Full, .Half] {
+        multiply(a, rows, Packed.from(b, inner, columns, numbers), mut out)
+        for r in 0..rows {
+            for c in 0..columns {
+                let expected: f32 = 0.0
+                for i in 0..inner { expected += a[r * inner + i] * b[i * columns + c] }
+                assert out[r * columns + c] == expected
+            }
         }
     }
 }

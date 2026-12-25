@@ -1,0 +1,23 @@
+namespace spleen.judge
+
+/// Prints the shares of each photo for `tools/train/compare.py`. `args` is the model file and the photos.
+pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, image.Error, spleen.vision.BadWeights } {
+    let weights = std.sys.Fs.read(args[0])?
+    let numbers = spleen.matrix.fastest()
+    let model = spleen.vision.Model.from_bytes(weights, numbers)?
+    let work = spleen.vision.Workspace.new()
+    let reading: u64 = 0
+    let judging: u64 = 0
+    for path in args[1..args.len()] {
+        let bytes = std.sys.Fs.read(path)?
+        let start = std.perf.now_ns()
+        let ready = spleen.picture.prepare(bytes)?
+        let middle = std.perf.now_ns()
+        let shares = model.judge(ready.patches, mut work)
+        reading += middle - start
+        judging += std.perf.now_ns() - middle
+        std.sys.Stdio.write_out("${std.json.encode(shares)}\n")?
+    }
+    let count = args.len() - 1
+    std.sys.Stdio.eprintln("$numbers: ${reading / count / 1000} us reading and ${judging / count / 1000} us judging per photo")
+}

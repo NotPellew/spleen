@@ -2,9 +2,9 @@
 /// only reads new and changed files.
 namespace spleen.scan
 
-const MODEL_FILE: str = "clip-vit-b16.spleen"
-/// Also how many large photos can be in memory at once.
-const MOST_WORKERS: u64 = 4
+const MODEL_FILE: str = "kinds-1.spleen"
+/// Also how many photos can be in memory at once.
+const MOST_WORKERS: u64 = 8
 const READABLE: [str; 4] = ["jpg", "jpeg", "png", "webp"]
 /// Photos that Spleen cannot decode yet. Everything else is not a photo and stays out of the count.
 const LATER: [str; 6] = ["heic", "heif", "avif", "tif", "tiff", "dng"]
@@ -158,20 +158,25 @@ priv fn remembered(state: str) -> Map<str, spleen.suggest.Seen> needs { std.sys.
 }
 
 /// The number changes whenever the format or the meaning of the facts does.
-priv fn memory_file(state: str) -> str { std.path.join(state, "seen-1.jsonl") }
+priv fn memory_file(state: str) -> str { std.path.join(state, "seen-2.jsonl") }
 
 priv fn line_for(seen: spleen.suggest.Seen) -> str { "${std.json.encode(seen)}\n" }
 
-priv fn facts_of(path: str, model: spleen.vision.Model, table: spleen.kinds.Table, mut work: spleen.vision.Workspace) -> Option<spleen.suggest.Facts>
+/// What is in the photo at `path`, which is relative to `root`.
+priv fn facts_of(root: str, path: str, model: spleen.vision.Model, mut work: spleen.vision.Workspace) -> Option<spleen.suggest.Facts>
 needs { std.sys.Fs } {
-    let bytes = (try std.sys.Fs.read(path)).ok()?
+    let bytes = (try std.sys.Fs.read(std.path.join(root, path))).ok()?
+    let sha = std.enc.hex_str(std.crypto.sha256(bytes))
+    if spleen.suggest.is_named_screenshot(path) && image.probe(bytes, image.Caps.default()) is .Some(_) {
+        return .Some(spleen.suggest.Facts { sha, print: spleen.picture.Print { a: 0, b: 0, c: 0, d: 0 }, area: 0, camera: false, shares: spleen.vision.Shares {} })
+    }
     let ready = (try spleen.picture.prepare(bytes)).ok()?
     .Some(spleen.suggest.Facts {
-        sha: std.enc.hex_str(std.crypto.sha256(bytes))
+        sha
         print: ready.print
         area: ready.area
         camera: ready.camera
-        shares: table.compare(model.embed(ready.patches, mut work))
+        shares: model.judge(ready.patches, mut work)
     })
 }
 
@@ -228,7 +233,6 @@ priv fn work_through(
     photos: Vec<spleen.suggest.Seen>,
     fresh: Vec<u64>,
     model: spleen.vision.Model,
-    table: spleen.kinds.Table,
     next: std.sync.Atomic<u64>,
 ) -> Vec<(u64, Option<spleen.suggest.Facts>)> needs { std.sys.Fs, std.sys.Stdio, Patience } fails { std.sys.IoError } {
     let work = spleen.vision.Workspace.new()
@@ -238,7 +242,7 @@ priv fn work_through(
         if turn >= fresh.len() || Patience.is_over() { return out }
         let i = fresh[turn]
         let seen = photos[i].clone()
-        seen.facts = facts_of(std.path.join(root, seen.path), model, table, mut work)
+        seen.facts = facts_of(root, seen.path, model, mut work)
         std.sys.Fs.write_all(memory, line_for(seen))?
         out.push((i, move seen.facts))
         if (turn + 1) % 250 == 0 { std.sys.Stdio.eprintln("${turn + 1} of ${fresh.len()} photos") }
@@ -252,17 +256,15 @@ needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience } fail
     let model_path = std.path.join(home_for("XDG_DATA_HOME", ".local/share")?, MODEL_FILE)
     if !std.sys.Fs.exists(model_path)? { fail .NoModel(model_path) }
     let weights = std.sys.Fs.read(model_path)?
-    let model = spleen.vision.Model.from_bytes(weights)?
-    let table = spleen.kinds.Table.load()
+    let model = spleen.vision.Model.from_bytes(weights, spleen.matrix.fastest())?
     let memory = std.sys.Fs.open(memory_file(state), .Append)?
     defer std.sys.Fs.close_quiet(move memory)
-    let width = std.tasks.Tasks.width() / 2
-    let workers: u64 = if width < 1 { 1 } else if width > MOST_WORKERS { MOST_WORKERS } else { width }
+    let workers = std.num.min<u64>(MOST_WORKERS, std.tasks.Tasks.width())
     let next = std.sync.Atomic.new<u64>(0)
     let found: Vec<(u64, Option<spleen.suggest.Facts>)> = []
     let failure: Option<std.sys.IoError> = .None
     scope {
-        let running = [fork { work_through(root, memory, photos, fresh, model, table, next)? } for _ in 0..workers]
+        let running = [fork { work_through(root, memory, photos, fresh, model, next)? } for _ in 0..workers]
         for task in move running {
             match task.join() {
                 .Ok(part) => for one in move part { found.push(one) },

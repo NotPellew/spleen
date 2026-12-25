@@ -1,55 +1,73 @@
-"""Embed photos with ONNX Runtime, or compare Spleen's vectors with that result. Developer tool."""
-# /// script
-# requires-python = "==3.12.*"
-# dependencies = ["numpy", "onnxruntime", "pillow"]
-# ///
-import sys
-import urllib.request
+"""Spleen's image model once more, in plain numpy, to check Blood's results against."""
 from pathlib import Path
 
 import numpy as np
-import onnxruntime
 from PIL import Image
 
-URL = "https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/342fdf2f67aded64d138ff074745fb4a5d2bba5f/onnx/vision_model.onnx"
 MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
-STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
-SIDE, WIDTH = 224, 512
+SPREAD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
+KINDS = ("photo", "screenshot", "paper", "meme")
+SIDE, PATCH, GRID, WIDTH, WIDE, HEADS, LAYERS = 224, 16, 14, 256, 1024, 4, 10
 
 
-def pixels(path: Path) -> np.ndarray:
-    image = Image.open(path).convert("RGB")
-    square = Image.new("RGB", (max(image.size),) * 2, (127, 127, 127))
-    square.paste(image, ((square.width - image.width) // 2, (square.height - image.height) // 2))
-    values = np.asarray(square.resize((SIDE, SIDE), Image.Resampling.BICUBIC), dtype=np.float32) / 255
-    return ((values - MEAN) / STD).transpose(2, 0, 1)
+def shrunk(image: Image.Image) -> Image.Image:
+    """What both the model and the print are made from: a long side of 224 pixels."""
+    long = max(image.size)
+    return image.resize(tuple(max(1, (2 * n * SIDE + long) // (2 * long)) for n in image.size), Image.Resampling.BICUBIC)
 
 
-def embed(cache: Path, images: Path) -> None:
-    model = cache / "vision_model.onnx"
-    if not model.exists():
-        partial = model.with_suffix(".part")
-        urllib.request.urlretrieve(URL, partial)
-        partial.rename(model)
-    options = onnxruntime.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = onnxruntime.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
-    paths = sorted(images.iterdir())
-    vectors = np.concatenate([session.run(["image_embeds"], {"pixel_values": pixels(path)[None]})[0] for path in paths])
-    (vectors / np.linalg.norm(vectors, axis=1, keepdims=True)).astype("<f4").tofile(cache / "reference.f32")
-    print(f"reference written for {len(paths)} photos")
+class Reference:
+    def __init__(self, path: Path):
+        data = path.read_bytes()
+        if not data.startswith(b"SPLEEN02"):
+            raise SystemExit(f"{path} is not a Spleen model")
+        self._values, self._at = np.frombuffer(data, "<f2", offset=8).astype(np.float32), 0
+        self.patch, self.first_token, self.position, self.first = self._linear(768, WIDTH), self._take(WIDTH), self._take(GRID**2 + 1, WIDTH), self._norm()
+        self.layers = [
+            {"before_attention": self._norm(), **{name: self._linear(WIDTH, WIDTH) for name in ("query", "key", "value", "merge")},
+             "before_mlp": self._norm(), "widen": self._linear(WIDTH, WIDE), "narrow": self._linear(WIDE, WIDTH)}
+            for _ in range(LAYERS)
+        ]
+        self.last, self.kinds = self._norm(), (self._take(len(KINDS), WIDTH), self._take(len(KINDS)))
+        assert self._at == self._values.size
 
+    def _take(self, *shape: int) -> np.ndarray:
+        size = int(np.prod(shape))
+        self._at += size
+        return self._values[self._at - size:self._at].reshape(shape)
 
-def compare(cache: Path, produced: Path) -> None:
-    expected = np.fromfile(cache / "reference.f32", "<f4").reshape(-1, WIDTH)
-    actual = np.fromfile(produced, "<f4").reshape(-1, WIDTH)
-    if expected.shape != actual.shape:
-        raise SystemExit(f"expected {expected.shape}, got {actual.shape}")
-    similarity = (expected * actual).sum(axis=1)
-    print(f"{len(similarity)} photos, similarity min {similarity.min():.6f}, mean {similarity.mean():.6f}")
-    if not similarity.min() >= 0.999:
-        raise SystemExit("below 0.999")
+    def _linear(self, inputs: int, outputs: int) -> tuple[np.ndarray, np.ndarray]:
+        return self._take(inputs, outputs), self._take(outputs)
 
+    def _norm(self) -> tuple[np.ndarray, np.ndarray]:
+        return self._take(WIDTH), self._take(WIDTH)
 
-command, cache = sys.argv[1], Path(sys.argv[2])
-{"embed": embed, "compare": compare}[command](cache, Path(sys.argv[3]))
+    def shares(self, small: Image.Image) -> dict[str, float]:
+        """How well a picture from `shrunk` fits each kind."""
+        def apply(x: np.ndarray, layer: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+            return x @ layer[0] + layer[1]
+
+        def normed(x: np.ndarray, norm: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+            x = x - x.mean(-1, keepdims=True)
+            return x / np.sqrt((x * x).mean(-1, keepdims=True) + 1e-5) * norm[0] + norm[1]
+
+        def softmax(x: np.ndarray) -> np.ndarray:
+            x = np.exp(x - x.max(-1, keepdims=True))
+            return x / x.sum(-1, keepdims=True)
+
+        across, down = (-(-n // PATCH) for n in small.size)
+        padded = Image.new("RGB", (across * PATCH, down * PATCH), (127, 127, 127))
+        padded.paste(small)
+        pixels = (np.asarray(padded, dtype=np.float32) / 255 - MEAN) / SPREAD
+        patches = pixels.reshape(down, PATCH, across, PATCH, 3).transpose(0, 2, 4, 1, 3).reshape(down * across, -1)
+        places = [1 + row * GRID + column for row in range(down) for column in range(across)]
+        x = np.concatenate([self.first_token[None], apply(patches, self.patch)]) + self.position[[0, *places]]
+        x = normed(x, self.first)
+        for layer in self.layers:
+            inner = normed(x, layer["before_attention"])
+            query, key, value = (apply(inner, layer[name]).reshape(len(x), HEADS, -1).transpose(1, 0, 2) for name in ("query", "key", "value"))
+            weights = softmax(query @ key.transpose(0, 2, 1) / np.sqrt(query.shape[-1]))
+            x = x + apply((weights @ value).transpose(1, 0, 2).reshape(len(x), -1), layer["merge"])
+            wide = apply(normed(x, layer["before_mlp"]), layer["widen"])
+            x = x + apply(wide / (1 + np.exp(-1.702 * wide)), layer["narrow"])
+        return dict(zip(KINDS, softmax(self.kinds[0] @ normed(x[0], self.last) + self.kinds[1]).tolist()))

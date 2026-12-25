@@ -2,11 +2,11 @@ namespace spleen.suggest
 
 fn detailed(noise: u64) -> spleen.picture.Print { spleen.picture.Print { a: 0x5555_5555_5555_5555 ^ noise, b: 0x3333_3333_3333_3333, c: 0, d: 0 } }
 
-fn seen(path: str, sha: str, area: u64, print: spleen.picture.Print, camera: bool, shares: spleen.kinds.Shares) -> Seen {
+fn seen(path: str, sha: str, area: u64, print: spleen.picture.Print, camera: bool, shares: spleen.vision.Shares) -> Seen {
     Seen { path: path.clone(), inode: 1, bytes: 1000, modified_ns: 0, facts: .Some(Facts { sha: sha.clone(), print, area, camera, shares }) }
 }
 
-fn photo(path: str, sha: str, area: u64, print: spleen.picture.Print) -> Seen { seen(path, sha, area, print, true, spleen.kinds.Shares { photo: 1.0 }) }
+fn photo(path: str, sha: str, area: u64, print: spleen.picture.Print) -> Seen { seen(path, sha, area, print, true, spleen.vision.Shares { photo: 1.0 }) }
 
 fn lines(move photos: Vec<Seen>) -> Vec<str> {
     [match s.better { .Some(better) => "${s.file.path}: copy of ${better.path}", .None => "${s.file.path}: ${s.kind.folder()}" } for s in suggestions(move photos)]
@@ -28,21 +28,21 @@ test "a photo is a copy only if it is close to the one that stays, not through a
 }
 
 test "papers and screenshots that look alike are not called copies of each other" {
-    let paper = spleen.kinds.Shares { paper: 0.9, photo: 0.1 }
-    let screen = spleen.kinds.Shares { screenshot: 0.9, photo: 0.1 }
+    let paper = spleen.vision.Shares { paper: 0.9, photo: 0.1 }
+    let screen = spleen.vision.Shares { screenshot: 0.9, photo: 0.1 }
     assert lines([seen("1", "1", 9, detailed(0), true, paper), seen("2", "2", 8, detailed(0), true, paper),
         seen("3", "3", 7, detailed(0), false, screen), seen("4", "4", 6, detailed(0), false, screen)]) == ["1: Papers", "2: Papers", "3: Screenshots", "4: Screenshots"]
 }
 
 test "of two identical files, one is called a copy only if the other one stays" {
-    let screen = spleen.kinds.Shares { screenshot: 0.9, photo: 0.1 }
+    let screen = spleen.vision.Shares { screenshot: 0.9, photo: 0.1 }
     assert lines([seen("a.png", "1", 9, detailed(0), false, screen), seen("a (1).png", "1", 9, detailed(0), false, screen)]) == ["a (1).png: Screenshots", "a.png: Screenshots"]
     // The name marks only one of the two.
     assert lines([photo("Screenshot_1.png", "1", 9, detailed(0)), photo("trips/a long name.png", "1", 9, detailed(0))]) == ["Screenshot_1.png: Screenshots"]
 }
 
 test "a camera's photo of a screen is no screenshot, unless its name says so" {
-    let screen = spleen.kinds.Shares { screenshot: 0.9, photo: 0.1 }
+    let screen = spleen.vision.Shares { screenshot: 0.9, photo: 0.1 }
     assert lines([seen("tv.jpg", "1", 9, detailed(0), true, screen), seen("Pictures/ScreenShots/2.png", "2", 8, detailed(0xffff_ffff), true, screen)])
         == ["Pictures/ScreenShots/2.png: Screenshots"]
 }

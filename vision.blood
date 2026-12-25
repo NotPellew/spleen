@@ -1,21 +1,25 @@
-/// The image half of CLIP ViT-B/16: a 224 px square picture in, a unit vector out.
+/// Says what a picture looks like. The model is a small vision transformer that learned from OpenAI's CLIP
+/// ViT-B/16, with public pictures only; `tools/train` has the recipe.
 namespace spleen.vision
 
+/// The long side of the pictures the model looks at.
 pub const SIDE: u64 = 224
-pub const VECTOR: u64 = 512
-const MAGIC: [u8; 8] = b"SPLEEN01"
-const PATCH: u64 = 16
-const GRID: u64 = 14
-const PATCHES: u64 = 196
-const TOKENS: u64 = 197
-/// `TOKENS` rounded up to a whole number of panels.
-const PADDED: u64 = 208
-const WIDTH: u64 = 768
-const WIDE: u64 = 3072
-const HEADS: u64 = 12
+pub const PATCH: u64 = 16
+/// Patches along `SIDE`.
+pub const GRID: u64 = 14
+/// Values per patch: red, green and blue of every pixel.
+pub const DEPTH: u64 = 768
+const MAGIC: [u8; 8] = b"SPLEEN02"
+const PLACES: u64 = 197
+/// `PLACES` rounded up to a whole number of panels.
+const PADDED: u64 = 224
+const WIDTH: u64 = 256
+const WIDE: u64 = 1024
+const HEADS: u64 = 4
 const HEAD: u64 = 64
-const LAYERS: u64 = 12
-const VALUES: u64 = 86_192_640
+const LAYERS: u64 = 10
+const KINDS: u64 = 4
+const VALUES: u64 = 8_147_204
 
 @derive(Copy)
 pub enum BadWeights {
@@ -23,10 +27,26 @@ pub enum BadWeights {
     WrongFormat
 }
 
+/// How well a picture fits each kind. The four add up to 1.
+@derive(std.Json, Copy)
+pub struct Shares {
+    photo: f32 = 0.0
+    screenshot: f32 = 0.0
+    paper: f32 = 0.0
+    meme: f32 = 0.0
+}
+
+/// A picture as the model takes it: patches of `PATCH` pixels, one after another, each with all red values
+/// first, then green, then blue.
+pub struct Patches {
+    values: Vec<f32>
+    /// Patches per row and rows, at most `GRID` each.
+    across: u64
+    down: u64
+}
+
 priv struct Linear {
-    inputs: u64
-    outputs: u64
-    weight: Vec<f32>
+    weight: spleen.matrix.Packed
     bias: Vec<f32>
 }
 
@@ -47,18 +67,22 @@ priv struct Layer {
 }
 
 pub struct Model {
-    priv patch: Vec<f32>
+    priv numbers: spleen.matrix.Numbers
+    priv patch: Linear
     priv class: Vec<f32>
     priv position: Vec<f32>
     priv first: Norm
     priv layers: Vec<Layer>
     priv last: Norm
-    priv projection: Vec<f32>
+    /// One row per kind.
+    priv kinds: Vec<f32>
+    priv kinds_bias: Vec<f32>
 }
 
 priv struct Reader {
     bytes: view [u8]
     at: u64
+    numbers: spleen.matrix.Numbers
 }
 
 priv fn Reader.take(mut r: Reader, count: u64) -> Vec<f32> {
@@ -72,7 +96,7 @@ priv fn Reader.take(mut r: Reader, count: u64) -> Vec<f32> {
 }
 
 priv fn Reader.linear(mut r: Reader, inputs: u64, outputs: u64) -> Linear {
-    Linear { inputs, outputs, weight: r.take(inputs * outputs), bias: r.take(outputs) }
+    Linear { weight: spleen.matrix.Packed.from(r.take(inputs * outputs), inputs, outputs, r.numbers), bias: r.take(outputs) }
 }
 
 priv fn Reader.norm(mut r: Reader) -> Norm { Norm { scale: r.take(WIDTH), bias: r.take(WIDTH) } }
@@ -90,50 +114,60 @@ priv fn Reader.layer(mut r: Reader) -> Layer {
     }
 }
 
-/// Reads the file `tools/convert_weights.py` writes.
-pub fn Model.from_bytes(bytes: [u8]) -> Model fails { BadWeights } {
+/// Reads the file `tools/train/export.py` writes, for calculating in `numbers`.
+pub fn Model.from_bytes(bytes: [u8], numbers: spleen.matrix.Numbers) -> Model fails { BadWeights } {
     if bytes.len() != MAGIC.len() + 2 * VALUES { fail .WrongSize(bytes.len()) }
     if !bytes.starts_with(MAGIC) { fail .WrongFormat }
-    let r = Reader { bytes, at: MAGIC.len() }
+    let r = Reader { bytes, at: MAGIC.len(), numbers }
     Model {
-        patch: r.take(WIDTH * WIDTH)
+        numbers
+        patch: r.linear(DEPTH, WIDTH)
         class: r.take(WIDTH)
-        position: r.take(TOKENS * WIDTH)
+        position: r.take(PLACES * WIDTH)
         first: r.norm()
         layers: [r.layer() for _ in 0..LAYERS]
         last: r.norm()
-        projection: r.take(WIDTH * VECTOR)
+        kinds: r.take(KINDS * WIDTH)
+        kinds_bias: r.take(KINDS)
     }
 }
 
-priv fn Linear.apply(l: Linear, x: [f32], mut out: [f32]) {
-    let rows = x.len() / l.inputs
-    spleen.matrix.multiply(x, rows, l.inputs, l.weight, l.outputs, mut out)
-    for row in 0..rows { add(mut out[row * l.outputs..(row + 1) * l.outputs], l.bias) }
+priv fn Linear.apply(l: Linear, x: [f32], rows: u64, mut out: [f32]) {
+    spleen.matrix.multiply(x, rows, l.weight, mut out)
+    let columns = l.bias.len()
+    for row in 0..rows { add(mut out[row * columns..(row + 1) * columns], l.bias) }
 }
 
+@overflow(wrap)
 priv fn add(mut to: [f32], from: [f32]) requires to.len() == from.len() {
-    for i in 0..from.len() { to[i] += from[i] }
+    for i in 0..from.len() / 8 {
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(to, i * 8) + std.simd.f32x8.load_slice(from, i * 8), mut to, i * 8)
+    }
 }
 
+@overflow(wrap)
 priv fn Norm.apply(n: Norm, x: [f32], mut out: [f32]) requires x.len() == out.len() {
+    let share = 1.0f32 / WIDTH.to_f32()
     for row in 0..x.len() / WIDTH {
         let from = x[row * WIDTH..(row + 1) * WIDTH]
         let sum = std.simd.f32x8.splat(0.0f32)
         let squares = sum
         for i in 0..WIDTH / 8 { sum = sum + std.simd.f32x8.load_slice(from, i * 8) }
-        let mean = sum.reduce_add() / 768.0f32
-        let center = std.simd.f32x8.splat(mean)
+        let center = std.simd.f32x8.splat(sum.reduce_add() * share)
         for i in 0..WIDTH / 8 {
             let d = std.simd.f32x8.load_slice(from, i * 8) - center
             squares = d.fma(d, squares)
         }
-        let factor = 1.0f32 / (squares.reduce_add() / 768.0f32 + 0.00001f32).sqrt()
-        for i in 0..WIDTH { out[row * WIDTH + i] = (from[i] - mean) * factor * n.scale[i] + n.bias[i] }
+        let factor = std.simd.f32x8.splat(1.0f32 / (squares.reduce_add() * share + 0.00001f32).sqrt())
+        for i in 0..WIDTH / 8 {
+            let d = (std.simd.f32x8.load_slice(from, i * 8) - center) * factor
+            let made = d.fma(std.simd.f32x8.load_slice(n.scale, i * 8), std.simd.f32x8.load_slice(n.bias, i * 8))
+            std.simd.f32x8.store_slice(made, mut out, row * WIDTH + i * 8)
+        }
     }
 }
 
-/// `x * sigmoid(1.702 x)`, the activation CLIP was trained with.
+/// `x * sigmoid(1.702 x)`, the activation function CLIP uses.
 priv fn quick_gelu(mut xs: [f32]) requires xs.len() % 8 == 0 {
     let one = std.simd.f32x8.splat(1.0f32)
     for i in 0..xs.len() / 8 {
@@ -143,21 +177,21 @@ priv fn quick_gelu(mut xs: [f32]) requires xs.len() % 8 == 0 {
     }
 }
 
-/// Turns the first `TOKENS` scores of a row into weights that sum to 1 and clears its padding.
-priv fn softmax(mut row: [f32]) requires row.len() == PADDED {
-    for i in TOKENS..PADDED { row[i] = std.f32.NEG_INFINITY }
+/// Turns the first `tokens` scores of a row into weights that add up to 1 and clears the rest.
+priv fn softmax(mut row: [f32], tokens: u64) requires row.len() % 8 == 0 && tokens <= row.len() {
+    for i in tokens..row.len() { row[i] = std.f32.NEG_INFINITY }
     let top = std.simd.f32x8.load_slice(row, 0)
-    for i in 1..PADDED / 8 { top = top.max(std.simd.f32x8.load_slice(row, i * 8)) }
+    for i in 1..row.len() / 8 { top = top.max(std.simd.f32x8.load_slice(row, i * 8)) }
     let highest = std.simd.f32x8.splat(top.reduce_max())
     let total = std.simd.f32x8.splat(0.0f32)
-    for i in 0..PADDED / 8 {
+    for i in 0..row.len() / 8 {
         let e = spleen.matrix.exp_lanes((std.simd.f32x8.load_slice(row, i * 8) - highest).clamp(-80.0f32, 0.0f32))
         std.simd.f32x8.store_slice(e, mut row, i * 8)
     }
-    for i in TOKENS..PADDED { row[i] = 0.0 }
-    for i in 0..PADDED / 8 { total = total + std.simd.f32x8.load_slice(row, i * 8) }
-    let factor = 1.0f32 / total.reduce_add()
-    for i in 0..PADDED { row[i] *= factor }
+    for i in tokens..row.len() { row[i] = 0.0 }
+    for i in 0..row.len() / 8 { total = total + std.simd.f32x8.load_slice(row, i * 8) }
+    let factor = std.simd.f32x8.splat(1.0f32 / total.reduce_add())
+    for i in 0..row.len() / 8 { std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(row, i * 8) * factor, mut row, i * 8) }
 }
 
 /// Working memory for one picture at a time, reused between pictures.
@@ -170,76 +204,90 @@ pub struct Workspace {
     priv mixed: Vec<f32>
     priv wide: Vec<f32>
     priv head_query: Vec<f32>
-    priv head_key: Vec<f32>
-    priv head_value: Vec<f32>
     priv scores: Vec<f32>
     priv head_mixed: Vec<f32>
 }
 
 pub fn Workspace.new() -> Workspace {
     Workspace {
-        x: Vec.filled<f32>(TOKENS * WIDTH, 0.0f32)
-        normed: Vec.filled<f32>(TOKENS * WIDTH, 0.0f32)
-        query: Vec.filled<f32>(TOKENS * WIDTH, 0.0f32)
-        key: Vec.filled<f32>(TOKENS * WIDTH, 0.0f32)
-        value: Vec.filled<f32>(TOKENS * WIDTH, 0.0f32)
-        mixed: Vec.filled<f32>(TOKENS * WIDTH, 0.0f32)
-        wide: Vec.filled<f32>(TOKENS * WIDE, 0.0f32)
-        head_query: Vec.filled<f32>(TOKENS * HEAD, 0.0f32)
-        head_key: Vec.filled<f32>(HEAD * PADDED, 0.0f32)
-        head_value: Vec.filled<f32>(PADDED * HEAD, 0.0f32)
-        scores: Vec.filled<f32>(TOKENS * PADDED, 0.0f32)
-        head_mixed: Vec.filled<f32>(TOKENS * HEAD, 0.0f32)
+        x: Vec.filled<f32>(PLACES * WIDTH, 0.0f32)
+        normed: Vec.filled<f32>(PLACES * WIDTH, 0.0f32)
+        query: Vec.filled<f32>(PLACES * WIDTH, 0.0f32)
+        key: Vec.filled<f32>(PLACES * WIDTH, 0.0f32)
+        value: Vec.filled<f32>(PLACES * WIDTH, 0.0f32)
+        mixed: Vec.filled<f32>(PLACES * WIDTH, 0.0f32)
+        wide: Vec.filled<f32>(PLACES * WIDE, 0.0f32)
+        head_query: Vec.filled<f32>(PLACES * HEAD, 0.0f32)
+        scores: Vec.filled<f32>(PLACES * PADDED, 0.0f32)
+        head_mixed: Vec.filled<f32>(PLACES * HEAD, 0.0f32)
     }
 }
 
-priv fn attend(l: Layer, mut w: Workspace) {
-    l.query.apply(w.normed, mut w.query)
-    l.key.apply(w.normed, mut w.key)
-    l.value.apply(w.normed, mut w.value)
-    for i in 0..TOKENS * WIDTH { w.query[i] *= 0.125f32 }
+/// Lets every token gather from the tokens that matter to it. Reads `normed` and writes `mixed`.
+@overflow(wrap)
+priv fn attend(l: Layer, mut w: Workspace, tokens: u64, numbers: spleen.matrix.Numbers) {
+    let size = tokens * WIDTH
+    l.query.apply(w.normed[0..size], tokens, mut w.query[0..size])
+    l.key.apply(w.normed[0..size], tokens, mut w.key[0..size])
+    l.value.apply(w.normed[0..size], tokens, mut w.value[0..size])
+    let columns = (tokens + spleen.matrix.PANEL - 1) / spleen.matrix.PANEL * spleen.matrix.PANEL
+    let keys = spleen.matrix.Packed.zeros(HEAD, columns, numbers)
+    // Rows past the last token stay empty, as their weights are 0.
+    let values = spleen.matrix.Packed.zeros(columns, HEAD, numbers)
     for head in 0..HEADS {
         let start = head * HEAD
-        for token in 0..TOKENS {
+        for token in 0..tokens {
             let from = token * WIDTH + start
-            for i in 0..HEAD {
-                w.head_query[token * HEAD + i] = w.query[from + i]
-                w.head_key[token / 16 * 16 * HEAD + i * 16 + token % 16] = w.key[from + i]
-                w.head_value[i / 16 * 16 * PADDED + token * 16 + i % 16] = w.value[from + i]
-            }
+            for i in 0..HEAD { w.head_query[token * HEAD + i] = w.query[from + i] * 0.125f32 }
+            keys.put_column(token, w.key[from..from + HEAD])
+            values.put(token, 0, w.value[from..from + HEAD])
         }
-        spleen.matrix.multiply(w.head_query, TOKENS, HEAD, w.head_key, PADDED, mut w.scores)
-        for token in 0..TOKENS { softmax(mut w.scores[token * PADDED..(token + 1) * PADDED]) }
-        spleen.matrix.multiply(w.scores, TOKENS, PADDED, w.head_value, HEAD, mut w.head_mixed)
-        for token in 0..TOKENS {
+        spleen.matrix.multiply(w.head_query[0..tokens * HEAD], tokens, keys, mut w.scores[0..tokens * columns])
+        for token in 0..tokens { softmax(mut w.scores[token * columns..(token + 1) * columns], tokens) }
+        spleen.matrix.multiply(w.scores[0..tokens * columns], tokens, values, mut w.head_mixed[0..tokens * HEAD])
+        for token in 0..tokens {
             for i in 0..HEAD { w.mixed[token * WIDTH + start + i] = w.head_mixed[token * HEAD + i] }
         }
     }
 }
 
-/// The unit vector for a picture given as `picture.squared` returns it.
-pub fn Model.embed(m: Model, patches: [f32], mut w: Workspace) -> Vec<f32> requires patches.len() == PATCHES * WIDTH {
-    spleen.matrix.multiply(patches, PATCHES, WIDTH, m.patch, WIDTH, mut w.normed[WIDTH..TOKENS * WIDTH])
+/// What the picture looks like.
+pub fn Model.judge(m: Model, picture: Patches, mut w: Workspace) -> Shares
+requires picture.across <= GRID && picture.down <= GRID && picture.values.len() == picture.across * picture.down * DEPTH {
+    let patches = picture.across * picture.down
+    let tokens = patches + 1
+    let size = tokens * WIDTH
+    m.patch.apply(picture.values, patches, mut w.normed[WIDTH..size])
     for i in 0..WIDTH { w.normed[i] = m.class[i] }
-    add(mut w.normed, m.position)
-    m.first.apply(w.normed, mut w.x)
+    add(mut w.normed[0..WIDTH], m.position[0..WIDTH])
+    for i in 0..patches {
+        let place = 1 + i / picture.across * GRID + i % picture.across
+        add(mut w.normed[(i + 1) * WIDTH..(i + 2) * WIDTH], m.position[place * WIDTH..(place + 1) * WIDTH])
+    }
+    m.first.apply(w.normed[0..size], mut w.x[0..size])
     for l in m.layers {
-        l.before_attention.apply(w.x, mut w.normed)
-        attend(l, mut w)
-        l.merge.apply(w.mixed, mut w.normed)
-        add(mut w.x, w.normed)
-        l.before_mlp.apply(w.x, mut w.normed)
-        l.widen.apply(w.normed, mut w.wide)
-        quick_gelu(mut w.wide)
-        l.narrow.apply(w.wide, mut w.normed)
-        add(mut w.x, w.normed)
+        l.before_attention.apply(w.x[0..size], mut w.normed[0..size])
+        attend(l, mut w, tokens, m.numbers)
+        l.merge.apply(w.mixed[0..size], tokens, mut w.normed[0..size])
+        add(mut w.x[0..size], w.normed[0..size])
+        l.before_mlp.apply(w.x[0..size], mut w.normed[0..size])
+        l.widen.apply(w.normed[0..size], tokens, mut w.wide[0..tokens * WIDE])
+        quick_gelu(mut w.wide[0..tokens * WIDE])
+        l.narrow.apply(w.wide[0..tokens * WIDE], tokens, mut w.normed[0..size])
+        add(mut w.x[0..size], w.normed[0..size])
     }
     m.last.apply(w.x[0..WIDTH], mut w.normed[0..WIDTH])
-    let out: Vec<f32> = Vec.filled<f32>(VECTOR, 0.0f32)
-    spleen.matrix.multiply(w.normed[0..WIDTH], 1, WIDTH, m.projection, VECTOR, mut out)
-    let length: f32 = 0.0
-    for v in out { length += v * v }
-    length = length.sqrt()
-    for i in 0..VECTOR { out[i] /= length }
-    move out
+    let shares: [f32; 4] = [0.0; 4]
+    let top = std.f32.NEG_INFINITY
+    for kind in 0..KINDS {
+        shares[kind] = m.kinds_bias[kind]
+        for i in 0..WIDTH { shares[kind] += w.normed[i] * m.kinds[kind * WIDTH + i] }
+        top = top.max(shares[kind])
+    }
+    let total: f32 = 0.0
+    for share in mut shares {
+        share = std.f32.exp(share - top)
+        total += share
+    }
+    Shares { photo: shares[0] / total, screenshot: shares[1] / total, paper: shares[2] / total, meme: shares[3] / total }
 }

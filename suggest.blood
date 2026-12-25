@@ -6,7 +6,7 @@ const CONFIDENT: f32 = 0.6
 const SAME_PICTURE: u64 = 20
 const SCREENSHOT_NAMES: [str; 2] = ["screenshot", "bildschirmfoto"]
 
-/// What a scan learned from a photo's contents.
+/// What a scan learned from a photo's contents. For a screenshot by name, only `sha` is filled.
 @derive(std.Json)
 pub struct Facts {
     /// SHA-256 of the whole file.
@@ -14,7 +14,7 @@ pub struct Facts {
     print: spleen.picture.Print
     area: u64
     camera: bool
-    shares: spleen.kinds.Shares
+    shares: spleen.vision.Shares
 }
 
 /// A photo as the scan found it. `path` is relative to the library.
@@ -50,7 +50,7 @@ pub struct Suggestion {
     sha: str
     kind: spleen.moves.Kind
     reason: Reason
-    /// How well a screenshot or paper looks the part, from 0 to 100.
+    /// How well a photo looks the part, from 0 to 100, if that is the reason.
     score: Option<u64>
     /// For a copy, the better version that stays.
     better: Option<spleen.moves.Stamp>
@@ -78,10 +78,16 @@ priv fn has_detail(p: spleen.picture.Print) -> bool {
     ones > SAME_PICTURE && ones < 256 - SAME_PICTURE
 }
 
-priv fn own_kind(c: Candidate) -> Option<(spleen.moves.Kind, Reason)> {
+/// Whether the name of the photo at `path`, or of a folder it is in, says that it is a screenshot.
+pub fn is_named_screenshot(path: str) -> bool {
     for word in SCREENSHOT_NAMES {
-        if (try std.text.find_fold_from(c.file.path, word, 0)).ok() is .Some(_) { return .Some((.Screenshot, .Name)) }
+        if (try std.text.find_fold_from(path, word, 0)).ok() is .Some(_) { return true }
     }
+    false
+}
+
+priv fn own_kind(c: Candidate) -> Option<(spleen.moves.Kind, Reason)> {
+    if is_named_screenshot(c.file.path) { return .Some((.Screenshot, .Name)) }
     if c.facts.shares.paper >= CONFIDENT { return .Some((.Paper, .Looks)) }
     if c.facts.shares.screenshot >= CONFIDENT && !c.facts.camera { return .Some((.Screenshot, .Looks)) }
     .None
@@ -106,8 +112,9 @@ pub fn suggestions(move photos: Vec<Seen>) -> Vec<Suggestion> {
     for i in 0..ranked.len() {
         let c = ranked[i]
         if own_kind(c) is .Some((kind, reason)) {
-            let score = percent(if kind is .Paper { c.facts.shares.paper } else { c.facts.shares.screenshot })
-            out.push(Suggestion { file: c.file.clone(), sha: c.facts.sha.clone(), kind, reason, score: .Some(score), better: .None })
+            let share = if kind is .Paper { c.facts.shares.paper } else { c.facts.shares.screenshot }
+            let score: Option<u64> = if reason is .Looks { .Some(percent(share)) } else { .None }
+            out.push(Suggestion { file: c.file.clone(), sha: c.facts.sha.clone(), kind, reason, score, better: .None })
             continue
         }
         if stays_with.get_cloned(c.facts.sha) is .Some(original) {

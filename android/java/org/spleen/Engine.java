@@ -11,7 +11,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -21,7 +25,7 @@ import java.util.concurrent.TimeUnit;
 final class Engine {
     static final int PROBLEM = 3, ACCESS = 4, NIGHT = 6;
     static final int NOTE = 99, ASK_ACCESS = 100, CARRY = 101, SCAN = 110, LOOK = 111, SHOW = 112, SETTLE = 116, START = 117, LIST = 118;
-    private static final String MODEL = "clip-vit-b16.spleen";
+    private static final String MODEL = "kinds-1.spleen";
 
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static final ExecutorService scanner = Executors.newSingleThreadExecutor();
@@ -50,12 +54,24 @@ final class Engine {
     static void start(Context context, File storage) {
         if (started) return;
         started = true;
-        System.loadLibrary("spleen");
+        System.loadLibrary(isNewer() ? "spleen_newer" : "spleen");
         String home = context.getFilesDir().getPath();
         set("HOME", home);
         set("XDG_DATA_HOME", home + "/data");
         set("XDG_STATE_HOME", home + "/state");
         set("SPLEEN_STORAGE", storage.getPath());
+    }
+
+    /** Whether every core has the instructions that tools/build_android.py builds spleen_newer for. */
+    private static boolean isNewer() {
+        try {
+            List<String> cores = new ArrayList<>(Files.readAllLines(Path.of("/proc/cpuinfo")));
+            cores.removeIf(line -> !line.startsWith("Features"));
+            return !cores.isEmpty() && cores.stream().allMatch(line -> List.of(line.split("\\s+")).containsAll(List.of("asimdhp", "asimddp", "atomics", "lrcpc")));
+        } catch (IOException e) {
+            Log.w("Spleen", "cannot tell which processor this is", e);
+            return false;
+        }
     }
 
     /** Blood calls this from any of its threads. */
@@ -120,10 +136,12 @@ final class Engine {
         desk.schedule(() -> follow(mine, folder), pause, TimeUnit.MILLISECONDS);
     }
 
+    /** Again after each update of the app, because a new model can have the size of the old one. */
     private static void unpackModel(Context context) throws IOException {
         File target = new File(context.getFilesDir(), "data/spleen/" + MODEL);
         try (var packed = context.getAssets().openFd(MODEL)) {
-            if (target.length() == packed.getLength()) return;
+            long installed = new File(context.getPackageCodePath()).lastModified();
+            if (target.length() == packed.getLength() && target.lastModified() > installed) return;
             File part = new File(target.getPath() + ".part");
             part.getParentFile().mkdirs();
             try (InputStream in = packed.createInputStream(); FileOutputStream out = new FileOutputStream(part)) {

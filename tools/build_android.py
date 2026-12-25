@@ -1,7 +1,7 @@
 """Build the Android app. Usage: build_android.py MODEL OUTPUT.apk [--test]
 
 Needs `blood`, `git` and `java` on the PATH, ANDROID_NDK_HOME, and ANDROID_HOME with a platform and build tools.
-MODEL is the image model that tools/export_model.py makes. --test lets the app open over the lock screen.
+MODEL is the image model, kinds-1.spleen. --test lets the app open over the lock screen.
 """
 import os
 import shutil
@@ -44,8 +44,12 @@ for name in ("ui_host_abi.h", "ui_host_abi_gen.h", "ui_clips.h", "ui_icons.h"):
 
 with tempfile.TemporaryDirectory(prefix="spleen-apk-", dir="/var/tmp") as folder:
     work = Path(folder)
-    library = work / "libspleen.so"
-    subprocess.run(["blood", "build", "spleen.android", "--release", "--emit", "cdylib", "--target", "android-arm64", "-o", library], check=True, cwd=repo)
+    # Phones since about 2018 can calculate with 16-bit numbers, which makes a scan twice as fast. Engine.java
+    # picks the library. The Cortex-A55 is the smallest core that can, so its instructions work on all of them.
+    for name, processor in (("libspleen.so", "generic"), ("libspleen_newer.so", "cortex-a55")):
+        subprocess.run(
+            ["blood", "build", "spleen.android", "--release", "--emit", "cdylib", "--target", "android-arm64", "-o", work / name],
+            check=True, cwd=repo, env={**os.environ, "BLOOD_CPU": processor})
     manifest = (repo / "android/AndroidManifest.xml").read_text()
     if test:
         manifest = manifest.replace('android:launchMode=', 'android:showWhenLocked="true" android:turnScreenOn="true" android:launchMode=')
@@ -60,8 +64,9 @@ with tempfile.TemporaryDirectory(prefix="spleen-apk-", dir="/var/tmp") as folder
     run(tools / "d8", "--release", "--min-api", "33", "--lib", platform, "--output", work, *(work / "classes").rglob("*.class"))
     with zipfile.ZipFile(work / "app.apk", "a", zipfile.ZIP_STORED) as apk:
         apk.write(work / "classes.dex", "classes.dex")
-        apk.write(library, "lib/arm64-v8a/libspleen.so")
-        apk.write(model, "assets/clip-vit-b16.spleen")
+        for library in work.glob("libspleen*.so"):
+            apk.write(library, f"lib/arm64-v8a/{library.name}")
+        apk.write(model, "assets/kinds-1.spleen")
     run(tools / "zipalign", "-f", "-P", "16", "4", work / "app.apk", work / "aligned.apk")
     # A key for trying the app out. Updates install over each other only while it stays the same.
     key = cache / "debug.jks"
