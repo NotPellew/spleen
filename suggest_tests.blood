@@ -34,6 +34,13 @@ test "papers and screenshots that look alike are not called copies of each other
         seen("3", "3", 7, detailed(0), false, screen), seen("4", "4", 6, detailed(0), false, screen)]) == ["1: Papers", "2: Papers", "3: Screenshots", "4: Screenshots"]
 }
 
+test "of two identical files, one is called a copy only if the other one stays" {
+    let screen = spleen.kinds.Shares { screenshot: 0.9, photo: 0.1 }
+    assert lines([seen("a.png", "1", 9, detailed(0), false, screen), seen("a (1).png", "1", 9, detailed(0), false, screen)]) == ["a (1).png: Screenshots", "a.png: Screenshots"]
+    // The name marks only one of the two.
+    assert lines([photo("Screenshot_1.png", "1", 9, detailed(0)), photo("trips/a long name.png", "1", 9, detailed(0))]) == ["Screenshot_1.png: Screenshots"]
+}
+
 test "a camera's photo of a screen is no screenshot, unless its name says so" {
     let screen = spleen.kinds.Shares { screenshot: 0.9, photo: 0.1 }
     assert lines([seen("tv.jpg", "1", 9, detailed(0), true, screen), seen("Pictures/ScreenShots/2.png", "2", 8, detailed(0xffff_ffff), true, screen)])

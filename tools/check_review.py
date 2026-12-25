@@ -146,6 +146,15 @@ with sync_playwright() as playwright:
     check(run("undo").returncode == 0 and tree() == before, "spleen undo did not restore the folder")
     check(run("undo").returncode == 1, "a second undo should have nothing to do")
 
+    process, link = start()
+    page.goto(link)
+    until(page, "document.querySelectorAll('.frame[aria-pressed]').length > 0")
+    check(page.locator(".frame[aria-pressed]").count() == count - 1 and page.inner_text("#hidden").startswith("1 photo not shown"), "the page does not say what was dropped before")
+    if pictures:
+        page.screenshot(path=pictures / "dropped.png")
+    process.send_signal(signal.SIGINT)
+    check(process.wait(10) == 0, "Ctrl-C did not end the program well")
+
     # Ended at random moments, without a chance to clean up.
     # A longer batch makes that likely, so the scan's memory gets a line for each of many small files.
     memory, = (base / "state/spleen").glob("*/seen-1.jsonl")

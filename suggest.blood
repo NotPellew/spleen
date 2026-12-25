@@ -91,8 +91,8 @@ priv fn copy(c: Candidate, reason: Reason, better: spleen.moves.Stamp) -> Sugges
     Suggestion { file: c.file.clone(), sha: c.facts.sha.clone(), kind: .Copy, reason, score: .None, better: .Some(better.clone()) }
 }
 
-/// Suggestions in the order of their paths. Screenshots and papers count as copies only if the
-/// files are identical, because different ones can look alike.
+/// Suggestions in the order of their paths. A copy's better version always stays, so screenshots and
+/// papers are never called copies: all of them are suggested for what they are.
 pub fn suggestions(move photos: Vec<Seen>) -> Vec<Suggestion> {
     let ranked: Vec<Candidate> = []
     for seen in move photos {
@@ -101,18 +101,17 @@ pub fn suggestions(move photos: Vec<Seen>) -> Vec<Suggestion> {
     }
     ranked.sort_by(better_first)
     let out: Vec<Suggestion> = []
-    let first_with: Map<str, u64> = Map.new<str, u64>()
+    let stays_with: Map<str, u64> = Map.new<str, u64>()
     let kept: Vec<u64> = []
     for i in 0..ranked.len() {
         let c = ranked[i]
-        if first_with.get_cloned(c.facts.sha) is .Some(original) {
-            out.push(copy(c, .SameFile, ranked[original].file))
-            continue
-        }
-        first_with.insert(c.facts.sha.clone(), i)
         if own_kind(c) is .Some((kind, reason)) {
             let score = percent(if kind is .Paper { c.facts.shares.paper } else { c.facts.shares.screenshot })
             out.push(Suggestion { file: c.file.clone(), sha: c.facts.sha.clone(), kind, reason, score: .Some(score), better: .None })
+            continue
+        }
+        if stays_with.get_cloned(c.facts.sha) is .Some(original) {
+            out.push(copy(c, .SameFile, ranked[original].file))
             continue
         }
         if has_detail(c.facts.print) {
@@ -129,6 +128,7 @@ pub fn suggestions(move photos: Vec<Seen>) -> Vec<Suggestion> {
             }
             kept.push(i)
         }
+        stays_with.insert(c.facts.sha.clone(), i)
     }
     out.sort_by { a, b => a.file.path.cmp(b.file.path) }
     move out

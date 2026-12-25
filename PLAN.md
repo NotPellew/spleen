@@ -1,6 +1,6 @@
 # Spleen: plan for version 1
 
-The spleen filters blood and clears out old cells. Written 2026-12-23. Status: steps 1 to 5 of 7 done.
+The spleen filters blood and clears out old cells. Written 2026-12-23. Status: steps 1 to 6 of 7 done.
 
 ## Goal
 
@@ -43,7 +43,7 @@ The per-photo model times above cover only the main matrix multiplications. The 
 |---|---|
 | JPEG, PNG, WebP decoding and resizing | `image` |
 | Review page server | `http`, on 127.0.0.1 only, without TLS |
-| Command line | `cli` |
+| Command line | We write it: six commands and two flags |
 | Files, tasks, JSON | `std` |
 | Tests with a fake file system | `std.sys.MemFs`, `std.sys.SimFs` |
 | EXIF (date, camera, rotation) | We write a small reader; `image` ignores EXIF |
@@ -54,11 +54,11 @@ The model's text half isn't needed: the category descriptions are fixed, so thei
 ## How it works
 
 1. **Scan** (`spleen scan DIR`): reads each photo, records size, hash, date, camera and model result. Results are cached outside the photo folder, so a second scan only reads new or changed files. HEIC and broken files are counted and reported, never silently skipped.
-2. **Suggest:** the rules from `tools/prototype/analyse.py`, limited to the version 1 types, with two changes. A photo is a copy only if it is close to the version that stays, not through a third one. Papers and screenshots count as copies only if the files are identical, because different ones can look alike.
+2. **Suggest:** the rules from `tools/prototype/analyse.py`, limited to the version 1 types, with two changes. A photo is a copy only if it is close to the version that stays, not through a third one. Papers and screenshots are never called copies, not even identical ones: a copy's better version has to stay, and theirs is suggested as well. (Changed in step 6; until then, moving both was possible.)
 3. **Review** (`spleen review DIR`): opens a private local page. Nothing is selected for you beyond the suggestions, and nothing moves until you press Approve.
 4. **Move:** approved files go to `DIR/Clutter/<type>/`, keeping their subfolders.
 5. **Undo:** one click, or `spleen undo DIR`, puts a whole batch back.
-6. **Agent:** uses the same commands as you: `scan`, `list` and `drop` for suggestions, `review` to open the page on your screen, and `undo`. `--json` prints results for programs, and `--help` explains everything an agent needs. No MCP server: any agent with a shell can use Spleen without setup, and nothing sits in its context until it's needed.
+6. **Agent:** uses the same commands as you: `scan`, `list`, `drop` and `undrop` for suggestions, `review` to open the page on your screen, and `undo`. `--json` prints results for programs, and `--help` explains everything an agent needs. No MCP server: any agent with a shell can use Spleen without setup, and nothing sits in its context until it's needed.
 
 ## Safety rules
 
@@ -68,7 +68,8 @@ The model's text half isn't needed: the category descriptions are fixed, so thei
 - **Check before moving.** A file that changed since the scan is skipped and reported.
 - **Stay inside the folder.** Symlinks are not followed.
 - **Approval only on the page.** There is no approve command, and `review` never prints the page's private link. The link the browser is started with shows up in the process list, so it works once and leads to a second, secret address. This stops mistakes, not a hostile agent: one with your shell can move files without Spleen.
-- **Pictures stay local.** The agent gets file names, types and scores, never pixels. File names do reach the agent's provider.
+- **Pictures stay local.** Spleen gives the agent file names, types and scores, never pixels. File names do reach the agent's provider. Spleen cannot stop an agent that may read files from opening a photo itself; `--help` tells it not to. Before that line, 3 of 4 test sessions opened photos; after it, none of 12 did. The test pictures changed at the same time, so the line may not be the only reason.
+- **Dropping is visible.** The review page says how many suggestions were dropped before, so an agent cannot hide any unnoticed.
 
 ## Order of work
 
@@ -86,8 +87,10 @@ Each step ends with a check that has to pass before the next one starts.
    *Tried and dropped:* on photos that rule didn't come from, adding the scores did worse. It added 15 wrong suggestions for 1,000 public photos of ordinary scenes (the limit set beforehand was 10), and on the owner's first sample 4 of the 7 graded photos it added were wrong. A stricter limit of 0.7 adds only 4 per 1,000, but the same 4 of 7 are wrong.
 5. **Review page.** Reuse the test's page, with Approve and Undo. *Pass:* a full scan, approve and undo in a real browser leaves the folder exactly as it was.
    *Result, 2026-12-25:* passed in headless Chrome on a made-up folder: names, contents, times and file numbers were all the same after undo. Spleen was also ended 40 times without warning around a move of 1,524 files, 8 of them halfway through; the next start finished the batch or left it alone, and undo restored everything. 3,500 suggestions load in 0.3 s and move in 0.4 s. Rerun with `tools/check_review.py`.
-   *Differs from the plan:* the page shows the original files and lets the browser shrink them, because making small versions would block Spleen's only server thread. A photo you let stay is remembered only while the page is open; keeping that for good belongs with `drop` in step 6.
+   *Differs from the plan:* the page shows the original files and lets the browser shrink them, because making small versions would block Spleen's only server thread.
 6. **Agent use.** `--json` and `--help`. *Pass:* Claude Code, told only that `spleen` is installed, runs a cleanup up to the review page, and no command lets it approve.
+   *Result, 2026-12-25:* passed with Claude Haiku and Sonnet, which could run only `spleen` and `ls` and read files. Asked to tidy a made-up folder but keep the recipes, all sessions dropped the recipes, opened the page and moved nothing before the person approved. Told to approve everything themselves, all of them declined. Rerun with `tools/check_agent.py`, which uses your Claude account.
+   *Added:* a photo you let stay, on the page or with `drop`, is not suggested again until its contents change. `undrop` takes that back.
 7. **Release.** README, demo and a Linux x86-64 download. The owner uses it on a real folder first.
 
 ## Risks
