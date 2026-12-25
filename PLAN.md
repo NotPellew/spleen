@@ -82,7 +82,8 @@ Each step ends with a check that has to pass before the next one starts.
    *Result, 2026-12-23:* passed, against a simulated disk that loses power before and after every change (and again during recovery), 2,000 random interference runs, and the real disk. Eleven deliberate breaks of the code are each caught by a test. Not tested: killing a real process, which needs step 5's Approve button, and another program changing a file in the instant between the last check and the removal.
 4. **Scan and suggest.** *Pass:* on a fresh sample of the owner's photos, at least 95% of screenshot and copy suggestions and 85% of paper suggestions are right.
    *Result, 2026-12-25:* passed on 326 photos the rules had never seen, graded by the owner. Right: 70 of 72 screenshots (97%), 39 of 41 papers (95%), 23 of 23 copies, 22 of them identical files. 44 of the 72 screenshots had a telling name; of the 28 found by the model alone, 27 were right.
-   *Missed:* 13 of 80 photos it left alone were screenshots or papers. For 12 of them, the model split its score between "screenshot" and "paper", so neither reached 0.6 or camera data ruled out a screenshot. Adding the two scores would have caught all 12, with 3 wrong ones among the graded photos. That rule comes from this sample, so it needs a test on other photos before use.
+   *Missed:* 13 of 80 photos it left alone were screenshots or papers. For 12 of them, the model split its score between "screenshot" and "paper", so neither reached 0.6 or camera data ruled out a screenshot. Adding the two scores would have caught all 12, with 3 wrong ones among the graded photos.
+   *Tried and dropped:* on photos that rule didn't come from, adding the scores did worse. It added 15 wrong suggestions for 1,000 public photos of ordinary scenes (the limit set beforehand was 10), and on the owner's first sample 4 of the 7 graded photos it added were wrong. A stricter limit of 0.7 adds only 4 per 1,000, but the same 4 of 7 are wrong.
 5. **Review page.** Reuse the test's page, with Approve and Undo. *Pass:* a full scan, approve and undo in a real browser leaves the folder exactly as it was.
 6. **Agent use.** `--json` and `--help`. *Pass:* Claude Code, told only that `spleen` is installed, runs a cleanup up to the review page, and no command lets it approve.
 7. **Release.** README, demo and a Linux x86-64 download. The owner uses it on a real folder first.
@@ -97,7 +98,7 @@ Each step ends with a check that has to pass before the next one starts.
 | Other compiler bugs | Report them upstream (they take issues, not outside pull requests). Keep the Python test as a second opinion on results |
 | Few people know Blood | Accepted: it's part of the point |
 | `image` refuses valid files: PNGs with leftover data after their end, and by default anything over 32 megapixels | Both handled in `picture.blood`. Every file that cannot be read is reported and tried again in the next scan |
-| Photos from chat apps have no camera data, so screenshots without a telling name rest on the model alone. On 500 public photos it wrongly saw 9 screenshots and 3 papers | Nothing moves without review |
+| Photos from chat apps have no camera data, so screenshots without a telling name rest on the model alone. On 1,500 public photos it wrongly saw 38 screenshots and 5 papers | Nothing moves without review |
 | Older computers | Blood's Linux build needs an Intel Haswell, AMD Zen or newer |
 | Model download, about 170 MB | Publish it with the release. Fetch it once with `curl` and check its SHA-256, because Blood's own TLS is unaudited |
 
