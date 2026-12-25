@@ -1,6 +1,6 @@
 # Spleen: plan for version 1
 
-The spleen filters blood and clears out old cells. Written 2026-12-23. Status: steps 1 to 3 of 7 done, step 4 built and waiting for its test on the owner's photos.
+The spleen filters blood and clears out old cells. Written 2026-12-23. Status: steps 1 to 4 of 7 done.
 
 ## Goal
 
@@ -81,6 +81,8 @@ Each step ends with a check that has to pass before the next one starts.
 3. **Moves and undo.** Built before any suggestion can use them. *Pass:* generated tests with random folders, name clashes and a crash at every step never lose or overwrite a file.
    *Result, 2026-12-23:* passed, against a simulated disk that loses power before and after every change (and again during recovery), 2,000 random interference runs, and the real disk. Eleven deliberate breaks of the code are each caught by a test. Not tested: killing a real process, which needs step 5's Approve button, and another program changing a file in the instant between the last check and the removal.
 4. **Scan and suggest.** *Pass:* on a fresh sample of the owner's photos, at least 95% of screenshot and copy suggestions and 85% of paper suggestions are right.
+   *Result, 2026-12-25:* passed on 326 photos the rules had never seen, graded by the owner. Right: 70 of 72 screenshots (97%), 39 of 41 papers (95%), 23 of 23 copies, 22 of them identical files. 44 of the 72 screenshots had a telling name; of the 28 found by the model alone, 27 were right.
+   *Missed:* 13 of 80 photos it left alone were screenshots or papers. For 12 of them, the model split its score between "screenshot" and "paper", so neither reached 0.6 or camera data ruled out a screenshot. Adding the two scores would have caught all 12, with 3 wrong ones among the graded photos. That rule comes from this sample, so it needs a test on other photos before use.
 5. **Review page.** Reuse the test's page, with Approve and Undo. *Pass:* a full scan, approve and undo in a real browser leaves the folder exactly as it was.
 6. **Agent use.** `--json` and `--help`. *Pass:* Claude Code, told only that `spleen` is installed, runs a cleanup up to the review page, and no command lets it approve.
 7. **Release.** README, demo and a Linux x86-64 download. The owner uses it on a real folder first.
