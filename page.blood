@@ -13,7 +13,8 @@ pub const HTML: str = "<!doctype html>
 <header>
 <h1>Spleen</h1>
 <p id=folder></p>
-<p>Marked photos move to the Clutter folder. Click a photo to let it stay. Nothing is deleted, and you can undo it.</p>
+<p>Marked photos move to the Clutter folder. Click a photo to let it stay, and it will not be suggested again. Nothing is deleted, and you can undo a move.</p>
+<p id=hidden></p>
 </header>
 <main></main>
 <footer>
@@ -70,8 +71,7 @@ const reasons = {
   Refused: 'the disk does not allow it',
 };
 const at = id => document.getElementById(id);
-const staying = new Set();
-let shown = { view: 0, offers: [], undo: null };
+let shown = { view: 0, offers: [], hidden: 0, undo: null };
 
 const el = (tag, set = {}, ...inside) => {
   const node = Object.assign(document.createElement(tag), set);
@@ -115,15 +115,10 @@ function card(offer) {
   const frame = el('button', { className: 'frame', type: 'button' }, picture(offer, false), badge);
   frame.setAttribute('aria-label', offer.path);
   const draw = () => {
-    const stays = staying.has(offer.path);
-    frame.setAttribute('aria-pressed', !stays);
-    badge.textContent = stays ? 'Stays' : 'Moves';
+    frame.setAttribute('aria-pressed', !offer.stays);
+    badge.textContent = offer.stays ? 'Stays' : 'Moves';
   };
-  frame.onclick = () => {
-    if (!staying.delete(offer.path)) staying.add(offer.path);
-    draw();
-    total();
-  };
+  frame.onclick = () => decide([{ offer, draw }], !offer.stays);
   draw();
   const larger = el('button', { className: 'view', type: 'button', textContent: 'Larger', onclick: () => enlarge(offer) });
   const own = el('div', { className: 'card' }, frame, el('span', { className: 'name', textContent: offer.path }), larger);
@@ -132,7 +127,14 @@ function card(offer) {
   return { offer, node, draw };
 }
 
-const chosen = () => shown.offers.filter(offer => !staying.has(offer.path));
+// Shows the decision at once, and shows what is true again if Spleen could not remember it.
+async function decide(cards, stays) {
+  for (const { offer, draw } of cards) { offer.stays = stays; draw(); }
+  total();
+  try { await ask('stay', { view: shown.view, photos: cards.map(({ offer }) => offer.id), stays }); } catch (problem) { step(async () => problem.message); }
+}
+
+const chosen = () => shown.offers.filter(offer => !offer.stays);
 function total() {
   const n = chosen().length;
   at('move').hidden = shown.offers.length === 0;
@@ -147,14 +149,12 @@ async function load() {
   document.querySelector('main').replaceChildren(...Object.entries(kinds).flatMap(([kind, [title, help]]) => {
     const cards = shown.offers.filter(offer => offer.kind === kind).map(card);
     if (!cards.length) return [];
-    const all = (label, stays) => el('button', { type: 'button', textContent: label, onclick: () => {
-      for (const { offer, draw } of cards) { if (stays) staying.add(offer.path); else staying.delete(offer.path); draw(); }
-      total();
-    } });
+    const all = (label, stays) => el('button', { type: 'button', textContent: label, onclick: () => decide(cards, stays) });
     return [el('section', {}, el('h2', { textContent: title + ' (' + cards.length + ')' }), el('p', { textContent: help }),
       all('Move all', false), all('Let all stay', true), el('div', { className: 'grid' }, ...cards.map(c => c.node)))];
   }));
   total();
+  at('hidden').textContent = shown.hidden ? count(shown.hidden) + ' not shown, because the suggestion was dropped before. To see which: spleen list --dropped' : '';
   at('undo').hidden = !shown.undo;
   if (shown.undo) at('undo').textContent = 'Undo: put ' + count(shown.undo.files) + ' back';
   return shown.offers.length ? '' : 'No suggestions left.';

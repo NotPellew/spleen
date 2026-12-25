@@ -129,6 +129,12 @@ with sync_playwright() as playwright:
     until(page, "document.querySelector('#status').textContent.startsWith('Put back')")
     check(tree() == before and not (library / "Clutter").exists(), "undo did not restore the folder")
     check(page.locator(".frame[aria-pressed]").count() == count, "suggestions did not return after undo")
+    page.reload()
+    until(page, "document.querySelectorAll('.frame[aria-pressed]').length > 0")
+    check(page.locator(".frame[aria-pressed=false]").get_attribute("aria-label") == kept_path, "the photo that stays was forgotten")
+    page.locator("section button", has_text="Let all stay").last.click()
+    page.locator("section button", has_text="Move all").last.click()
+    check(page.locator(".frame[aria-pressed=false]").count() == 1, "the buttons for a whole section do not work")
 
     # The same after a restart, with undo on the command line.
     page.click("#move")
@@ -136,6 +142,7 @@ with sync_playwright() as playwright:
     page.click("#finish")
     until(page, "document.body.textContent.includes('You can close this tab')")
     check(process.wait(10) == 0, "Finish did not end the program well")
+    check([entry["path"] for entry in json.loads(run("list", "--json", "--dropped").stdout)] == [kept_path], "the photo that stays is still suggested")
     check(run("undo").returncode == 0 and tree() == before, "spleen undo did not restore the folder")
     check(run("undo").returncode == 1, "a second undo should have nothing to do")
 
@@ -151,7 +158,7 @@ with sync_playwright() as playwright:
             line |= {"path": str(name.relative_to(library)), "inode": name.stat().st_ino, "bytes": name.stat().st_size, "modified_ns": name.stat().st_mtime_ns}
             line["facts"]["sha"] = str(number)
             file.write(json.dumps(line, separators=(",", ":")) + "\n")
-    before, count = tree(), count + 1500
+    before, count = tree(), count - 1 + 1500
     halfway = 0
     chance = random.Random(1)
     for attempt in range(40):

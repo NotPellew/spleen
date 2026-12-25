@@ -134,6 +134,35 @@ suggested = {entry["path"]: (entry["kind"], entry["copy_of"]) for entry in json.
 if {k: v for k, v in suggested.items() if not k.startswith("public")} != expected:
     faults.append(f"suggestions differ: {sorted(set(suggested.items()) ^ set(expected.items()))}")
 
+# Dropping suggestions, and what list says about them.
+def order(command: str, *photos: str) -> int:
+    return subprocess.run([spleen, command, library, *photos], env=environment, capture_output=True).returncode
+
+
+def listed(*flags: str) -> set[str]:
+    return {entry["path"] for entry in json.loads(run("list", "--json", *flags))}
+
+
+entries = {entry["path"]: entry for entry in json.loads(run("list", "--json"))}
+reasons = {name: entries[name]["reason"] for name in ("backup/b again.jpg", "WhatsApp/a small.jpg", "Bildschirmfoto 2.PNG", "paper/invoice.jpg")}
+if list(reasons.values()) != ["SameFile", "SamePicture", "Name", "Looks"]:
+    faults.append(f"wrong reasons: {reasons}")
+if not 60 <= entries["paper/invoice.jpg"]["score"] <= 100 or entries["backup/b again.jpg"]["score"] is not None:
+    faults.append("wrong scores")
+if order("drop", "paper/invoice.jpg", "camera/a.jpg") != 1 or listed() != set(entries):
+    faults.append("dropped something although one name was wrong")
+if order("drop", "paper/invoice.jpg", "backup/b again.jpg") or order("drop", "paper/invoice.jpg"):
+    faults.append("could not drop")
+if listed("--dropped") != {"paper/invoice.jpg", "backup/b again.jpg"} or listed() != set(entries) - listed("--dropped"):
+    faults.append("list does not follow drop")
+if json.loads(run("scan", "--json"))["dropped"] != 2:
+    faults.append("scan does not count what was dropped")
+if order("undrop", "paper/invoice.jpg", "backup/b again.jpg") or listed() != set(entries) or listed("--dropped"):
+    faults.append("undrop did not restore the suggestions")
+for wrong in (["drop"], ["approve"], ["scan", "--dropped"], ["list", "--yes"], ["review", "photo.jpg"], ["undo", "photo.jpg"]):
+    if subprocess.run([spleen, wrong[0], library, *wrong[1:]], env=environment, capture_output=True).returncode != 2:
+        faults.append(f"{wrong} should be refused as wrong usage")
+
 # Two of a file's versions leave: the one that stayed for a copy, and one that is edited.
 (library / "camera/b.JPG").rename(base / "elsewhere.jpg")
 (library / "paper/invoice.jpg").write_bytes((library / "camera/a.jpg").read_bytes())

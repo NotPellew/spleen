@@ -222,7 +222,7 @@ pub fn library(folder: str) -> spleen.moves.Library needs { std.sys.Fs, std.sys.
 }
 
 /// What the last scan of `folder` saw, without photos that changed or went away since.
-pub fn unchanged(folder: str) -> Vec<spleen.suggest.Seen> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+priv fn unchanged(folder: str) -> Vec<spleen.suggest.Seen> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
     let (root, state) = places(folder)?
     if !std.sys.Fs.exists(memory_file(state))? { fail .NeverScanned }
     let known = remembered(state)?
@@ -234,6 +234,18 @@ pub fn unchanged(folder: str) -> Vec<spleen.suggest.Seen> needs { std.sys.Fs, st
     move current
 }
 
+/// Everything the rules suggest for the last scan of `folder`, also what was turned down.
 pub fn suggestions(folder: str) -> Vec<spleen.suggest.Suggestion> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
     spleen.suggest.suggestions(unchanged(folder)?)
+}
+
+pub fn drops(folder: str) -> spleen.drops.Drops needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+    let (_, state) = places(folder)?
+    spleen.drops.load(state)?
+}
+
+/// Turns `suggestions` for `folder` down, or takes that back.
+pub fn decide(folder: str, suggestions: Vec<spleen.suggest.Suggestion>, dropped: bool) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+    let (_, state) = places(folder)?
+    spleen.drops.decide(state, suggestions, dropped)?
 }

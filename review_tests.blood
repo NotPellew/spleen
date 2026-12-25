@@ -49,7 +49,7 @@ const ALL: [str; 4] = ["Screenshot_1.png", "Screenshot_2.png", "bill.jpg", "trip
 test "the opening link works once and leads to the page" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
         std.sys.Fs.make_dir_all(FOLDER)?
-        provide { Session.Page(FOLDER.clone(), "code", "secret") } {
+        provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
             let first = http.call_req(http.TestReq.get("/open/code"))
             assert first.status == 303
             assert first.header("Location") is .Some("/secret/")
@@ -65,7 +65,7 @@ test "the opening link works once and leads to the page" {
 test "requests without the secret are refused and change nothing" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
         set_up()?
-        provide { Session.Page(FOLDER.clone(), "code", "secret") } {
+        provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
             let shown = page()?
             for path in ["/", "/open/", "/open/secret", "/open/cod", "/open/code/", "/code/", "/secre/", "/secret", "/favicon.ico", "/code/data", "/code/script.js", "/code/photo/1/0", "/secret/photo/1/99", "/secret/photo/9/0", "/secret/photo/1/-1", "/secret/better/1/0"] {
                 let answer = http.call_req(http.TestReq.get(path))
@@ -74,6 +74,8 @@ test "requests without the secret are refused and change nothing" {
             }
             assert http.call_req(http.TestReq.post("/code/finish")).status == 404
             assert http.call_req(http.TestReq.post("/code/move").json(MoveOrder { view: shown.view, photos: [0, 1] })).status == 404
+            assert http.call_req(http.TestReq.post("/code/stay").json(StayOrder { view: shown.view, photos: [0], stays: true })).status == 404
+            assert staying(page()?).is_empty()
             assert http.call_req(http.TestReq.get("/secret/finish")).status == 404
             assert !Session.is_finished()
             assert paths(page()?) == ALL
@@ -86,7 +88,7 @@ test "requests without the secret are refused and change nothing" {
 test "only the chosen photos move, and undo takes back the batch it was asked for" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
         set_up()?
-        provide { Session.Page(FOLDER.clone(), "code", "secret") } {
+        provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
             let first = page()?
             assert paths(first) == ALL
             assert first.undo is .None
@@ -111,7 +113,7 @@ test "only the chosen photos move, and undo takes back the batch it was asked fo
 test "a photo moves only while it is what the page showed, and a copy only while the better version is there" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
         set_up()?
-        provide { Session.Page(FOLDER.clone(), "code", "secret") } {
+        provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
             let shown = page()?
             put("bill.jpg", "a holiday photo")?
             std.sys.Fs.remove("$FOLDER/trip/best.jpg")?
@@ -130,10 +132,53 @@ test "a photo moves only while it is what the page showed, and a copy only while
     }
 }
 
+/// Drops or restores these photos on the page.
+fn let_stay(page: Shown, paths: Vec<str>, stays: bool) -> u16 needs { http.App } {
+    let photos = [o.id for o in page.offers if paths.contains(o.path)]
+    http.call_req(http.TestReq.post("/secret/stay").json(StayOrder { view: page.view, photos, stays })).status
+}
+
+fn staying(page: Shown) -> Vec<str> { [o.path.clone() for o in page.offers if o.stays] }
+
+test "a photo that was let stay is not on the next page, until its contents change" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
+        set_up()?
+        provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
+            let shown = page()?
+            assert staying(shown).is_empty()
+            assert let_stay(shown, ["Screenshot_1.png", "bill.jpg", "trip/best (1).jpg"], true) == 204
+            assert let_stay(shown, ["bill.jpg"], false) == 204
+            let same = page()?
+            assert same.view == shown.view && paths(same) == ALL && same.hidden == 0
+            assert staying(same) == ["Screenshot_1.png", "trip/best (1).jpg"]
+        }
+        // A line cut short by a crash loses only itself.
+        let state = std.path.parent(spleen.scan.library(FOLDER)?.records) ?? "/"
+        std.sys.write_text("$state/dropped-1.jsonl", "${std.sys.Fs.read_text("$state/dropped-1.jsonl")?}{\"path\":\"bi")?
+        provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
+            let next = page()?
+            assert paths(next) == ["Screenshot_2.png", "bill.jpg"] && next.hidden == 2
+            assert let_stay(next, ["bill.jpg"], true) == 204
+            assert move_these(next, ["Screenshot_2.png"])?.moved == 1
+            assert Session.totals() == Totals { moved: 1, put_back: 0 }
+        }
+        provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
+            assert page()?.offers.is_empty()
+            assert http.call_req(http.TestReq.post("/secret/undo").json(UndoOrder { batch: 1 })).status == 200
+            assert paths(page()?) == ["Screenshot_2.png"]
+        }
+        let log = "$state/seen-1.jsonl"
+        std.sys.write_text(log, std.sys.Fs.read_text(log)?.replace("\"sha\":\"bill.jpg\"", "\"sha\":\"another bill\""))?
+        provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
+            assert paths(page()?) == ["Screenshot_2.png", "bill.jpg"]
+        }
+    }
+}
+
 test "a choice made on an outdated page is refused" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
         set_up()?
-        provide { Session.Page(FOLDER.clone(), "code", "secret") } {
+        provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
             let old = page()?
             assert page()?.view == old.view
             std.sys.Fs.remove("$FOLDER/Screenshot_1.png")?
@@ -141,6 +186,8 @@ test "a choice made on an outdated page is refused" {
             for order in [MoveOrder { view: old.view, photos: [0] }, MoveOrder { view: old.view + 1, photos: [3] }] {
                 assert http.call_req(http.TestReq.post("/secret/move").json(order)).status == 409
             }
+            assert let_stay(old, ["bill.jpg"], true) == 409
+            assert staying(page()?).is_empty()
             assert !std.sys.Fs.exists("$FOLDER/Clutter")?
         }
     }

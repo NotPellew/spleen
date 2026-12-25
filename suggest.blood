@@ -32,27 +32,44 @@ pub fn Seen.stamp(s: Seen) -> spleen.moves.Stamp {
     spleen.moves.Stamp { path: s.path.clone(), inode: s.inode, bytes: s.bytes, modified_ns: s.modified_ns }
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Copy, Eq, Show)
+pub enum Reason {
+    /// The file name says so.
+    Name
+    /// The image model says so.
+    Looks
+    /// Another file has the same contents.
+    SameFile
+    /// Another file shows the same picture.
+    SamePicture
+}
+
+@derive(Eq)
 pub struct Suggestion {
-    path: str
+    file: spleen.moves.Stamp
+    sha: str
     kind: spleen.moves.Kind
+    reason: Reason
+    /// How well a screenshot or paper looks the part, from 0 to 100.
+    score: Option<u64>
     /// For a copy, the better version that stays.
-    copy_of: Option<str>
+    better: Option<spleen.moves.Stamp>
 }
 
 priv struct Candidate {
-    path: str
-    bytes: u64
+    file: spleen.moves.Stamp
     facts: Facts
 }
+
+priv fn percent(share: f32) -> u64 { (share * 100.0f32 + 0.5f32).to_u64() }
 
 /// Best first: more pixels, then straight from a camera, then more bytes, then the shorter name.
 priv fn better_first(a: Candidate, b: Candidate) -> std.Ordering {
     if a.facts.area != b.facts.area { return b.facts.area.cmp(a.facts.area) }
     if a.facts.camera != b.facts.camera { return if a.facts.camera { .Less } else { .Greater } }
-    if a.bytes != b.bytes { return b.bytes.cmp(a.bytes) }
-    if a.path.len() != b.path.len() { return a.path.len().cmp(b.path.len()) }
-    a.path.cmp(b.path)
+    if a.file.bytes != b.file.bytes { return b.file.bytes.cmp(a.file.bytes) }
+    if a.file.path.len() != b.file.path.len() { return a.file.path.len().cmp(b.file.path.len()) }
+    a.file.path.cmp(b.file.path)
 }
 
 /// Whether the print has enough detail to recognise the picture by. Blank pages all look alike.
@@ -61,13 +78,17 @@ priv fn has_detail(p: spleen.picture.Print) -> bool {
     ones > SAME_PICTURE && ones < 256 - SAME_PICTURE
 }
 
-priv fn own_kind(c: Candidate) -> Option<spleen.moves.Kind> {
+priv fn own_kind(c: Candidate) -> Option<(spleen.moves.Kind, Reason)> {
     for word in SCREENSHOT_NAMES {
-        if (try std.text.find_fold_from(c.path, word, 0)).ok() is .Some(_) { return .Some(.Screenshot) }
+        if (try std.text.find_fold_from(c.file.path, word, 0)).ok() is .Some(_) { return .Some((.Screenshot, .Name)) }
     }
-    if c.facts.shares.paper >= CONFIDENT { return .Some(.Paper) }
-    if c.facts.shares.screenshot >= CONFIDENT && !c.facts.camera { return .Some(.Screenshot) }
+    if c.facts.shares.paper >= CONFIDENT { return .Some((.Paper, .Looks)) }
+    if c.facts.shares.screenshot >= CONFIDENT && !c.facts.camera { return .Some((.Screenshot, .Looks)) }
     .None
+}
+
+priv fn copy(c: Candidate, reason: Reason, better: spleen.moves.Stamp) -> Suggestion {
+    Suggestion { file: c.file.clone(), sha: c.facts.sha.clone(), kind: .Copy, reason, score: .None, better: .Some(better.clone()) }
 }
 
 /// Suggestions in the order of their paths. Screenshots and papers count as copies only if the
@@ -75,22 +96,23 @@ priv fn own_kind(c: Candidate) -> Option<spleen.moves.Kind> {
 pub fn suggestions(move photos: Vec<Seen>) -> Vec<Suggestion> {
     let ranked: Vec<Candidate> = []
     for seen in move photos {
-        let Seen { path, bytes, facts, .. } = move seen
-        if facts is .Some(found) { ranked.push(Candidate { path, bytes, facts: found }) }
+        let file = seen.stamp()
+        if seen.facts is .Some(facts) { ranked.push(Candidate { file, facts }) }
     }
     ranked.sort_by(better_first)
     let out: Vec<Suggestion> = []
-    let first_with: Map<str, str> = Map.new<str, str>()
+    let first_with: Map<str, u64> = Map.new<str, u64>()
     let kept: Vec<u64> = []
     for i in 0..ranked.len() {
         let c = ranked[i]
         if first_with.get_cloned(c.facts.sha) is .Some(original) {
-            out.push(Suggestion { path: c.path.clone(), kind: .Copy, copy_of: .Some(original) })
+            out.push(copy(c, .SameFile, ranked[original].file))
             continue
         }
-        first_with.insert(c.facts.sha.clone(), c.path.clone())
-        if own_kind(c) is .Some(kind) {
-            out.push(Suggestion { path: c.path.clone(), kind, copy_of: .None })
+        first_with.insert(c.facts.sha.clone(), i)
+        if own_kind(c) is .Some((kind, reason)) {
+            let score = percent(if kind is .Paper { c.facts.shares.paper } else { c.facts.shares.screenshot })
+            out.push(Suggestion { file: c.file.clone(), sha: c.facts.sha.clone(), kind, reason, score: .Some(score), better: .None })
             continue
         }
         if has_detail(c.facts.print) {
@@ -102,12 +124,12 @@ pub fn suggestions(move photos: Vec<Seen>) -> Vec<Suggestion> {
                 }
             }
             if twin is .Some(k) {
-                out.push(Suggestion { path: c.path.clone(), kind: .Copy, copy_of: .Some(ranked[k].path.clone()) })
+                out.push(copy(c, .SamePicture, ranked[k].file))
                 continue
             }
             kept.push(i)
         }
     }
-    out.sort_by { a, b => a.path.cmp(b.path) }
+    out.sort_by { a, b => a.file.path.cmp(b.file.path) }
     move out
 }

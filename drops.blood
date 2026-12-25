@@ -1,0 +1,51 @@
+/// Remembers which suggestions somebody turned down, so that they are not made again.
+namespace spleen.drops
+
+/// One decision. It counts for this path as long as the file there has these contents.
+@derive(std.Json)
+priv struct Decision {
+    path: str
+    sha: str
+    dropped: bool
+}
+
+priv fn log(state: str) -> str { std.path.join(state, "dropped-1.jsonl") }
+
+priv fn key(path: str, sha: str) -> str { "$sha $path" }
+
+/// The suggestions turned down so far.
+pub struct Drops { priv keys: Set<str> }
+
+pub fn Drops.none() -> Drops { Drops { keys: Set.new<str>() } }
+
+pub fn Drops.has(d: Drops, s: spleen.suggest.Suggestion) -> bool { d.keys.contains(key(s.file.path, s.sha)) }
+
+pub fn load(state: str) -> Drops needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = Drops.none()
+    let text = try {
+        std.sys.Fs.read(log(state))?
+    } catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound => return out,
+        e => fail e,
+    }
+    let start: u64 = 0
+    for i in 0..text.len() {
+        if text[i] != '\n' { continue }
+        let line: Option<Decision> = try std.json.decode_bytes<Decision>(text[start..i])
+        if line is .Some(d) {
+            if d.dropped { let _ = out.keys.insert(key(d.path, d.sha)) } else { let _ = out.keys.remove(key(d.path, d.sha)) }
+        }
+        start = i + 1
+    }
+    move out
+}
+
+/// Turns `suggestions` down, or takes that back. Later lines win over earlier ones.
+pub fn decide(state: str, suggestions: Vec<spleen.suggest.Suggestion>, dropped: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Starts on a new line, in case a crash cut the last one short.
+    let text = "\n"
+    for s in suggestions { text.push("${std.json.encode(Decision { path: s.file.path.clone(), sha: s.sha.clone(), dropped })}\n") }
+    let file = std.sys.Fs.open(log(state), .Append)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, text)?
+}
