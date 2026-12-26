@@ -131,8 +131,22 @@ Each step ends with a check that has to pass before the next one starts.
 | Older computers | Blood's Linux build needs an Intel Haswell, AMD Zen or newer |
 | Model download, 16 MB | Publish it with the release. Fetch it once with `curl` and check its SHA-256, because Blood's own TLS is unaudited |
 
+## Backups and moved photos
+
+Tested 2026-12-26 with 11 made-up pictures (5 of them moved, then undone) against real servers and apps.
+
+| Backup | After Spleen moves photos |
+|---|---|
+| Nextcloud 35 with the desktop client 4.0.6 | Moved on the server too, nothing uploaded again, undo as well |
+| Nextcloud's Android app 35.1.1, `Clutter` outside the folders it uploads | Nothing uploaded again. The photos stay where they were on the server |
+| The same, `Clutter` inside such a folder | **Uploads the moved photos a second time**, and keeps the first ones |
+| Immich 4.0.1 with its Android app | Never stored twice, even with all folders selected. The server doesn't show the move |
+| Syncthing 2.2.0 | Moved on the other side too, nothing transferred again |
+| restic 0.20.0 | Stores only the new names |
+| rclone 1.76.1 `sync` | Copies the moved photos again, unless run with `--track-renames` |
+
 ## Still to check
 
 - That sharing the small model is fine. It started from TinyCLIP (MIT) and learned from OpenAI's CLIP, whose MIT-licensed repository doesn't mention the model files' licence separately. Its pictures are listed under CC BY 2.0 or 4.0, Apache 2.0, MIT or CDLA-Permissive 1.0, by those who published the collections. Name all sources with the model.
-- Whether Nextcloud's sync treats a move as a move, not as delete plus upload. Test on a few copies.
+- What Google Photos does after a move on the phone. It needs a Google account.
 - Trademarks and web addresses for the name Spleen. A pixel font on GitHub already uses it.
