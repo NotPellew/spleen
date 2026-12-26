@@ -1,5 +1,5 @@
-"""Collects about 140,000 pictures of known kinds for train.py. Usage: pictures.py CACHE_DIR
-Downloads about 19 GB and keeps 3 GB. See COLLECTIONS and COCO for their licences.
+"""Collects about 135,000 pictures of known kinds for train.py. Usage: pictures.py CACHE_DIR
+Downloads about 18 GB and keeps 3 GB. All are freely licensed, see COLLECTIONS and OPEN_IMAGES.
 """
 # /// script
 # requires-python = "==3.12.*"
@@ -9,11 +9,12 @@ import io
 import os
 import random
 import sys
+import tarfile
 import tempfile
 import urllib.request
 import zipfile
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from multiprocessing import Pool
 from pathlib import Path
 
@@ -26,7 +27,10 @@ import made_up
 
 LONG_SIDE = 256
 PHOTO, SCREENSHOT, PAPER, MEME, UNKNOWN = 0, 1, 2, 3, -1
-COCO = "http://images.cocodataset.org/zips/test2017.zip"  # photos from Flickr, various Creative Commons licences
+# Open Images V4, validation part: photos from Flickr, each listed there under CC BY 2.0. This list names the authors:
+# https://storage.googleapis.com/openimages/2018_04/validation/validation-images-with-rotation.csv
+OPEN_IMAGES = "https://open-images-dataset.s3.amazonaws.com/tar/validation.tar.gz"
+PHOTOS = 16_000
 # Collections on Hugging Face: the files, their kind, a short name for the report. By their own pages, all are under
 # CC BY 4.0, Apache 2.0, MIT or CDLA-Permissive 1.0.
 COLLECTIONS = [
@@ -69,6 +73,17 @@ def small(picture: Image.Image) -> tuple[bytes, tuple[int, int]]:
     return out.getvalue(), (shrunk.height, shrunk.width)
 
 
+def readable(files: Iterable[Path | io.BytesIO]) -> Iterator[Image.Image]:
+    for file in files:
+        try:
+            picture = Image.open(file)
+            picture.load()
+        except (OSError, Image.DecompressionBombError) as error:
+            print("left out:", error, flush=True)
+            continue
+        yield picture
+
+
 def pictures(source: tuple) -> Iterator[Image.Image]:
     match source:
         case "made", name, seed:
@@ -76,12 +91,12 @@ def pictures(source: tuple) -> Iterator[Image.Image]:
             yield from (made_up.KINDS[name](r) for _ in range(100))
         case "zip", archive, names:
             with zipfile.ZipFile(archive) as opened:
-                yield from (Image.open(io.BytesIO(opened.read(name))) for name in names)
+                yield from readable(io.BytesIO(opened.read(name)) for name in names)
         case "rows", file, group:
-            for value in parquet.ParquetFile(file).read_row_group(group, columns=["image"]).column(0):
-                yield Image.open(io.BytesIO(value.as_py()["bytes"]))
+            rows = parquet.ParquetFile(file).read_row_group(group, columns=["image"]).column(0)
+            yield from readable(io.BytesIO(row.as_py()["bytes"]) for row in rows)
         case "files", files:
-            yield from map(Image.open, files)
+            yield from readable(files)
 
 
 def collect(job: tuple[tuple, int, str]) -> list[Found]:
@@ -97,11 +112,16 @@ def in_parts(everything: list, size: int) -> list[list]:
 def main() -> None:
     cache = Path(sys.argv[1])
     with tempfile.TemporaryDirectory(prefix="spleen-pictures-", dir="/var/tmp") as folder:
-        photos = Path(folder) / "coco.zip"
-        urllib.request.urlretrieve(COCO, photos)
-        with zipfile.ZipFile(photos) as opened:
-            names = [name for name in opened.namelist() if name.endswith(".jpg")]
-        jobs: list[tuple[tuple, int, str]] = [(("zip", photos, part), PHOTO, "coco") for part in in_parts(names, 250)]
+        photos = Path(folder) / "photos.zip"
+        names: list[str] = []
+        with urllib.request.urlopen(OPEN_IMAGES) as answer, tarfile.open(fileobj=answer, mode="r|gz") as archive, zipfile.ZipFile(photos, "w") as kept:
+            for member in archive:
+                if member.name.endswith(".jpg"):
+                    names.append(Path(member.name).name)
+                    kept.writestr(names[-1], archive.extractfile(member).read())
+                if len(names) == PHOTOS:
+                    break
+        jobs: list[tuple[tuple, int, str]] = [(("zip", photos, part), PHOTO, "photos") for part in in_parts(names, 250)]
         for number, (repository, pattern, kind, name) in enumerate(COLLECTIONS):
             files = Path(snapshot_download(repository, repo_type="dataset", allow_patterns=pattern, local_dir=Path(folder) / str(number)))
             tables = sorted(files.rglob("*.parquet"))

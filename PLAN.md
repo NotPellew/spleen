@@ -76,14 +76,14 @@ Compared on collections the small model did not learn from. Their results did de
 
 | Pictures | Right with CLIP ViT-B/16 | Right with the small model |
 |---|---|---|
-| Computer screens | 81 of 82 | 82 |
-| Desktop screens with several windows | 101 of 105 | 104 |
-| Websites | 206 of 216 | 194 |
-| Invoices and receipts | 400 of 400 | 399 |
-| Old scanned office pages | 357 of 400 | 326 |
-| Ordinary photos wrongly called screenshots or papers | 69 of 2,000 | 16 |
+| Computer screens | 81 of 82 | 78 |
+| Desktop screens with several windows | 101 of 105 | 103 |
+| Websites | 239 of 250 | 227 |
+| Invoices and receipts | 400 of 400 | 392 |
+| Old scanned office pages | 357 of 400 | 319 |
+| Ordinary photos wrongly called screenshots or papers | 69 of 2,000 | 13 |
 
-Not repeated: the check of step 4 on the owner's own photos.
+The check of step 4 again, 2026-12-26, on 299 of the owner's photos that no model or rule had seen. Right: 59 of 62 screenshots (95%), 8 of 8 papers, 28 of 28 copies. 25 of the 28 screenshots without a telling name were right. It missed 4 of 80 photos it left alone, and 13 screenshots and papers that one of two sister models found. The sister trained with COCO photos found 9 more screenshots, but only 68 of its 74 suggestions were right (92%).
 
 ## Safety rules
 
@@ -127,12 +127,12 @@ Each step ends with a check that has to pass before the next one starts.
 | Other compiler bugs | Report them upstream (they take issues, not outside pull requests). Keep the Python test as a second opinion on results |
 | Few people know Blood | Accepted: it's part of the point |
 | `image` refuses valid files: PNGs with leftover data after their end, and by default anything over 32 megapixels | Both handled in `picture.blood`. Every file that cannot be read is reported and tried again in the next scan |
-| Photos from chat apps have no camera data, so screenshots without a telling name rest on the model alone. On 2,000 public photos it wrongly saw 14 screenshots and 2 papers | Nothing moves without review |
+| Photos from chat apps have no camera data, so screenshots without a telling name rest on the model alone. On 2,000 public photos it wrongly saw 12 screenshots and 1 paper | Nothing moves without review |
 | Older computers | Blood's Linux build needs an Intel Haswell, AMD Zen or newer |
 | Model download, 16 MB | Publish it with the release. Fetch it once with `curl` and check its SHA-256, because Blood's own TLS is unaudited |
 
 ## Still to check
 
-- That sharing the small model is fine. It started from TinyCLIP (MIT) and learned from OpenAI's CLIP, whose MIT-licensed repository doesn't mention the model files' licence separately. Its pictures are under CC BY 4.0, Apache 2.0 or MIT, except the COCO photos: people on Flickr chose their licences, and some forbid commercial use. Name all sources with the model.
+- That sharing the small model is fine. It started from TinyCLIP (MIT) and learned from OpenAI's CLIP, whose MIT-licensed repository doesn't mention the model files' licence separately. Its pictures are listed under CC BY 2.0 or 4.0, Apache 2.0, MIT or CDLA-Permissive 1.0, by those who published the collections. Name all sources with the model.
 - Whether Nextcloud's sync treats a move as a move, not as delete plus upload. Test on a few copies.
 - Trademarks and web addresses for the name Spleen. A pixel font on GitHub already uses it.

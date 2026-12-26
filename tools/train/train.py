@@ -23,7 +23,7 @@ from network import GREY, KINDS, MEAN, SIDE, SPREAD, Teacher, export, fresh_stud
 cache, output, epochs = Path(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3]) if len(sys.argv) > 3 else 16
 BATCH, RATE = 256, 5e-4
 # Shares of the largest collections that are used, so that all pictures fit into the card's memory.
-USED = {"coco": 0.3, "rico": 0.35, "ricotest": 0.2, "web": 0.7, "screen": 0.5, "desktop": 0.8, "meme": 0.5, "sheet": 0.4, "scan": 0.4, "drawing": 0.7}
+USED = {"rico": 0.25, "ricotest": 0.2, "web": 0.6, "textvqa": 0.5, "photos": 0.8, "pages": 0.85, "screen": 0.5, "meme": 0.25, "sheet": 0.4, "scan": 0.4, "drawing": 0.7}
 torch.manual_seed(0)
 chance = np.random.default_rng(0)
 
