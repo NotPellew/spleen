@@ -43,3 +43,7 @@ Needs Blood 0.0.23, Clang 16 or newer, and `uv` for the developer tools.
 | `android/` | What connects that screen and the engine above with Android |
 | `tools/train/` | Teaches the image model what CLIP ViT-B/16 knows about photos, screenshots, papers and memes |
 | `tools/prototype/` | The Python test the plan is based on, kept to check results against |
+
+## Licence
+
+[MIT](LICENSE)
