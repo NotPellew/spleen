@@ -87,9 +87,9 @@ The check of step 4 again, 2026-12-26, on 299 of the owner's photos that no mode
 
 ## Safety rules
 
-- **Never delete.** The only removal is the old name of a file already linked at its new place.
+- **Never delete.** The only removal is one of two names of a file, and only if the disk's own file numbers prove that both names lead to it. On Windows, no file name is ever removed.
 - **Never overwrite.** A move is a hard link, which fails if the target exists, followed by removing the old name. If the folder's file system has no hard links, Spleen refuses to move anything and says so. On Windows, a move is a rename that fails if the target exists: OneDrive refuses hard links for its files, and Windows keeps the old name while another program has the file open, which would leave both.
-- **Journal first.** Each batch is written and flushed to a plain log file before the first move. All new names are flushed to disk before any old name is removed. After a crash, the next start finishes the batch. A log is simpler to recover than `bsqlite`, which is days old.
+- **Journal first.** Each batch is written and flushed to a plain log file before the first move. All new names are flushed to disk before any old name is removed. If the log's folder or a photo's folder can't be flushed, that move is refused. After a crash, the next start finishes the batch. A photo that already has its new name stays in the log, even if another program has put a different file at its old name. A log is simpler to recover than `bsqlite`, which is days old.
 - **Check before moving.** A file that changed since the scan is skipped and reported.
 - **Stay inside the folder.** Symlinks are not followed.
 - **Approval only on the page.** There is no approve command, and `review` never prints the page's private link. The link the browser is started with shows up in the process list, so it works once and leads to a second, secret address. This stops mistakes, not a hostile agent: one with your shell can move files without Spleen.

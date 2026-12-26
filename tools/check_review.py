@@ -242,6 +242,22 @@ with sync_playwright() as playwright:
         process.wait(10)
         check(run("undo").returncode == 0 and tree() == before, "undo did not restore the folder after an open photo")
 
+        # Nothing leaves a folder that cannot be flushed, because this user may not add anything to it or another
+        # program keeps it for itself. The first is no obstacle for the library while the folders for Clutter are there.
+        for protected in (on_windows.nothing_added, on_windows.held):
+            for folder in ("Screenshots/phone", "Copies/backup", "Copies/" + "/".join(deep.relative_to(library).parts)):
+                (library / "Clutter" / folder).mkdir(parents=True)
+            process, link = start()
+            with protected(library / "phone"), on_windows.nothing_added(library):
+                answer = json.loads(order_all(link, page).stdout.read())
+            stay = {name for name in before if name.startswith("phone/")} - {kept_path}
+            check({left["path"]: left["why"] for left in answer["left"]} == dict.fromkeys(stay, "Refused") and answer["moved"] == count - 1 - len(stay), f"wrong answer about a protected folder: {answer}, not offered: {kept_path}")
+            check(stay | {kept_path} <= tree().keys(), "a photo left a protected folder")
+            interrupt(process, signal.SIGINT)
+            process.wait(10)
+            check(run("undo").returncode == 0 and tree() == before, "undo did not restore the folder after a protected one")
+            shutil.rmtree(library / "Clutter", ignore_errors=True)
+
         # Clutter that leads somewhere else is refused.
         (base / "elsewhere").mkdir()
         _winapi.CreateJunction(str(base / "elsewhere"), str(library / "Clutter"))

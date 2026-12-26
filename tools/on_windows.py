@@ -1,8 +1,11 @@
 """What the check scripts need on Windows: a browser stand-in, Ctrl+C, and files that behave as in a OneDrive folder."""
+import contextlib
 import ctypes
+import getpass
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from ctypes import wintypes
 from pathlib import Path
 
@@ -34,6 +37,31 @@ def mark(path: Path, attribute: int) -> None:
         raise ctypes.WinError()
 
 
+@contextlib.contextmanager
+def nothing_added(folder: Path) -> Iterator[None]:
+    """Takes this user's right to add files and folders to `folder` itself."""
+    subprocess.run(["icacls", str(folder), "/deny", f"{getpass.getuser()}:(WD,AD)"], check=True, capture_output=True)
+    try:
+        yield
+    finally:
+        subprocess.run(["icacls", str(folder), "/remove:d", getpass.getuser()], check=True, capture_output=True)
+
+
+@contextlib.contextmanager
+def held(path: Path, access: int = 0x1, share: int = 0) -> Iterator[wintypes.HANDLE]:
+    """Opens a file or folder, by default so that no other program can."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    handle = kernel.CreateFileW(str(path), access, share, None, 3, 0x02000000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield wintypes.HANDLE(handle)
+    finally:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+
+
 def cloud():
     library = ctypes.OleDLL("cldapi")
     library.CfConvertToPlaceholder.argtypes = [wintypes.HANDLE, ctypes.c_char_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
@@ -61,13 +89,8 @@ def leave_online(path: Path, size: int) -> None:
 
 def sync(path: Path) -> None:
     """Makes the ordinary file at `path` one that the service knows and keeps on this PC."""
-    create = ctypes.windll.kernel32.CreateFileW
-    create.restype, create.argtypes = wintypes.HANDLE, [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-    handle = create(str(path), 0x100, 7, None, 3, 0, None)
-    try:
+    with held(path, 0x100, 7) as handle:
         cloud().CfConvertToPlaceholder(handle, b"x", 1, 1, None, None)
-    finally:
-        ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(handle))
 
 
 def fake_browser(folder: Path, out: Path) -> None:

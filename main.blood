@@ -159,7 +159,7 @@ fn scan(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.task
         if result.unsupported > 0 { say("${result.unsupported} skipped: HEIC, AVIF, TIFF and DNG are not supported yet")? }
         for path in result.unreadable { say("cannot read: ${plain(path)}")? }
         if result.unreachable > 0 { say("${result.unreachable} files or folders skipped: no access, or a name that is not valid text")? }
-        if result.only_online > 0 { say("${result.only_online} skipped: only in the cloud, and looking at them would download them")? }
+        if result.only_online > 0 { say("${result.only_online} skipped: only in the cloud, or not certain to be on this computer. Looking at them could download them")? }
         say("Screenshots: ${result.screenshots}\nPapers: ${result.papers}\nCopies: ${result.copies}")?
         if result.dropped > 0 { say("Dropped before: ${result.dropped}")? }
         0

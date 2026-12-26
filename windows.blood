@@ -1,14 +1,33 @@
 /// What Spleen needs from Windows and Blood's std doesn't offer. On other systems, nothing in here does anything.
 namespace spleen.windows
 
-const WRITE_DATA: u32 = 0x2
+/// The rights to add files to a folder, and folders. Either is enough to flush it.
+const ADDING: [u32; 2] = [0x2, 0x4]
 const SHARE_ALL: u32 = 0x7
 const OPEN_EXISTING: u32 = 3
 const BACKUP_SEMANTICS: u32 = 0x0200_0000
 const INVALID_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFF
-const INVALID_ATTRIBUTES: u32 = 0xFFFF_FFFF
+const ACCESS_DENIED: u32 = 5
+const FILE_NOT_FOUND: u32 = 2
+const NO_MORE_FILES: u32 = 18
+const HIDDEN: u32 = 0x2
+const DIRECTORY: u32 = 0x10
+const REPARSE_POINT: u32 = 0x400
 /// OFFLINE, RECALL_ON_OPEN and RECALL_ON_DATA_ACCESS: reading the file would fetch it first.
 const ELSEWHERE: u32 = 0x0044_1000
+
+/// WIN32_FIND_DATAW. `tag` says what a reparse point is.
+@derive(Copy)
+@repr(C)
+pub struct Found {
+    attributes: u32
+    times: [u32; 6]
+    size: [u32; 2]
+    tag: u32
+    reserved: u32
+    name: [u16; 260]
+    short_name: [u16; 14]
+}
 
 @target(os: "windows")
 pub shareable extern service Kernel {
@@ -16,8 +35,21 @@ pub shareable extern service Kernel {
     fn flush_file(handle: u64) -> i32 = "FlushFileBuffers";
     fn close(handle: u64) -> i32 = "CloseHandle";
     fn move_file(@ptr from: [u16], @ptr to: [u16], flags: u32) -> i32 = "MoveFileExW";
-    fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW";
+    fn find_first(@ptr pattern: [u16], level: u32, mut found: Found, how: u32, @ptr filter: Option<[u8]>, flags: u32) -> u64 = "FindFirstFileExW";
+    fn find_next(search: u64, mut found: Found) -> i32 = "FindNextFileW";
+    fn find_close(search: u64) -> i32 = "FindClose";
     fn last_error() -> u32 = "GetLastError";
+}
+
+/// What an entry with these attributes is for Spleen. A file is `.Other` unless its contents are certain to be
+/// on this computer, because reading it could download it.
+fn kind_of(found: Found) -> std.sys.FileKind {
+    let is_special = found.attributes & REPARSE_POINT != 0
+    if is_special && found.tag & std.sys.WIN_REPARSE_NAME_SURROGATE_BIT != 0 { return .Symlink }
+    if found.attributes & DIRECTORY != 0 { return .Dir }
+    // Files kept by a cloud service, stored once for several names, or compressed by Windows.
+    let is_known = found.tag & 0xFFFF_0FFF == 0x9000_001A || found.tag == 0x8000_0013 || found.tag == 0x8000_0017
+    if found.attributes & ELSEWHERE != 0 || is_special && !is_known { .Other } else { .File }
 }
 
 /// Whether Windows would take `name` for another one: it ignores dots and spaces at the end.
@@ -45,19 +77,27 @@ pub layer Files: std.sys.Fs needs { std.sys.Fs, std.os.Libc, Kernel } {
         } else { std.sys.Fs.link_os(from, to)? }
     }
 
-    /// Blood's own does nothing on Windows. A folder that this user cannot change has nothing to flush.
+    /// Blood's own does nothing on Windows. Fails with `.Denied` only if this user may add nothing to the folder.
     fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
         if std.os.target() is .Windows {
-            let error = {
-                let folder = Kernel.create_file(std.sys.to_win32_wide_path(dir.to_str_lossy()), WRITE_DATA, SHARE_ALL, .None, OPEN_EXISTING, BACKUP_SEMANTICS, 0)
-                if folder == INVALID_HANDLE { 0 } else {
-                    let error = if Kernel.flush_file(folder) != 0 { 0 } else { Kernel.last_error() }
+            let path = std.sys.to_win32_wide_path(dir.to_str_lossy())
+            let error = ACCESS_DENIED
+            for right in ADDING {
+                let folder = Kernel.create_file(path, right, SHARE_ALL, .None, OPEN_EXISTING, BACKUP_SEMANTICS, 0)
+                error = if folder == INVALID_HANDLE { Kernel.last_error() } else {
+                    let failure = if Kernel.flush_file(folder) != 0 { 0 } else { Kernel.last_error() }
                     let _ = Kernel.close(folder)
-                    error
+                    // The disk has no such flush. The same counts as done on other systems.
+                    if failure != 0 && std.os.full_sync_unsupported(std.sys.win32_error_to_errno(failure)) { return }
+                    if failure == ACCESS_DENIED { fail std.sys.io_of(std.os.EIO, dir.display_safe()) }
+                    failure
                 }
+                if error != ACCESS_DENIED { break }
             }
+            if error == 0 { return }
             let code = std.sys.win32_error_to_errno(error)
-            if error != 0 && !std.os.full_sync_unsupported(code) { fail std.sys.io_of(code, dir.display_safe()) }
+            // Blood says the same about a folder that another program keeps for itself.
+            fail std.sys.io_of(if code == std.os.EACCES && error != ACCESS_DENIED { std.os.EBUSY } else { code }, dir.display_safe())
         } else { std.sys.Fs.sync_dir_os(dir)? }
     }
 
@@ -71,18 +111,34 @@ pub layer Files: std.sys.Fs needs { std.sys.Fs, std.os.Libc, Kernel } {
             }
         } else { std.sys.Fs.resolve(path)? }
     }
-    /// Lists a file as `.Other` if only a cloud service such as OneDrive has its contents, so that reading it would
-    /// download it.
+    /// Lists files as `kind_of` says. Blood's own listing leaves the attributes out, and also names that are not
+    /// valid text. Asking for the attributes of each file would miss one of them (RECALL_ON_OPEN).
     fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } {
-        let out = std.sys.Fs.list_lossless(dir)?
         if std.os.target() is .Windows {
-            for i in 0..out.entries.len() {
-                if !(out.entries[i].kind is .File) { continue }
-                let found = Kernel.attributes(std.sys.to_win32_wide_path(std.path.join(dir, out.entries[i].name)))
-                if found != INVALID_ATTRIBUTES && found & ELSEWHERE != 0 { out.entries[i].kind = .Other }
+            let out = std.os.DirListing { entries: [], invalid: [] }
+            let found = Found { attributes: 0, times: [0; 6], size: [0; 2], tag: 0, reserved: 0, name: [0; 260], short_name: [0; 14] }
+            let search = Kernel.find_first(std.sys.to_win32_wide_path(std.path.join(dir, "*")), 1, mut found, 0, .None, 2)
+            if search == INVALID_HANDLE {
+                let error = Kernel.last_error()
+                // An empty drive has not even the entries for itself.
+                if error == FILE_NOT_FOUND { return out }
+                fail std.sys.io_of(std.sys.win32_error_to_errno(error), dir)
             }
-        }
-        move out
+            let error: u32 = 0
+            while error == 0 {
+                match (try std.sys.utf16_slice_to_utf8(found.name)) {
+                    .Ok(name) => if name != "." && name != ".." {
+                        out.entries.push(std.sys.DirEntry { name, kind: kind_of(found), hidden: found.attributes & HIDDEN != 0 })
+                    },
+                    .Err(_) => out.invalid.push([]),
+                }
+                error = if Kernel.find_next(search, mut found) != 0 { 0 } else { Kernel.last_error() }
+            }
+            let _ = Kernel.find_close(search)
+            if error != NO_MORE_FILES { fail std.sys.io_of(std.sys.win32_error_to_errno(error), dir) }
+            out.entries.sort_by { a, b => a.name.cmp(b.name) }
+            move out
+        } else { std.sys.Fs.list_lossless(dir)? }
     }
     ..
 }

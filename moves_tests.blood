@@ -4,6 +4,25 @@ fn library_in(base: str) -> Library { Library { root: "$base/photos", records: "
 
 fn library() -> Library { library_in("") }
 
+/// Moves a file as `spleen.windows.Files` does: in one step, and never over another one.
+fn rename_once(from: std.path.OsPath, to: std.path.OsPath) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(to.to_str_lossy())? { fail std.sys.io(.Exists, to.display_safe()) }
+    std.sys.Fs.rename_os(from, to)?
+}
+
+layer Renames: std.sys.Fs needs { std.sys.Fs } {
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { rename_once(from, to)? }
+    ..
+}
+
+/// The way of moving that belongs to the system of the test.
+layer AsHere: std.sys.Fs needs { std.sys.Fs } {
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if std.os.target() is .Windows { rename_once(from, to)? } else { std.sys.Fs.link_os(from, to)? }
+    }
+    ..
+}
+
 fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
     std.sys.write_text(path, text)?
@@ -121,10 +140,39 @@ fn survives(l: Library) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     is_tree(l, BEFORE)?
 }
 
+const PLACES: [str; 3] = ["a.jpg", "trip/day 1/b.jpg", "trip/c.jpg"]
+
+/// The same if a sync program puts other files at the names that are free after the restart. They stay,
+/// and undo brings the photos back once those names are free again.
+fn survives_newcomers(l: Library) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let free = [place.clone() for place in PLACES if !std.sys.Fs.exists("${l.root}/$place")?]
+    for place in free { put("${l.root}/$place", "newcomer at $place")? }
+    let texts = ["newcomer at $place" for place in free]
+    for text in ["one", "two", "three", "bystander", "older clutter"] { texts.push(text.clone()) }
+    try_recover(l)?
+    if !free.is_empty() {
+        try_undo(l)?
+        if !holds_all(l, texts)? { return false }
+        for place in free {
+            if (std.sys.Fs.read_text("${l.root}/$place") ?? "") != "newcomer at $place" { return false }
+            std.sys.Fs.remove("${l.root}/$place")?
+        }
+        try_undo(l)?
+        return is_tree(l, BEFORE)?
+    }
+    survives(l)?
+}
+
 layer ApplyCut: std.sim.CutSweepTarget needs { std.sys.Fs } {
     fn setup() fails { std.sys.IoError } { set_up(library())? }
     fn run() fails { std.sys.IoError } { try_apply(library())? }
     fn verify() -> bool fails { std.sys.IoError } { survives(library())? }
+}
+
+layer ApplyCutThenNewcomers: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } { set_up(library())? }
+    fn run() fails { std.sys.IoError } { try_apply(library())? }
+    fn verify() -> bool fails { std.sys.IoError } { survives_newcomers(library())? }
 }
 
 layer UndoCut: std.sim.CutSweepTarget needs { std.sys.Fs } {
@@ -136,15 +184,6 @@ layer UndoCut: std.sim.CutSweepTarget needs { std.sys.Fs } {
     fn verify() -> bool fails { std.sys.IoError } { survives(library())? }
 }
 
-/// Moves a file as `spleen.windows.Files` does: in one step, and never over another one.
-layer Renames: std.sys.Fs needs { std.sys.Fs } {
-    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
-        if std.sys.Fs.exists(to.to_str_lossy())? { fail std.sys.io(.Exists, to.display_safe()) }
-        std.sys.Fs.rename_os(from, to)?
-    }
-    ..
-}
-
 fn holds(sweep: std.sim.CutSweep) needs { std.test.Asserts } {
     assert sweep.baseline()
     assert sweep.edges() > 15
@@ -153,19 +192,24 @@ fn holds(sweep: std.sim.CutSweep) needs { std.test.Asserts } {
 }
 
 test "no power cut while applying loses a file or leaves a half-done batch" {
-    holds(provide { std.sim.SimDisk, std.sys.SimFs, ApplyCut } { std.sim.sim_fs_cut_sweep()? })
+    holds(provide { std.sim.SimDisk, std.sys.SimFs, AsHere, ApplyCut } { std.sim.sim_fs_cut_sweep()? })
 }
 
 test "no power cut while undoing loses a file or leaves a half-done batch" {
-    holds(provide { std.sim.SimDisk, std.sys.SimFs, UndoCut } { std.sim.sim_fs_cut_sweep()? })
+    holds(provide { std.sim.SimDisk, std.sys.SimFs, AsHere, UndoCut } { std.sim.sim_fs_cut_sweep()? })
 }
 
 test "no power cut while applying in single steps, as on Windows, does either" {
-    holds(provide { std.sim.SimDisk, std.sys.SimFs, Renames, ApplyCut } { std.sim.sim_fs_cut_sweep()? })
+    holds(provide { std.sim.SimDisk, std.sys.SimFs, AsHere, Renames, ApplyCut } { std.sim.sim_fs_cut_sweep()? })
 }
 
 test "no power cut while undoing in single steps, as on Windows, does either" {
-    holds(provide { std.sim.SimDisk, std.sys.SimFs, Renames, UndoCut } { std.sim.sim_fs_cut_sweep()? })
+    holds(provide { std.sim.SimDisk, std.sys.SimFs, AsHere, Renames, UndoCut } { std.sim.sim_fs_cut_sweep()? })
+}
+
+test "other files at the old names after a power cut stay, and undo still knows the photos" {
+    holds(provide { std.sim.SimDisk, std.sys.SimFs, AsHere, ApplyCutThenNewcomers } { std.sim.sim_fs_cut_sweep()? })
+    holds(provide { std.sim.SimDisk, std.sys.SimFs, AsHere, Renames, ApplyCutThenNewcomers } { std.sim.sim_fs_cut_sweep()? })
 }
 
 /// Runs `step`, cutting the power before change number `at` to the disk, and restarts. Says whether
@@ -201,7 +245,7 @@ fn survives_two_cuts(undoing: bool) -> u64 needs { std.sim.Disk, std.sys.Fs, std
 }
 
 test "a second power cut while recovering from the first loses nothing" {
-    provide { std.sim.SimDisk, std.sys.SimFs } {
+    provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
         assert survives_two_cuts(false)? > 200
         assert survives_two_cuts(true)? > 200
         provide { Renames } {
@@ -242,7 +286,7 @@ fn interfere(l: Library, mut random: std.Tape, round: u64) needs { std.sys.Fs } 
 test "whatever else happens to the folder, no step loses or changes a file" {
     for seed in 0..2000u64 {
         let random = std.tape.fresh(seed)
-        provide { std.sim.SimDisk, std.sys.SimFs } {
+        provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
             let l = library()
             set_up(l)?
             let planned = plan_all(l, ["a.jpg", "trip/day 1/b.jpg", "trip/c.jpg"])?
@@ -280,6 +324,7 @@ test "on the real disk, applying and undoing leaves the folder as it was" {
         assert outcomes(l.undo()?) == [.Moved, .Moved, .Moved]
         assert is_tree(l, BEFORE)?
         assert !std.sys.Fs.exists("${l.root}/Clutter/Copies/trip")?
+        assert (try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("${l.root}/gone"))) is .Err(_)
         let again = try { let _ = l.undo()?; false } catch { Problem.NothingToUndo => true, _ => false }
         assert again
     }
@@ -309,8 +354,32 @@ layer NoHardLinks: std.sys.Fs needs { std.sys.Fs } {
     ..
 }
 
+/// A disk that cannot flush the folder at `path`.
+layer Unflushable(path: str): std.sys.Fs needs { std.sys.Fs } {
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
+        if dir.display_safe() == path { fail std.sys.io_of(std.os.EMFILE, path) }
+        std.sys.Fs.sync_dir_os(dir)?
+    }
+    ..
+}
+
+test "nothing moves without a record on the disk, or out of a folder that cannot be flushed" {
+    provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
+        let l = library()
+        set_up(l)?
+        let failed = try { provide { Unflushable(l.records) } { try_apply(l)? }; false } catch { std.sys.IoError { .. } => true }
+        assert failed
+        assert is_tree(l, BEFORE)?
+        assert l.newest()? is .None
+        provide { Unflushable("${l.root}/trip") } {
+            assert outcomes(l.apply(plan_all(l, ["a.jpg", "trip/day 1/b.jpg", "trip/c.jpg"])?)?) == [.Moved, .Moved, .Refused]
+        }
+        assert std.sys.Fs.read_text("${l.root}/trip/c.jpg")? == "three"
+    }
+}
+
 test "without hard links nothing moves" {
-    provide { std.sim.SimDisk, std.sys.SimFs } {
+    provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
         let l = library()
         set_up(l)?
         provide { NoHardLinks } {
@@ -338,7 +407,7 @@ test "a second Spleen on the same library is turned away" {
 }
 
 test "a record that points outside the library is not followed" {
-    provide { std.sim.SimDisk, std.sys.SimFs } {
+    provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
         let l = library()
         set_up(l)?
         put("/secret.txt", "private")?
@@ -356,24 +425,50 @@ test "a record that points outside the library is not followed" {
     }
 }
 
+/// A disk that has numbers for folders, but not for files.
+layer NoFileNumbers: std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        let st = std.sys.Fs.stat(path)?
+        if st.kind is .File { st.inode = 0 }
+        st
+    }
+    ..
+}
+
 test "undo returns edited files and keeps those whose old name is taken for another try" {
-    provide { std.sim.SimDisk, std.sys.SimFs } {
+    provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
         let l = library()
         set_up(l)?
         let _ = l.apply(plan_all(l, ["a.jpg", "trip/c.jpg"])?)?
         put("${l.root}/Clutter/Copies/trip/c.jpg", "three, edited")?
         put("${l.root}/a.jpg", "a new photo")?
+        let unsure = provide { NoFileNumbers } { l.undo()? }
+        assert holds_all(l, ["one", "a new photo", "three, edited", "two", "bystander", "older clutter"])?
+        assert outcomes(unsure) == [.Taken, .Refused]
         assert outcomes(l.undo()?) == [.Taken, .Moved]
         assert std.sys.Fs.read_text("${l.root}/trip/c.jpg")? == "three, edited"
         assert std.sys.Fs.read_text("${l.root}/a.jpg")? == "a new photo"
         std.sys.Fs.remove("${l.root}/a.jpg")?
         assert outcomes(l.undo()?) == [.Moved]
         assert std.sys.Fs.read_text("${l.root}/a.jpg")? == "one"
+
+        // A photo that was moved just before a crash and then edited is still known, whatever has its old name.
+        let moved = plan_all(l, ["trip/c.jpg"])?
+        std.sys.Fs.make_dir_all("${l.root}/Clutter/Copies/trip")?
+        std.sys.Fs.rename("${l.root}/trip/c.jpg", "${l.root}/${moved[0].target()}")?
+        let file = std.sys.Fs.open("${l.root}/${moved[0].target()}", .Append)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, " twice")?
+        put("${l.root}/trip/c.jpg", "newcomer")?
+        put("${l.records}/1.json", std.json.encode(Batch { stage: .Applying, transfers: move moved }))?
+        l.recover()?
+        assert l.newest()? is .Some(kept) && kept.files == 1
+        assert holds_all(l, ["three, edited twice", "newcomer"])?
     }
 }
 
 test "a file that changed since it was approved stays where it is" {
-    provide { std.sim.SimDisk, std.sys.SimFs } {
+    provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
         let l = library()
         set_up(l)?
         let planned = plan_all(l, ["a.jpg", "trip/c.jpg"])?
@@ -398,8 +493,10 @@ layer Meddler(replaces: bool): std.sys.Fs needs { std.sys.Fs } {
 }
 
 test "the old name stays if the new one vanishes or is replaced halfway" {
+    // On Windows there is no halfway.
+    if std.os.target() is .Windows { return }
     for replaces in [false, true] {
-        provide { std.sim.SimDisk, std.sys.SimFs } {
+        provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
             let l = library()
             set_up(l)?
             let planned = plan_all(l, ["a.jpg", "trip/c.jpg"])?
@@ -465,11 +562,11 @@ layer HandBackCut: std.sim.CutSweepTarget needs { std.sys.Fs } {
 }
 
 test "no power cut makes Spleen forget what the system moved" {
-    let over = provide { std.sim.SimDisk, std.sys.SimFs, HandOverCut } { std.sim.sim_fs_cut_sweep()? }
+    let over = provide { std.sim.SimDisk, std.sys.SimFs, AsHere, HandOverCut } { std.sim.sim_fs_cut_sweep()? }
     assert over.edges() > 5
     assert over.passed()
     assert over.first_bad() == (0, false)
-    let back = provide { std.sim.SimDisk, std.sys.SimFs, HandBackCut } { std.sim.sim_fs_cut_sweep()? }
+    let back = provide { std.sim.SimDisk, std.sys.SimFs, AsHere, HandBackCut } { std.sim.sim_fs_cut_sweep()? }
     assert back.edges() > 5
     assert back.passed()
     assert back.first_bad() == (0, false)

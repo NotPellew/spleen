@@ -18,8 +18,8 @@ For Windows 10 and 11 with an Intel Haswell, AMD Zen or newer processor. You nee
 
 `spleen.exe` is not signed, so Windows may warn that it protected your PC. *More info* and *Run anyway* start it. A double-click only makes a window flash up: Spleen needs a command.
 
-- **OneDrive:** photos that are only online are skipped and counted, never downloaded. To include them, choose *Always keep on this device* in Explorer and scan again.
-- **Photos that another program has open** may refuse to move. They stay where they are, and you can try again.
+- **OneDrive:** photos that are only online, or might be, are skipped and counted, never downloaded. To include them, choose *Always keep on this device* in Explorer and scan again.
+- **Photos that another program has open**, or in folders you may not write to, may refuse to move. They stay where they are, and you can try again.
 - **Memory cards and USB sticks:** Spleen moves nothing on FAT and exFAT, because files have no lasting numbers there and it could not recover from a crash safely.
 - **Not tested:** a real OneDrive account (only folders set up through the same Windows functions), other cloud drives, network drives, ReFS, a power cut, Windows 10.
 

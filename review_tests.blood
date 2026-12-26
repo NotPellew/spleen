@@ -47,7 +47,7 @@ fn paths(page: Shown) -> Vec<str> { [o.path.clone() for o in page.offers] }
 const ALL: [str; 4] = ["Screenshot_1.png", "Screenshot_2.png", "bill.jpg", "trip/best (1).jpg"]
 
 test "the opening link works once and leads to the page" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
+    provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.AsHere, std.sys.Env.Fixed(home()?) } {
         std.sys.Fs.make_dir_all(FOLDER)?
         provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
             let first = http.call_req(http.TestReq.get("/open/code"))
@@ -63,7 +63,7 @@ test "the opening link works once and leads to the page" {
 }
 
 test "requests without the secret are refused and change nothing" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
+    provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.AsHere, std.sys.Env.Fixed(home()?) } {
         set_up()?
         provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
             let shown = page()?
@@ -86,7 +86,7 @@ test "requests without the secret are refused and change nothing" {
 }
 
 test "only the chosen photos move, and undo takes back the batch it was asked for" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
+    provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.AsHere, std.sys.Env.Fixed(home()?) } {
         set_up()?
         provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
             let first = page()?
@@ -111,7 +111,7 @@ test "only the chosen photos move, and undo takes back the batch it was asked fo
 }
 
 test "the better version of a copy goes only if it was chosen as well" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
+    provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.AsHere, std.sys.Env.Fixed(home()?) } {
         set_up()?
         put("trip/best (2).jpg", "the same")?
         let state = std.path.parent(spleen.scan.library(FOLDER)?.records) ?? "/"
@@ -144,7 +144,7 @@ test "the better version of a copy goes only if it was chosen as well" {
 }
 
 test "a photo moves only while it is what the page showed, and a copy only while the better version is there" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
+    provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.AsHere, std.sys.Env.Fixed(home()?) } {
         set_up()?
         provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
             let shown = page()?
@@ -174,7 +174,7 @@ fn let_stay(page: Shown, paths: Vec<str>, stays: bool) -> u16 needs { http.App }
 fn staying(page: Shown) -> Vec<str> { [o.path.clone() for o in page.offers if o.stays] }
 
 test "a photo that was let stay is not on the next page, until its contents change" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
+    provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.AsHere, std.sys.Env.Fixed(home()?) } {
         set_up()?
         provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
             let shown = page()?
@@ -209,7 +209,7 @@ test "a photo that was let stay is not on the next page, until its contents chan
 }
 
 test "a choice made on an outdated page is refused" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
+    provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.AsHere, std.sys.Env.Fixed(home()?) } {
         set_up()?
         provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
             let old = page()?

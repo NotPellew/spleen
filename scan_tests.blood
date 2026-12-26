@@ -26,7 +26,7 @@ test "folders to choose from are those with photos, and a whole only if it is mo
 }
 
 test "Clutter goes to the folder at the top, and undo takes back older moves with Clutter further down as well" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/a"), ("LOCALAPPDATA", "/home/a")])?) } {
+    provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.AsHere, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/a"), ("LOCALAPPDATA", "/home/a")])?) } {
         for name in ["1", "2", "3"] {
             std.sys.Fs.make_dir_all("/phone/DCIM/Camera/day")?
             std.sys.write_text("/phone/DCIM/Camera/day/$name.jpg", name)?
