@@ -113,19 +113,20 @@ public final class Main extends Activity {
         }
     }
 
-    /** Asks the person whether the photos in {@code json}, a folder and places inside it, may go where it says. */
+    /** Asks the person whether the photos in {@code json}, a chosen folder and places inside "base", may go where it says. */
     void carry(String json) {
         Engine.desk.execute(() -> {
             String folder = "";
             try {
                 JSONObject order = new JSONObject(json);
                 folder = order.getString("folder");
+                String base = order.getString("base");
                 List<Errand> found = new ArrayList<>();
                 JSONArray list = order.getJSONArray("errands");
                 for (int i = 0; i < list.length(); i++) {
                     JSONObject one = list.getJSONObject(i);
-                    Uri photo = find(new File(storage, folder + "/" + one.getString("from")));
-                    if (photo != null) found.add(new Errand(photo, folder + "/" + one.getString("to")));
+                    Uri photo = find(new File(storage, base + "/" + one.getString("from")));
+                    if (photo != null) found.add(new Errand(photo, base + "/" + one.getString("to")));
                 }
                 if (found.isEmpty()) {
                     settle(folder);

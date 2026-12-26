@@ -49,6 +49,8 @@ priv enum What {
     Photos { first: u64, count: u64, across: u64 }
     /// A folder to choose.
     Place { folder: u64 }
+    /// A hint below the folders.
+    Hint
 }
 
 @derive(Copy)
@@ -129,6 +131,9 @@ priv fn Model.look(m: Model) -> Look {
     }
 }
 
+/// The folder in the phone's storage that holds `folder`, which gets the Clutter folder.
+pub fn top_of(folder: str) -> str { folder[0..(try folder.find("/")).ok() ?? folder.len()].clone() }
+
 priv fn count_of(n: u64) -> str { if n == 1 { "1 photo" } else { "$n photos" } }
 
 priv fn title(kind: spleen.moves.Kind) -> str {
@@ -164,6 +169,7 @@ pub fn Model.arrange(mut m: Model) {
     top = add_row(mut rows, .Title, top, m.edges.top + if m.folder.is_empty() || m.picking { 126.0 } else if m.offers.is_empty() { 130.0 } else { 224.0 })
     if m.picking {
         for i in 0..(m.folders ?? []).len() { top = add_row(mut rows, .Place(i), top, 72.0) }
+        if m.folders is .Some(_) { top = add_row(mut rows, .Hint, top, 90.0) }
         m.show_rows(move rows)
         return
     }
@@ -306,7 +312,7 @@ pub fn Model.report(mut m: Model, settled: Settled) {
     let moved: u64 = 0
     for h in settled.handled { if h.outcome is .Moved { moved += 1 } }
     let left = settled.handled.len() - moved
-    m.said = if moved == 0 { "Nothing was moved." } else if m.is_undo { "Put ${count_of(moved)} back." } else { "Moved ${count_of(moved)} to ${m.folder}/Clutter." }
+    m.said = if moved == 0 { "Nothing was moved." } else if m.is_undo { "Put ${count_of(moved)} back." } else { "Moved ${count_of(moved)} to ${top_of(m.folder)}/Clutter." }
     if moved > 0 && left > 0 { m.said = "${m.said} ${count_of(left)} had to stay." }
 }
 
@@ -564,7 +570,7 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
                 if m.folder.is_empty() {
                     v.text_box("help", "Finds screenshots, papers and copies among your photos, and moves what you approve.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_REGULAR, look.soft))
                 } else if !m.offers.is_empty() {
-                    v.text_box("plan", "Photos marked red go to a folder named Clutter when you press Move.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_SEMIBOLD, look.ink))
+                    v.text_box("plan", "Photos marked red go to the folder ${top_of(m.folder)}/Clutter when you press Move.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_SEMIBOLD, look.ink))
                     v.text_box("help", "Tap a photo to change that. The magnifying glass shows it large. Nothing is deleted.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_REGULAR, look.soft))
                 }
             }
@@ -582,6 +588,11 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
             }
         },
         .Place { folder } => m.place(mut v, at, folder, row.height),
+        .Hint => {
+            v.col_at("row", at, ui.Box { h: .Fixed(row.height), pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.text_box("hint", "If Nextcloud's app uploads all of DCIM or Pictures, it uploads moved photos a second time. Google Photos and Immich don't.", .Fill, .Hug, text_style(mut v, 14.0, ui.FACE_REGULAR, look.soft))
+            }
+        },
         .Photos { first, count, across } => {
             v.row_at("row", at, ui.Box { h: .Fixed(row.height), gap: GAP }) { mut v =>
                 for i in first..first + count { m.photo(mut v, i, across) }

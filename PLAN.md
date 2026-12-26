@@ -141,12 +141,14 @@ Tested 2026-12-26 with 11 made-up pictures (5 of them moved, then undone) agains
 | Nextcloud's Android app 35.1.1, `Clutter` outside the folders it uploads | Nothing uploaded again. The photos stay where they were on the server |
 | The same, `Clutter` inside such a folder | **Uploads the moved photos a second time**, and keeps the first ones |
 | Immich 4.0.1 with its Android app | Never stored twice, even with all folders selected. The server doesn't show the move |
+| Google Photos 8.4 on Android | Nothing backed up twice, also with `Clutter` inside the camera folder. Undo as well |
 | Syncthing 2.2.0 | Moved on the other side too, nothing transferred again |
 | restic 0.20.0 | Stores only the new names |
 | rclone 1.76.1 `sync` | Copies the moved photos again, unless run with `--track-renames` |
 
+So since 2026-12-26 the phone app always uses `DCIM/Clutter` or `Pictures/Clutter`, even for a folder further down. That doesn't help if Nextcloud's app uploads all of `DCIM`; the list of folders says so. Not tested: Dropbox, OneDrive, Google Drive.
+
 ## Still to check
 
 - That sharing the small model is fine. It started from TinyCLIP (MIT) and learned from OpenAI's CLIP, whose MIT-licensed repository doesn't mention the model files' licence separately. Its pictures are listed under CC BY 2.0 or 4.0, Apache 2.0, MIT or CDLA-Permissive 1.0, by those who published the collections. Name all sources with the model.
-- What Google Photos does after a move on the phone. It needs a Google account.
 - Trademarks and web addresses for the name Spleen. A pixel font on GitHub already uses it.

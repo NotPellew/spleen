@@ -54,9 +54,11 @@ priv struct Errand {
     to: str
 }
 
+/// Errands are relative to `base`, and `folder` is the chosen folder that they are about.
 @derive(std.Json)
 priv struct Order {
     folder: str
+    base: str
     errands: Vec<Errand>
 }
 
@@ -120,13 +122,26 @@ fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
         photos: names.photos.len()
         skipped: names.unsupported
         found
-        undo: spleen.scan.library(folder)?.newest()?
+        undo: match last_used(chosen)? { .Some(l) => l.newest()?, .None => .None }
     }
 }
 
-priv fn carry(folder: str, transfers: Vec<spleen.moves.Transfer>) needs { Phone } {
+/// The libraries for the folder `chosen`. All Clutter goes to `DCIM` or `Pictures` itself, because backup apps
+/// that upload a folder inside, such as the camera's, would upload moved photos again if it were in there.
+priv fn libraries(chosen: str) -> Vec<spleen.moves.Library> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem } {
+    spleen.scan.libraries(full(chosen), full(spleen.phone.top_of(chosen)))?
+}
+
+/// The library with the newest move out of the folder `chosen`.
+priv fn last_used(chosen: str) -> Option<spleen.moves.Library> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
+    for l in libraries(chosen)? { if l.newest()? is .Some(_) { return .Some(l.clone()) } }
+    .None
+}
+
+priv fn carry(chosen: str, l: spleen.moves.Library, transfers: Vec<spleen.moves.Transfer>) needs { Phone } {
     let errands = [Errand { from: t.source(), to: t.target() } for t in transfers]
-    Phone.tell(CARRY, std.json.encode(Order { folder: folder.clone(), errands }))
+    let base = if l.within.is_empty() { chosen.clone() } else { spleen.phone.top_of(chosen) }
+    Phone.tell(CARRY, std.json.encode(Order { folder: chosen.clone(), base, errands }))
 }
 
 /// Makes the picture that `wish` is about.
@@ -154,7 +169,7 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
         LIST => send(FOLDERS, std.hot.box_new_shared<Vec<spleen.scan.Folder>>(spleen.scan.folders(full(""), TOPS)), ""),
         SCAN => {
             std.sys.Fs.write_atomic(choice(), chosen)?
-            let _ = try { spleen.scan.run(folder)? } catch {
+            let _ = try { spleen.scan.run(folder, full(spleen.phone.top_of(chosen)))? } catch {
                 spleen.scan.Stopped {} => return,
                 e => fail e,
             }
@@ -165,15 +180,22 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
         DECIDE => if std.hot.try_box_into_inner<spleen.phone.Decision>(number) is .Some(d) { spleen.scan.decide(folder, d.suggestions, d.stays)? },
         MOVE => {
             let .Some(approved) = std.hot.try_box_into_inner<spleen.phone.Approved>(number) else { return }
-            let l = spleen.scan.library(folder)?
+            let l = libraries(chosen)?[0].clone()
             let reserved: Set<str> = Set.new<str>()
             let transfers: Vec<spleen.moves.Transfer> = []
             for (kind, file) in approved.files { transfers.push(l.plan(kind, file, mut reserved)?) }
-            carry(chosen, l.hand_over(move transfers)?)
+            carry(chosen, l, l.hand_over(move transfers)?)
         },
         // The number of the batch to put back.
-        BACK => carry(chosen, spleen.scan.library(folder)?.hand_back(number)?),
-        SETTLE => send(SETTLED, std.hot.box_new_shared<spleen.phone.Settled>(spleen.phone.Settled { handled: spleen.scan.library(folder)?.settle()? }), ""),
+        BACK => {
+            let .Some(l) = last_used(chosen)? else { fail spleen.moves.Problem.NothingToUndo }
+            carry(chosen, l, l.hand_back(number)?)
+        },
+        SETTLE => {
+            let handled: Vec<spleen.moves.Handled> = []
+            for l in libraries(chosen)? { handled.append_move(l.settle()?) }
+            send(SETTLED, std.hot.box_new_shared<spleen.phone.Settled>(spleen.phone.Settled { handled }), "")
+        },
         _ => (),
     }
 }

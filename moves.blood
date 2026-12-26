@@ -107,9 +107,11 @@ pub struct Undoable {
     files: u64
 }
 
-/// A folder of photos, and the folder outside it where Spleen keeps its records.
+/// A folder of photos that gets a Clutter folder, and the folder outside it where Spleen keeps its records.
 pub struct Library {
     root: str
+    /// The folder in `root` that stamps are relative to, if photos come from there only.
+    within: str = ""
     records: str
 }
 
@@ -388,8 +390,8 @@ pub fn Library.recover(l: Library) needs { std.sys.Fs } fails { std.sys.IoError,
 /// or is in `reserved`. Whether the file is still what `file` says is checked when it is moved.
 /// Fails `NotFound` if the path does not lead into the library.
 pub fn Library.plan(l: Library, kind: Kind, file: Stamp, mut reserved: Set<str>) -> Transfer needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
-    let from = file.path
-    if !is_inside(from) { fail NotFound {} }
+    let from = std.path.join(l.within, file.path)
+    if !is_inside(from) || !is_inside(file.path) { fail NotFound {} }
     let name = std.path.file_name(from)?
     let extension = std.path.extension(name) ?? ""
     let stem = if extension.is_empty() { name.clone() } else { name[0..name.len() - extension.len() - 1].clone() }
@@ -422,12 +424,15 @@ pub fn Library.apply(l: Library, move transfers: Vec<Transfer>) -> Vec<Handled> 
     l.finish(number, move batch)?
 }
 
-/// Where the files that an undo can still put back used to be.
+/// Where the files that an undo can still put back used to be, relative to `within`.
 pub fn Library.away(l: Library) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
     if look(l.records)? is .None { return [] }
     let out: Vec<str> = []
     for number in l.numbers()? {
-        for t in l.load(number)?.transfers { out.push(t.from.clone()) }
+        for t in l.load(number)?.transfers {
+            if l.within.is_empty() { out.push(t.from.clone()) }
+            else if t.from.starts_with("${l.within}/") { out.push(t.from[l.within.len() + 1..t.from.len()].clone()) }
+        }
     }
     move out
 }

@@ -24,3 +24,30 @@ test "folders to choose from are those with photos, and a whole only if it is mo
         ]
     }
 }
+
+test "Clutter goes to the folder at the top, and undo takes back older moves with Clutter further down as well" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/a")])?) } {
+        for name in ["1", "2", "3"] {
+            std.sys.Fs.make_dir_all("/phone/DCIM/Camera/day")?
+            std.sys.write_text("/phone/DCIM/Camera/day/$name.jpg", name)?
+        }
+        let move_one = "day/1.jpg"
+        let folder = "/phone/DCIM/Camera"
+        let old = libraries(folder, "")?
+        assert old.len() == 1 && libraries("/phone/DCIM", "/phone/DCIM")?.len() == 1
+        let reserved: Set<str> = Set.new<str>()
+        let first = std.sys.Fs.lstat("$folder/$move_one")?
+        let _ = old[0].apply([old[0].plan(.Copy, at(move_one, first).stamp(), mut reserved)?])?
+        assert std.sys.Fs.exists("$folder/Clutter/Copies/$move_one")?
+
+        let now = libraries(folder, "/phone/DCIM")?
+        let second = std.sys.Fs.lstat("$folder/day/2.jpg")?
+        let _ = now[0].apply([now[0].plan(.Copy, at("day/2.jpg", second).stamp(), mut reserved)?])?
+        assert std.sys.Fs.read_text("/phone/DCIM/Clutter/Copies/Camera/day/2.jpg")? == "2"
+        assert now[0].away()? == ["day/2.jpg"] && now[1].away()? == [move_one]
+        assert names(folder)?.photos == ["day/3.jpg"]
+        for l in now { assert l.undo()?.len() == 1 }
+        for name in ["1", "2", "3"] { assert std.sys.Fs.read_text("$folder/day/$name.jpg")? == name }
+        assert !std.sys.Fs.exists("/phone/DCIM/Clutter")? && !std.sys.Fs.exists("$folder/Clutter")?
+    }
+}

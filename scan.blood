@@ -180,11 +180,12 @@ needs { std.sys.Fs } {
     })
 }
 
-/// Reads all photos of the library in `folder` that are new or have changed.
-pub fn run(folder: str) -> Report needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience }
+/// Reads all photos of the library in `folder` that are new or have changed. `top` is as for `libraries`.
+pub fn run(folder: str, top: str = "") -> Report needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience }
 fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights, Stopped } {
     let (root, state) = places(folder)?
-    library(folder)?.recover()?
+    let all = libraries(folder, top)?
+    for l in all { l.recover()? }
     let known = remembered(state)?
     let names = walk(root)
     let photos: Vec<spleen.suggest.Seen> = []
@@ -212,8 +213,10 @@ fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights
         let _ = present.insert(seen.path.clone())
     }
     // Photos in Clutter are remembered under their old names, so that an undo needs no new scan.
-    for path in library(folder)?.away()? {
-        if !present.contains(path) && known.get_cloned(path) is .Some(before) { text.push_str(line_for(before)) }
+    for l in all {
+        for path in l.away()? {
+            if present.insert(path.clone()) && known.get_cloned(path) is .Some(before) { text.push_str(line_for(before)) }
+        }
     }
     std.sys.Fs.write_atomic(memory_file(state), text.view_of())?
     let unreadable = [seen.path.clone() for seen in photos if seen.facts is .None]
@@ -281,6 +284,20 @@ needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience } fail
 pub fn library(folder: str) -> spleen.moves.Library needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
     let (root, state) = places(folder)?
     spleen.moves.Library { root, records: std.path.join(state, "moves") }
+}
+
+/// The libraries for moving photos out of `folder` when their Clutter goes to `top`, a folder further up. The
+/// first one is for new moves. The second one has its Clutter in `folder` itself, as it was for all moves before
+/// 2026-12-26, so its moves are always older. Both are the same, and there is only one, if `top` is empty or not
+/// above `folder`.
+pub fn libraries(folder: str, top: str) -> Vec<spleen.moves.Library> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+    let own = library(folder)?
+    if top.is_empty() { return [own] }
+    let root = std.sys.Fs.resolve(top)?
+    if !own.root.starts_with("$root/") { return [own] }
+    let within = own.root[root.len() + 1..own.root.len()].clone()
+    let (_, state) = places(folder)?
+    [spleen.moves.Library { root, within, records: std.path.join(state, "moves-to-top") }, own]
 }
 
 /// The photos that are in `folder` now.
