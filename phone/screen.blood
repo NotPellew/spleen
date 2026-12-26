@@ -9,6 +9,9 @@ const AHEAD: f32 = 260.0
 const MOST_BYTES: u64 = 15_500_000
 /// The most photos that Android lets an app ask for at once.
 const MOST_MOVES: u64 = 2000
+/// The heights of the bars above and below a large photo.
+const HEAD: f32 = 60.0
+const FOOT: f32 = 130.0
 
 @derive(Copy, Eq)
 pub enum Msg {
@@ -16,6 +19,9 @@ pub enum Msg {
     All { kind: spleen.moves.Kind, stays: bool }
     Open { offer: u64 }
     Close
+    /// A finger on the large photo, at `now` in nanoseconds.
+    Finger { touch: Touch, spot: Spot, now: u64 }
+    Turn { by: i64 }
     Move
     Undo
     Allow
@@ -26,8 +32,12 @@ pub enum Msg {
 @derive(Copy, Eq)
 pub enum Access { Unknown, Denied, Given }
 
+/// A photo that the person decides about.
 pub struct Offer {
-    suggestion: spleen.suggest.Suggestion
+    file: spleen.moves.Stamp
+    kind: spleen.moves.Kind
+    /// Absent for the best version in a group of copies. Spleen does not suggest it, but the person may choose it.
+    suggestion: Option<spleen.suggest.Suggestion>
     stays: bool
 }
 
@@ -35,10 +45,8 @@ pub struct Offer {
 priv enum What {
     Title
     Heading { kind: spleen.moves.Kind, count: u64 }
-    /// Up to three photos in a row.
-    Three { first: u64, count: u64 }
-    /// A copy next to the version that stays.
-    Pair { offer: u64 }
+    /// Photos next to each other, in a row with room for `across`.
+    Photos { first: u64, count: u64, across: u64 }
     /// A folder to choose.
     Place { folder: u64 }
 }
@@ -83,7 +91,10 @@ pub struct Model {
     /// What the person decided since the app started, by path.
     decided: Map<str, bool> = Map.new<str, bool>()
     undo: Option<spleen.moves.Undoable> = .None
-    open: Option<u64> = .None
+    /// The large view, if it is open.
+    open: Option<Viewer> = .None
+    /// Where the list shall be scrolled to, so that it shows the photo from the large view.
+    aim: Option<f32> = .None
     priv rows: Vec<Row> = []
     /// How far the list is scrolled down, and the rows that are drawn.
     priv offset: f32 = 0.0
@@ -128,9 +139,8 @@ priv fn title(kind: spleen.moves.Kind) -> str {
     }
 }
 
-priv fn Model.third(m: Model) -> f32 { (m.width - 2.0 * MARGIN - 2.0 * GAP) / 3.0 }
-
-priv fn Model.half(m: Model) -> f32 { (m.width - 2.0 * MARGIN - GAP) / 2.0 }
+/// How wide a photo is if `across` of them share a row.
+priv fn Model.share(m: Model, across: u64) -> f32 { (m.width - 2.0 * MARGIN - (across - 1).to_f32() * GAP) / across.to_f32() }
 
 /// Adds a row at `top` and returns where it ends.
 priv fn add_row(mut rows: Vec<Row>, what: What, top: f32, height: f32) -> f32 {
@@ -138,30 +148,42 @@ priv fn add_row(mut rows: Vec<Row>, what: What, top: f32, height: f32) -> f32 {
     top + height
 }
 
+/// Where the group of copies with this offer starts and ends. The best version comes first.
+priv fn Model.group(m: Model, offer: u64) -> (u64, u64) {
+    let first = offer
+    while m.offers[first].suggestion is .Some(_) { first -= 1 }
+    let end = first + 1
+    while end < m.offers.len() && m.offers[end].suggestion is .Some(_) { end += 1 }
+    (first, end)
+}
+
 /// Lays out the rows again, after the offers or the screen changed.
 pub fn Model.arrange(mut m: Model) {
     let rows: Vec<Row> = []
     let top: f32 = 0.0
-    top = add_row(mut rows, .Title, top, m.edges.top + if m.folder.is_empty() || m.picking { 126.0 } else if m.offers.is_empty() { 130.0 } else { 204.0 })
+    top = add_row(mut rows, .Title, top, m.edges.top + if m.folder.is_empty() || m.picking { 126.0 } else if m.offers.is_empty() { 130.0 } else { 224.0 })
     if m.picking {
         for i in 0..(m.folders ?? []).len() { top = add_row(mut rows, .Place(i), top, 72.0) }
         m.show_rows(move rows)
         return
     }
     for kind in [spleen.moves.Kind.Screenshot, .Paper, .Copy] {
-        let members = [i for i in 0..m.offers.len() if m.offers[i].suggestion.kind == kind]
+        let members = [i for i in 0..m.offers.len() if m.offers[i].kind == kind]
         if members.is_empty() { continue }
-        top = add_row(mut rows, .Heading { kind, count: members.len() }, top, if kind is .Copy { 92.0 } else { 68.0 })
-        if kind is .Copy {
-            for i in members { top = add_row(mut rows, .Pair(i), top, m.half() * 4.0 / 3.0 + GAP) }
-        } else {
-            // Offers are in the order of their kinds, so members follow each other.
-            let at: u64 = 0
-            while at < members.len() {
-                let count = std.num.min<u64>(3, members.len() - at)
-                top = add_row(mut rows, .Three { first: members[at], count }, top, m.third() * 4.0 / 3.0 + GAP)
+        let suggested = [i for i in members if m.offers[i].suggestion is .Some(_)]
+        top = add_row(mut rows, .Heading { kind, count: suggested.len() }, top, if kind is .Copy { 92.0 } else { 68.0 })
+        // Offers are in the order of their kinds and groups, so members follow each other.
+        let end = members[0] + members.len()
+        let at = members[0]
+        while at < end {
+            let group_end = if kind is .Copy { m.group(at).1 } else { end }
+            let across: u64 = if group_end - at == 2 && kind is .Copy { 2 } else { 3 }
+            while at < group_end {
+                let count = std.num.min<u64>(across, group_end - at)
+                top = add_row(mut rows, .Photos { first: at, count, across }, top, m.share(across) * 4.0 / 3.0 + GAP)
                 at += count
             }
+            if kind is .Copy { rows[rows.len() - 1].height += 16.0; top += 16.0 }
         }
     }
     m.show_rows(move rows)
@@ -230,7 +252,7 @@ priv fn Model.choose(mut m: Model, folder: str) {
 /// Takes in a fresh look at a folder. It may come late, when another folder is chosen already.
 pub fn Model.update(mut m: Model, move news: Looked) {
     if news.folder != m.folder { return }
-    let open: Option<str> = if m.open is .Some(i) { .Some(m.offers[i].suggestion.file.path.clone()) } else { .None }
+    let shown: Option<str> = if m.open is .Some(view) { .Some(m.offers[view.at].file.path.clone()) } else { .None }
     m.scanning = news.scanning
     m.read = news.read
     m.photos = news.photos
@@ -238,19 +260,34 @@ pub fn Model.update(mut m: Model, move news: Looked) {
     m.undo = news.undo
     m.looked = true
     let offers: Vec<Offer> = []
+    let groups: Vec<Vec<Offer>> = []
+    let places: Map<str, u64> = Map.new<str, u64>()
     for kind in [spleen.moves.Kind.Screenshot, .Paper, .Copy] {
         for f in news.found {
             if f.suggestion.kind != kind { continue }
-            let decision = m.decided.get_cloned(f.suggestion.file.path)
+            let file = f.suggestion.file.clone()
+            let decision = m.decided.get_cloned(file.path)
             // Suggestions that were turned down before the app started do not come back.
             if decision is .None && f.dropped { continue }
-            offers.push(Offer { suggestion: f.suggestion.clone(), stays: decision ?? false })
+            let offer = Offer { file, kind, suggestion: .Some(f.suggestion.clone()), stays: decision ?? false }
+            let .Some(better) = f.suggestion.better else {
+                offers.push(move offer)
+                continue
+            }
+            let place = places.get_cloned(better.path) ?? groups.len()
+            if place == groups.len() {
+                groups.push([Offer { file: better.clone(), kind, suggestion: .None, stays: m.decided.get_cloned(better.path) ?? true }])
+                places.insert(better.path.clone(), place)
+            }
+            groups[place].push(move offer)
         }
     }
+    for group in move groups { offers.append_move(move group) }
     m.offers = move offers
-    m.open = .None
-    if open is .Some(path) {
-        for i in 0..m.offers.len() { if m.offers[i].suggestion.file.path == path { m.open = .Some(i) } }
+    if m.open is .Some(view) {
+        let place: Option<u64> = .None
+        for i in 0..m.offers.len() { if shown is .Some(path) && m.offers[i].file.path == path { place = .Some(i) } }
+        m.open = if place is .Some(at) { .Some(Viewer { at, ..view }) } else { .None }
     }
     m.arrange()
 }
@@ -283,11 +320,11 @@ priv fn Model.decide(mut m: Model, members: Vec<u64>, stays: bool) {
     let changed: Vec<spleen.suggest.Suggestion> = []
     for i in members {
         m.offers[i].stays = stays
-        m.decided.insert(m.offers[i].suggestion.file.path.clone(), stays)
-        changed.push(m.offers[i].suggestion.clone())
+        m.decided.insert(m.offers[i].file.path.clone(), stays)
+        if m.offers[i].suggestion is .Some(suggestion) { changed.push(suggestion.clone()) }
     }
     m.said = ""
-    m.requests.push(.Decide(Decision { suggestions: move changed, stays }))
+    if !changed.is_empty() { m.requests.push(.Decide(Decision { suggestions: move changed, stays })) }
 }
 
 /// Which rows to draw when the list is scrolled down by `offset`. Says whether that changed.
@@ -303,25 +340,72 @@ pub fn Model.scrolled(mut m: Model, offset: f32) -> bool {
     changed
 }
 
-priv fn Model.wishes_for(m: Model, offer: u64, size: Size) -> Vec<Wish> {
-    let s = m.offers[offer].suggestion
-    let out: Vec<Wish> = [Wish { folder: m.folder.clone(), path: s.file.path.clone(), size }]
-    if s.better is .Some(better) { out.push(Wish { folder: m.folder.clone(), path: better.path.clone(), size }) }
-    move out
-}
+priv fn Model.wish(m: Model, offer: u64, size: Size) -> Wish { Wish { folder: m.folder.clone(), path: m.offers[offer].file.path.clone(), size } }
 
 /// The pictures that the screen needs now.
 pub fn Model.wishes(m: Model) -> Vec<Wish> {
-    if m.open is .Some(i) { return m.wishes_for(i, .Large) }
     let out: Vec<Wish> = []
+    if m.open is .Some(view) {
+        out.push(m.wish(view.at, .Large))
+        // There is room for the neighbours or for a sharper picture, not for both.
+        if view.is_zoomed() { out.push(m.wish(view.at, .Sharp)) } else {
+            if view.at + 1 < m.offers.len() { out.push(m.wish(view.at + 1, .Large)) }
+            if view.at > 0 { out.push(m.wish(view.at - 1, .Large)) }
+        }
+        return move out
+    }
     for r in m.first..m.last {
-        match m.rows[r].what {
-            .Three { first, count } => for i in first..first + count { out.append_move(m.wishes_for(i, .Small)) },
-            .Pair { offer } => out.append_move(m.wishes_for(offer, .Medium)),
-            _ => (),
+        if m.rows[r].what is .Photos { first, count, across } {
+            for i in first..first + count { out.push(m.wish(i, size_for(across))) }
         }
     }
     move out
+}
+
+priv fn size_for(across: u64) -> Size { if across == 2 { .Medium } else { .Small } }
+
+/// The room for a large photo: where it starts, how wide and how high it is.
+priv fn Model.room(m: Model) -> (f32, f32, f32) {
+    let top = m.edges.top + HEAD
+    (top, m.width, std.num.max<f32>(1.0, m.height - top - FOOT - m.edges.bottom))
+}
+
+/// How large a photo is in the large view without zoom, if it is there yet.
+priv fn Model.fitted(m: Model, offer: u64) -> Option<(ui.ImageId, f32, f32)> {
+    let .Some(.Here { image, w, h }) = m.slots.get_cloned(m.wish(offer, .Large)) else { return .None }
+    let (_, width, height) = m.room()
+    let scale = std.num.min<f32>(width / w, height / h)
+    .Some((image, w * scale, h * scale))
+}
+
+priv fn Model.stage(m: Model, at: u64) -> Stage {
+    let (_, width, height) = m.room()
+    let picture = match m.fitted(at) { .Some((_, w, h)) => Spot { x: w, y: h }, .None => Spot { x: width, y: height } }
+    Stage { size: Spot { x: width, y: height }, picture, count: m.offers.len() }
+}
+
+/// Two fingers around `x`, `y` moved by `dx`, `dy`, and apart by `ratio`.
+pub fn Model.pinch(mut m: Model, ratio: f32, x: f32, y: f32, dx: f32, dy: f32) {
+    let .Some(view) = m.open else { return }
+    let stage = m.stage(view.at)
+    let (top, _, _) = m.room()
+    view.magnify(view.zoom * ratio, Spot { x: x - stage.size.x / 2.0, y: y - top - stage.size.y / 2.0 }, stage)
+    view.shift(view.pan.x + dx, view.pan.y + dy, stage)
+    m.open = .Some(view)
+}
+
+/// Whether the large view wants every movement of the finger that is down.
+pub fn Model.holds(m: Model) -> bool { if m.open is .Some(view) { view.is_held() } else { false } }
+
+/// Keeps the list behind the large view at the photo that is shown.
+priv fn Model.follow(mut m: Model) {
+    let .Some(view) = m.open else { return }
+    for row in m.rows {
+        if row.what is .Photos { first, count, .. } && view.at >= first && view.at < first + count {
+            let is_visible = row.top >= m.offset + m.edges.top && row.top + row.height <= m.offset + m.height - 160.0
+            if !is_visible { m.aim = .Some(std.num.max<f32>(0.0, row.top + row.height / 2.0 - m.height / 2.0)) }
+        }
+    }
 }
 
 /// Asks for pictures that are missing.
@@ -415,15 +499,17 @@ priv fn Model.place(m: Model, mut v: ui.View<Msg>, at: u64, folder: u64, height:
     }
 }
 
-/// One photo in its place on the page. `offer` is absent for the version that stays.
-priv fn Model.photo(m: Model, mut v: ui.View<Msg>, key: str, wish: Wish, w: f32, offer: Option<u64>) {
+/// One photo in its place on the page.
+priv fn Model.photo(m: Model, mut v: ui.View<Msg>, offer: u64, across: u64) {
     let look = m.look()
-    let moves = offer is .Some(i) && !m.offers[i].stays
+    let moves = !m.offers[offer].stays
+    let wish = m.wish(offer, size_for(across))
+    let w = m.share(across)
     let h = w * 4.0 / 3.0
     let edge = if moves { colour(RED) } else { look.line }
     let frame = v.style(ui.Style { bg: .Some(look.card), radius: 10.0, clip_children: true })
-    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: frame }) { mut v =>
-        if offer is .Some(i) { v.on_click(.Flip(i)) }
+    v.stack("photo$offer", ui.Box { w: .Fixed(w), h: .Fixed(h), style: frame }) { mut v =>
+        v.on_click(.Flip(offer))
         v.describe(0, wish.path)
         if m.slots.get_cloned(wish) is .Some(slot) {
             match slot {
@@ -436,21 +522,19 @@ priv fn Model.photo(m: Model, mut v: ui.View<Msg>, key: str, wish: Wish, w: f32,
         v.col("lower", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .End }) { mut v =>
             let badge = v.style(ui.Style { bg: .Some(if moves { colour(RED) } else { colour(0x444a54) }) })
             v.row("badge", ui.Box { h: .Fixed(28.0), align: .Center, justify: .Center, style: badge }) { mut v =>
-                v.text("state", if moves { "To Clutter" } else { "Stays" }, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, colour(0xffffff)))
+                v.text("state", if moves { "To Clutter" } else if m.offers[offer].suggestion is .None { "Best, stays" } else { "Stays" }, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, colour(0xffffff)))
             }
         }
-        if offer is .Some(i) {
-            v.row("upper", ui.Box { w: .Fixed(w), h: .Fixed(48.0), justify: .End }) { mut v =>
-                v.stack("closer", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0) }) { mut v =>
-                    v.on_click(.Open(i))
-                    v.describe(0, "Larger")
-                    v.canvas_static("glass", ui.Size { w: 48.0, h: 48.0 }) { mut c =>
-                        let back = ui.canvas.StrokeStyle { width: 32.0, ink: ui.Color.from_rgb(0x000000, 0.55), caps: ui.CAP_ROUND }
-                        let line = ui.canvas.StrokeStyle { width: 2.2, ink: colour(0xffffff), caps: ui.CAP_ROUND }
-                        c.line(ui.canvas.Pt.new(27.9, 20.0), ui.canvas.Pt.new(28.1, 20.0), back)
-                        c.arc(ui.canvas.Pt.new(26.5, 18.5), 5.5, 0.0, 6.2832, line)
-                        c.line(ui.canvas.Pt.new(30.6, 22.6), ui.canvas.Pt.new(34.5, 26.5), line)
-                    }
+        v.row("upper", ui.Box { w: .Fixed(w), h: .Fixed(48.0), justify: .End }) { mut v =>
+            v.stack("closer", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0) }) { mut v =>
+                v.on_click(.Open(offer))
+                v.describe(0, "Larger")
+                v.canvas_static("glass", ui.Size { w: 48.0, h: 48.0 }) { mut c =>
+                    let back = ui.canvas.StrokeStyle { width: 32.0, ink: ui.Color.from_rgb(0x000000, 0.55), caps: ui.CAP_ROUND }
+                    let line = ui.canvas.StrokeStyle { width: 2.2, ink: colour(0xffffff), caps: ui.CAP_ROUND }
+                    c.line(ui.canvas.Pt.new(27.9, 20.0), ui.canvas.Pt.new(28.1, 20.0), back)
+                    c.arc(ui.canvas.Pt.new(26.5, 18.5), 5.5, 0.0, 6.2832, line)
+                    c.line(ui.canvas.Pt.new(30.6, 22.6), ui.canvas.Pt.new(34.5, 26.5), line)
                 }
             }
         }
@@ -481,7 +565,7 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
                     v.text_box("help", "Finds screenshots, papers and copies among your photos, and moves what you approve.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_REGULAR, look.soft))
                 } else if !m.offers.is_empty() {
                     v.text_box("plan", "Photos marked red go to a folder named Clutter when you press Move.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_SEMIBOLD, look.ink))
-                    v.text_box("help", "Tap one to let it stay. Nothing is deleted.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_REGULAR, look.soft))
+                    v.text_box("help", "Tap a photo to change that. The magnifying glass shows it large. Nothing is deleted.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_REGULAR, look.soft))
                 }
             }
         },
@@ -491,26 +575,16 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
                     v.text("kind", "${title(kind)} ($count)", text_style(mut v, 20.0, ui.FACE_SEMIBOLD, look.ink))
                     v.describe_heading()
                     v.space()
-                    let any_moves = m.offers.any({ o => o.suggestion.kind == kind && !o.stays })
+                    let any_moves = m.offers.any({ o => o.kind == kind && !o.stays })
                     v.button_box("all", if any_moves { "Keep all" } else { "Move all" }, .Hug, .Fixed(44.0), link_style(mut v, look), .All { kind, stays: any_moves })
                 }
-                if kind is .Copy { v.text("note", "Left: what stays. Right: the copy.", text_style(mut v, 15.0, ui.FACE_REGULAR, look.soft)) }
+                if kind is .Copy { v.text_box("note", "The best one stays, unless you tap it too.", .Fill, .Hug, text_style(mut v, 15.0, ui.FACE_REGULAR, look.soft)) }
             }
         },
         .Place { folder } => m.place(mut v, at, folder, row.height),
-        .Three { first, count } => {
+        .Photos { first, count, across } => {
             v.row_at("row", at, ui.Box { h: .Fixed(row.height), gap: GAP }) { mut v =>
-                for i in first..first + count {
-                    m.photo(mut v, "photo$i", Wish { folder: m.folder.clone(), path: m.offers[i].suggestion.file.path.clone(), size: .Small }, m.third(), .Some(i))
-                }
-            }
-        },
-        .Pair { offer } => {
-            v.row_at("row", at, ui.Box { h: .Fixed(row.height), gap: GAP }) { mut v =>
-                if m.offers[offer].suggestion.better is .Some(better) {
-                    m.photo(mut v, "better", Wish { folder: m.folder.clone(), path: better.path.clone(), size: .Medium }, m.half(), .None)
-                }
-                m.photo(mut v, "copy", Wish { folder: m.folder.clone(), path: m.offers[offer].suggestion.file.path.clone(), size: .Medium }, m.half(), .Some(offer))
+                for i in first..first + count { m.photo(mut v, i, across) }
             }
         },
     }
@@ -545,33 +619,78 @@ priv fn Model.bar(m: Model, mut v: ui.View<Msg>) {
     }
 }
 
-/// One photo as large as the screen allows, with the better version above a copy.
-priv fn Model.large(m: Model, mut v: ui.View<Msg>, offer: u64) {
-    let o = m.offers[offer]
-    let shown = m.wishes_for(offer, .Large)
+/// A picture `w` by `h`, `x` and `y` away from the middle of the box around it.
+priv fn placed(mut v: ui.View<Msg>, key: str, image: ui.ImageId, w: f32, h: f32, x: f32, y: f32) {
+    // Boxes cannot be moved, but one that sticks out on both sides stays centred. So this one gets as much
+    // empty room on one side of the picture as it takes to push it over.
+    let pad = ui.Insets { left: std.num.max<f32>(0.0, 2.0 * x), top: std.num.max<f32>(0.0, 2.0 * y), right: 0.0, bottom: 0.0 }
+    v.row(key, ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.stack("room", ui.Box { w: .Fixed(w + 2.0 * x.abs()), h: .Fixed(h + 2.0 * y.abs()), pad }) { mut v =>
+            v.image("picture", ui.Size { w, h }, image)
+        }
+    }
+}
+
+/// One photo as large as the screen allows, with its neighbours beside it.
+priv fn Model.large(m: Model, mut v: ui.View<Msg>, view: Viewer) {
+    let o = m.offers[view.at]
     let white = colour(0xffffff)
-    let pad = ui.Insets { left: MARGIN, top: m.edges.top + 12.0, right: MARGIN, bottom: m.edges.bottom + 12.0 }
-    let style = v.style(ui.Style { bg: .Some(colour(0x0c0d0f)), overlay: true, pad })
-    v.col("large", ui.Box { h: .Fill, gap: 12.0, style }) { mut v =>
+    let grey = colour(0x343a43)
+    let count = m.offers.len()
+    let (_, width, height) = m.room()
+    let style = v.style(ui.Style { bg: .Some(colour(0x0c0d0f)), overlay: true })
+    v.col("large", ui.Box { h: .Fill, style, pad: ui.Insets { left: 0.0, top: m.edges.top, right: 0.0, bottom: m.edges.bottom } }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Close)
-        let room = (m.height - m.edges.top - m.edges.bottom - 24.0 - 60.0 - shown.len().to_f32() * 40.0) / shown.len().to_f32()
-        for i in 0..shown.len() {
-            // The better version comes first.
-            let at = shown.len() - 1 - i
-            v.col_ix(i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                let stays = at == 1 || o.stays
-                v.text("name", "${if stays { "Stays" } else { "To Clutter" }}: ${shown[at].path}", text_style(mut v, 14.0, ui.FACE_REGULAR, white))
-                v.stack("frame", ui.Box { h: .Fixed(room), align: .Center, justify: .Center }) { mut v =>
-                    if m.slots.get_cloned(shown[at]) is .Some(.Here { image, w, h }) {
-                        let scale = std.num.min<f32>((m.width - 2.0 * MARGIN) / w, room / h)
-                        v.image("picture", ui.Size { w: w * scale, h: h * scale }, image)
+        v.row("head", ui.Box { h: .Fixed(HEAD), align: .Center, justify: .Center, pad: ui.Insets.xy(MARGIN, 0.0) }) { mut v =>
+            let arrow = v.style(ui.Style { color: .Some(white), font: font(15.0, ui.FACE_SEMIBOLD), bg: .Some(grey), radius: 22.0, pad: ui.Insets.xy(4.0, 13.0), text_align: .Some(.Center) })
+            if view.at > 0 { v.button_box("before", "Previous", .Fixed(92.0), .Fixed(44.0), arrow, .Turn(-1)) } else { v.spacer("before", .Fixed(92.0), .Fixed(44.0)) }
+            v.space()
+            v.text("place", "${view.at + 1} of $count", text_style(mut v, 16.0, ui.FACE_SEMIBOLD, white))
+            v.space()
+            if view.at + 1 < count { v.button_box("after", "Next", .Fixed(92.0), .Fixed(44.0), arrow, .Turn(1)) } else { v.spacer("after", .Fixed(92.0), .Fixed(44.0)) }
+        }
+        let slide = view.pull + view.from * (view.lets_go.to_f32() - v.spring("slide", view.lets_go.to_f32(), ui.motion.SNAP))
+        v.stack("stage", ui.Box { h: .Fixed(height), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.describe(0, o.file.path)
+            for at in (if view.at > 0 { view.at - 1 } else { 0 })..std.num.min<u64>(count, view.at + 2) {
+                let x = slide + (at.to_f32() - view.at.to_f32()) * (width + BETWEEN)
+                if x.abs() >= width { continue }
+                if m.fitted(at) is .Some((image, w, h)) {
+                    if at != view.at {
+                        placed(mut v, "photo$at", image, w, h, x, 0.0)
+                    } else if view.is_zoomed() && m.slots.get_cloned(m.wish(at, .Sharp)) is .Some(.Here { image: sharp, .. }) {
+                        placed(mut v, "photo$at", sharp, w * view.zoom, h * view.zoom, x + view.pan.x, view.pan.y)
+                    } else {
+                        placed(mut v, "photo$at", image, w * view.zoom, h * view.zoom, x + view.pan.x, view.pan.y)
                     }
+                } else if at == view.at && m.slots.get_cloned(m.wish(at, .Large)) is .Some(.Broken) {
+                    v.text("broken", "This photo cannot be shown.", text_style(mut v, 16.0, ui.FACE_REGULAR, white))
                 }
             }
         }
-        v.row("buttons", ui.Box { gap: GAP }) { mut v =>
-            push_button(mut v, "close", "Close", .Hug, colour(0x343a43), white, .Close)
-            if o.stays { push_button(mut v, "flip", "Move this photo", .Fill, colour(RED), white, .Flip(offer)) } else { push_button(mut v, "flip", "Let it stay", .Fill, colour(0x59606b), white, .Flip(offer)) }
+        v.on_input { move e =>
+            let touch: Touch = match e.kind {
+                .Down { .. } => .Down,
+                .Move => .Drag,
+                .Up { .. } => .Up,
+                .Cancel => .Cancel,
+                _ => return .Pass,
+            }
+            if !(touch is .Down) && !view.is_held() { return .Pass }
+            .Send(.Finger { touch, spot: Spot { x: e.x - e.rect.w / 2.0, y: e.y - e.rect.h / 2.0 }, now: e.time_ns })
+        }
+        v.col("foot", ui.Box { h: .Fixed(FOOT), gap: 4.0, pad: ui.Insets.xy(MARGIN, 12.0) }) { mut v =>
+            let version = if o.kind is .Copy {
+                let (first, end) = m.group(view.at)
+                if view.at == first { ". The best of ${end - first} versions." } else if end - first == 2 { ". A copy." } else { ". Copy ${view.at - first} of ${end - first - 1}." }
+            } else { "" }
+            v.text_box("state", "${if o.stays { "Stays" } else { "To Clutter" }}$version", .Fill, .Fixed(22.0), text_style(mut v, 16.0, ui.FACE_SEMIBOLD, if o.stays { white } else { colour(0xe0626c) }))
+            v.text_box("name", o.file.path, .Fill, .Fixed(18.0), text_style(mut v, 13.0, ui.FACE_REGULAR, colour(0xa3abb6)))
+            v.spacer("air", .Fill, .Fixed(2.0))
+            v.row("buttons", ui.Box { gap: GAP }) { mut v =>
+                push_button(mut v, "close", "Close", .Hug, grey, white, .Close)
+                if o.stays { push_button(mut v, "flip", "Move to Clutter", .Fill, colour(RED), white, .Flip(view.at)) } else { push_button(mut v, "flip", "Let it stay", .Fill, colour(0x59606b), white, .Flip(view.at)) }
+            }
         }
     }
 }
@@ -595,19 +714,32 @@ impl ui.App<Msg> for Model {
             }
             // Photos that scroll past stay out of the phone's own top line.
             v.rect("clock", ui.Box { h: .Fixed(m.edges.top), style: v.style(ui.Style { bg: .Some(look.paper.with_alpha(0.88)) }) })
-            if m.open is .Some(offer) { m.large(mut v, offer) }
+            if m.open is .Some(view) { m.large(mut v, view) }
         }
     }
 
     fn on(mut m: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         match msg {
             .Flip { offer } => m.decide([offer], !m.offers[offer].stays),
-            .All { kind, stays } => m.decide([i for i in 0..m.offers.len() if m.offers[i].suggestion.kind == kind], stays),
-            .Open { offer } => m.open = .Some(offer),
+            // "Move all" means the suggestions, so the best version of a group of copies stays.
+            .All { kind, stays } => m.decide([i for i in 0..m.offers.len() if m.offers[i].kind == kind && (stays || m.offers[i].suggestion is .Some(_))], stays),
+            .Open { offer } => m.open = .Some(Viewer { at: offer }),
+            .Finger { touch, spot, now } => if m.open is .Some(view) {
+                let next = view
+                next.touch(touch, spot, now, m.stage(view.at))
+                m.open = .Some(next)
+                m.follow()
+            },
+            .Turn { by } => if m.open is .Some(view) {
+                let next = view
+                next.turn(by, m.stage(view.at))
+                m.open = .Some(next)
+                m.follow()
+            },
             .Close => m.open = .None,
             .Move => {
                 let files: Vec<(spleen.moves.Kind, spleen.moves.Stamp)> = []
-                for o in m.offers { if !o.stays && files.len() < MOST_MOVES { files.push((o.suggestion.kind, o.suggestion.file.clone())) } }
+                for o in m.offers { if !o.stays && files.len() < MOST_MOVES { files.push((o.kind, o.file.clone())) } }
                 m.busy = true
                 m.is_undo = false
                 m.requests.push(.Move(Approved { files }))

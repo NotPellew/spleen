@@ -10,7 +10,7 @@ Any agent with a shell can use Spleen: `spleen --help` tells it everything. It c
 
 ## On an Android phone
 
-A first test version for Android 13 and newer. You choose a folder in `DCIM` or `Pictures`, or everything in one of them. Android doesn't let apps move photos anywhere else, so downloads and WhatsApp's own folder stay out of reach. The app looks through the folder, shows what it found, and moves what you approve to the folder's own `Clutter`. Android asks you before the app may see your photos and before each move. Undo works as on the PC.
+A first test version for Android 13 and newer. You choose a folder in `DCIM` or `Pictures`, or everything in one of them. Android doesn't let apps move photos anywhere else, so downloads and WhatsApp's own folder stay out of reach. The app looks through the folder, shows what it found, and moves what you approve to the folder's own `Clutter`. The magnifying glass on a photo opens it over the whole screen, where you swipe through all suggestions and zoom in. Android asks you before the app may see your photos and before each move. Undo works as on the PC.
 
 A Pixel 7a looks at about 40 photos a second, and only new ones the next time. Keep the app open meanwhile: in the background Android slows it down or stops it, and then it goes on when you come back. If another app syncs the folder, it will sync the moves too.
 

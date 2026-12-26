@@ -100,30 +100,36 @@ priv fn middle(source: image.Image, w: u64, h: u64) -> image.Image {
 
 priv fn at_least_one(n: u64) -> u64 { if n == 0 { 1 } else { n } }
 
-/// A photo for showing on a screen, the right way up: shrunk to fit into `w` by `h` if `whole`, and
-/// otherwise filling it, without the edges that stick out.
-pub fn view(file: [u8], w: u64, h: u64, whole: bool) -> image.Image fails { image.Error } requires w > 0 && h > 0 {
+/// A photo for showing on a screen, the right way up. It fills `w` by `h`, without the edges that stick out.
+pub fn tile(file: [u8], w: u64, h: u64) -> image.Image fails { image.Error } requires w > 0 && h > 0 {
     let photo = open(file, if w > h { w } else { h })?
     let turn = photo.facts.turn
     // The sizes as they are stored, which is before turning.
     let (tw, th): (u64, u64) = if turn >= 5 { (h, w) } else { (w, h) }
     let (sw, sh) = (photo.source.w.to_u64(), photo.source.h.to_u64())
-    let is_wider = sw * th > tw * sh
-    let source = photo.source
-    if whole {
-        if is_wider { th = at_least_one(sh * tw / sw) } else { tw = at_least_one(sw * th / sh) }
-    } else if is_wider {
-        source = middle(source, at_least_one(sh * tw / th), sh)
-    } else {
-        source = middle(source, sw, at_least_one(sw * th / tw))
-    }
-    let small = image.resample(source, tw.to_u32(), th.to_u32(), .Bicubic)?
-    let (width, height): (u64, u64) = if turn >= 5 { (th, tw) } else { (tw, th) }
+    let source = if sw * th > tw * sh { middle(photo.source, at_least_one(sh * tw / th), sh) } else { middle(photo.source, sw, at_least_one(sw * th / tw)) }
+    upright(image.resample(source, tw.to_u32(), th.to_u32(), .Bicubic)?, turn)
+}
+
+/// The whole photo for showing on a screen, the right way up and with at most `most` pixels.
+pub fn whole(file: [u8], most: u64) -> image.Image fails { image.Error } {
+    let .Some(header) = image.probe(without_leftovers(file), image.Caps { max_pixels: MAX_JPEG }) else { fail .Unsupported }
+    let area = header.w.to_f64() * header.h.to_f64()
+    let share = std.num.min<f64>(1.0, std.f64.sqrt(most.to_f64() / area))
+    let (w, h) = (at_least_one((header.w.to_f64() * share).to_u64()), at_least_one((header.h.to_f64() * share).to_u64()))
+    let photo = open(file, if w > h { w } else { h })?
+    upright(image.resample(photo.source, w.to_u32(), h.to_u32(), .Bicubic)?, photo.facts.turn)
+}
+
+/// Turns a picture with EXIF orientation `turn` the right way up.
+priv fn upright(stored: image.Image, turn: u8) -> image.Image {
+    let (w, h) = (stored.w.to_u64(), stored.h.to_u64())
+    let (width, height): (u64, u64) = if turn >= 5 { (h, w) } else { (w, h) }
     let pixels: Vec<u8> = Vec.with_capacity<u8>(width * height * 4)
     for y in 0..height {
         for x in 0..width {
-            let from = stored_at(turn, tw, th, x, y) * 4
-            for i in 0..4u64 { pixels.push(small.pixels[from + i]) }
+            let from = stored_at(turn, w, h, x, y) * 4
+            for i in 0..4u64 { pixels.push(stored.pixels[from + i]) }
         }
     }
     image.Image { w: width.to_u32(), h: height.to_u32(), pixels }

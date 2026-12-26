@@ -13,7 +13,13 @@ fn seen(paths: Vec<str>, dropped: str) -> Looked {
     Looked { folder: "Pictures", scanning: false, read: 9, photos: 9, skipped: 0, found, undo: .None }
 }
 
-fn names(m: Model) -> Vec<str> { ["${o.suggestion.file.path}${if o.stays { " stays" } else { "" }}" for o in m.offers] }
+fn copy_of(path: str, better: str) -> Found {
+    let s = suggested(path, .Copy)
+    s.better = .Some(spleen.moves.Stamp { path: better.clone(), inode: 1, bytes: 1, modified_ns: 1 })
+    Found { suggestion: s, dropped: false }
+}
+
+fn names(m: Model) -> Vec<str> { ["${o.file.path}${if o.stays { " stays" } else { "" }}" for o in m.offers] }
 
 fn tap(mut m: Model, msg: Msg) {
     let cmds = ui.Cmds.new<Msg>()
@@ -87,4 +93,70 @@ test "a new folder starts empty, and news about the one before no longer count" 
     news.folder = "DCIM/Camera"
     m.update(move news)
     assert names(m) == ["shot 1"]
+}
+
+test "every photo in a group of copies can go, but the best one only if the person chose it" {
+    let m = Model { width: 400.0, height: 800.0, folder: "Pictures" }
+    let news = seen(["shot"], "")
+    for (path, better) in [("a 1", "b"), ("c 1", "d"), ("a 2", "b")] { news.found.push(copy_of(path, better)) }
+    m.update(news.clone())
+    assert names(m) == ["shot", "b stays", "a 1", "a 2", "d stays", "c 1"]
+    tap(mut m, .All { kind: .Copy, stays: true })
+    tap(mut m, .All { kind: .Copy, stays: false })
+    assert names(m) == ["shot", "b stays", "a 1", "a 2", "d stays", "c 1"]
+
+    tap(mut m, .Flip(4))
+    m.update(news)
+    assert names(m) == ["shot", "b stays", "a 1", "a 2", "d", "c 1"]
+    tap(mut m, .Move)
+    let last = m.requests.pop()?
+    let files = match last { .Move { approved } => [file.path.clone() for (_, file) in approved.files], _ => [] }
+    assert files == ["shot", "a 1", "a 2", "d", "c 1"]
+}
+
+/// One finger that goes from `from` to `to` within a tenth of a second.
+fn swipe(mut m: Model, from: Spot, to: Spot, start: u64) {
+    let ms: u64 = 1_000_000
+    tap(mut m, .Finger { touch: .Down, spot: from, now: start })
+    for i in 1..11u64 {
+        let part = i.to_f32() / 10.0
+        tap(mut m, .Finger { touch: .Drag, spot: Spot { x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part }, now: start + i * 10 * ms })
+    }
+    tap(mut m, .Finger { touch: .Up, spot: to, now: start + 105 * ms })
+}
+
+/// The photo in the large view.
+fn sees(m: Model) -> u64 { if m.open is .Some(view) { view.at } else { 99 } }
+
+test "in the large view a swipe leads to the next photo, and a zoomed photo moves instead" {
+    let m = Model { width: 400.0, height: 800.0, folder: "Pictures" }
+    m.update(seen(["shot 1", "shot 2", "shot 3"], ""))
+    tap(mut m, .Open(0))
+    let middle = Spot { x: 0.0, y: 0.0 }
+    let left = Spot { x: -150.0, y: 0.0 }
+    let right = Spot { x: 150.0, y: 0.0 }
+    let second: u64 = 1_000_000_000
+    swipe(mut m, middle, right, second)
+    assert sees(m) == 0
+    swipe(mut m, middle, left, 2 * second)
+    assert sees(m) == 1
+    assert [wish.path.clone() for wish in m.wishes()] == ["shot 2", "shot 3", "shot 1"]
+
+    // A double tap, at a spot that stays where it is.
+    for i in 0..2u64 { swipe(mut m, right, right, 3 * second + i * second / 5) }
+    assert m.wishes().any({ wish => wish.size is .Sharp })
+    if m.open is .Some(view) { assert view.is_zoomed() && (view.pan.x - (150.0 - 150.0 * view.zoom)).abs() < 0.01 }
+    swipe(mut m, middle, left, 4 * second)
+    assert sees(m) == 1
+    // The photo stops at its own edge.
+    for i in 0..9u64 { swipe(mut m, middle, left, (5 + i) * second) }
+    if m.open is .Some(view) { assert (view.pan.x + 200.0 * (view.zoom - 1.0)).abs() < 0.01 }
+
+    // Fingers brought back together end the zoom.
+    m.pinch(0.1, 200.0, 400.0, 0.0, 0.0)
+    swipe(mut m, middle, right, 20 * second)
+    assert sees(m) == 0
+    // The next look may find more. The same photo stays open.
+    m.update(seen(["new", "shot 1"], ""))
+    assert sees(m) == 1
 }

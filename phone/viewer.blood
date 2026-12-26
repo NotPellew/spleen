@@ -1,0 +1,148 @@
+/// One photo at a time over the whole screen. Swiping leads to the next one, and two fingers or a double tap zoom.
+namespace spleen.phone
+
+/// Between two photos while they slide past.
+const BETWEEN: f32 = 16.0
+const MOST_ZOOM: f32 = 6.0
+const TAP_ZOOM: f32 = 2.5
+/// A finger that moves less than this is tapping.
+const STILL: f32 = 8.0
+
+/// A distance, or a place as seen from the middle of the viewer.
+@derive(Copy, Eq)
+pub struct Spot {
+    x: f32
+    y: f32
+}
+
+@derive(Copy, Eq)
+pub enum Touch { Down, Drag, Up, Cancel }
+
+@derive(Copy)
+priv struct Finger {
+    start: Spot
+    last: Spot
+    is_moving: bool
+    /// When it moved last, in nanoseconds, and how fast it went sideways, in points per second.
+    seen: u64
+    speed: f32
+}
+
+/// What the viewer has to know about the screen.
+@derive(Copy)
+pub struct Stage {
+    /// Room for a photo.
+    size: Spot
+    /// The current photo without zoom.
+    picture: Spot
+    /// How many photos there are.
+    count: u64
+}
+
+@derive(Copy)
+pub struct Viewer {
+    at: u64
+    zoom: f32 = 1.0
+    /// How far the zoomed photo is moved out of the middle.
+    pan: Spot = Spot { x: 0.0, y: 0.0 }
+    /// How far the finger has pulled the photos sideways.
+    pull: f32 = 0.0
+    /// Each time the photos are let go, `lets_go` grows by one, and they slide home from `from`.
+    from: f32 = 0.0
+    lets_go: u64 = 0
+    priv finger: Option<Finger> = .None
+    priv tapped: Option<(Spot, u64)> = .None
+}
+
+priv fn far(a: Spot, b: Spot) -> f32 { std.f32.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)) }
+
+priv fn within(x: f32, most: f32) -> f32 { if most <= 0.0 { 0.0 } else if x > most { most } else if x < -most { -most } else { x } }
+
+pub fn Viewer.is_zoomed(s: Viewer) -> bool { s.zoom > 1.08 }
+
+/// Whether a finger is down, so that all its movements belong to the viewer.
+pub fn Viewer.is_held(s: Viewer) -> bool { s.finger is .Some(_) }
+
+/// Zooms so that the spot under `focus` stays there.
+pub fn Viewer.magnify(mut s: Viewer, zoom: f32, focus: Spot, stage: Stage) {
+    let next = std.num.max<f32>(1.0, std.num.min<f32>(MOST_ZOOM, zoom))
+    let ratio = next / s.zoom
+    s.zoom = next
+    s.shift(focus.x - (focus.x - s.pan.x) * ratio, focus.y - (focus.y - s.pan.y) * ratio, stage)
+}
+
+/// Moves the zoomed photo, but never past its edges.
+pub fn Viewer.shift(mut s: Viewer, x: f32, y: f32, stage: Stage) {
+    s.pan = Spot {
+        x: within(x, (stage.picture.x * s.zoom - stage.size.x) / 2.0)
+        y: within(y, (stage.picture.y * s.zoom - stage.size.y) / 2.0)
+    }
+}
+
+/// Lets the photos slide to where they belong, `by` photos further.
+pub fn Viewer.turn(mut s: Viewer, by: i64, stage: Stage) {
+    let to = s.at.to_i64() + by
+    let is_there = to >= 0 && to < stage.count.to_i64()
+    s.from = s.pull
+    if is_there && by != 0 {
+        s.from += by.to_f32() * (stage.size.x + BETWEEN)
+        s.at = to.to_u64()
+        s.zoom = 1.0
+        s.pan = Spot { x: 0.0, y: 0.0 }
+    }
+    s.pull = 0.0
+    s.lets_go += 1
+}
+
+pub fn Viewer.touch(mut s: Viewer, touch: Touch, spot: Spot, now: u64, stage: Stage) {
+    if touch is .Down {
+        if !s.is_zoomed() { s.magnify(1.0, spot, stage) }
+        s.from = 0.0
+        s.finger = .Some(Finger { start: spot, last: spot, is_moving: false, seen: now, speed: 0.0 })
+        return
+    }
+    let .Some(finger) = s.finger else { return }
+    match touch {
+        .Down => (),
+        .Drag => {
+            if !finger.is_moving {
+                if far(finger.start, spot) < STILL { return }
+                s.finger = .Some(Finger { is_moving: true, last: spot, seen: now, ..finger })
+                return
+            }
+            let dx = spot.x - finger.last.x
+            if s.is_zoomed() {
+                s.shift(s.pan.x + dx, s.pan.y + spot.y - finger.last.y, stage)
+            } else {
+                // At either end, the photo follows only a little.
+                let is_end = s.at == 0 && s.pull + dx > 0.0 || s.at + 1 == stage.count && s.pull + dx < 0.0
+                s.pull += if is_end { dx * 0.3 } else { dx }
+            }
+            let speed = if now > finger.seen { dx * 1_000_000_000.0 / (now - finger.seen).to_f32() } else { finger.speed }
+            s.finger = .Some(Finger { last: spot, seen: now, speed, ..finger })
+        },
+        .Cancel => {
+            s.finger = .None
+            s.turn(0, stage)
+        },
+        .Up => {
+            s.finger = .None
+            if !finger.is_moving {
+                if s.tapped is .Some((where, when)) && now - when < 350_000_000 && far(where, spot) < 40.0 {
+                    s.tapped = .None
+                    s.magnify(if s.is_zoomed() { 1.0 } else { TAP_ZOOM }, spot, stage)
+                } else {
+                    s.tapped = .Some((spot, now))
+                }
+                return
+            }
+            s.tapped = .None
+            if s.is_zoomed() { return }
+            // A finger that rested before it left was not flicking.
+            let speed = if now - finger.seen < 100_000_000 { finger.speed } else { 0.0 }
+            let pulled = s.pull / stage.size.x
+            let by: i64 = if speed < -300.0 && pulled < 0.0 || pulled < -0.35 && speed <= 0.0 { 1 } else if speed > 300.0 && pulled > 0.0 || pulled > 0.35 && speed >= 0.0 { -1 } else { 0 }
+            s.turn(by, stage)
+        },
+    }
+}

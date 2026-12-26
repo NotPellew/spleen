@@ -131,13 +131,13 @@ priv fn carry(folder: str, transfers: Vec<spleen.moves.Transfer>) needs { Phone 
 
 /// Makes the picture that `wish` is about.
 priv fn show(move wish: spleen.phone.Wish) needs { std.sys.Fs, std.sys.Env, Phone } {
-    let (w, h): (u64, u64) = match wish.size {
-        .Small => (216, 288),
-        .Medium => (288, 384),
-        .Large => (900, 1200),
-    }
     let bytes = (try std.sys.Fs.read(std.path.join(full(wish.folder), wish.path))).ok() ?? []
-    let made = (try spleen.picture.view(bytes, w, h, wish.size is .Large)).ok()
+    let made = match wish.size {
+        .Small => (try spleen.picture.tile(bytes, 216, 288)).ok(),
+        .Medium => (try spleen.picture.tile(bytes, 288, 384)).ok(),
+        .Large => (try spleen.picture.whole(bytes, 1_080_000)).ok(),
+        .Sharp => (try spleen.picture.whole(bytes, 2_500_000)).ok(),
+    }
     send(PICTURE, std.hot.box_new_shared<spleen.phone.Picture>(spleen.phone.Picture { wish, image: made }), "")
 }
 

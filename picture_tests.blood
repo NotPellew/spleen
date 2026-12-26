@@ -18,11 +18,11 @@ fn strongest(i: image.Image, x: u64, y: u64) -> u64 {
     if i.pixels[at] > 128 { 0 } else if i.pixels[at + 1] > 128 { 1 } else { 2 }
 }
 
-test "a view shows the whole photo, or fills its frame with the middle" {
-    let whole = view(wide()?, 30, 30, true)?
-    assert (whole.w, whole.h) == (30, 10)
-    assert [strongest(whole, x, 5) for x in [2u64, 15, 27]] == [0, 1, 2]
-    let filled = view(wide()?, 10, 10, false)?
+test "a photo is shown whole, or fills its frame with the middle" {
+    let all = whole(wide()?, 300)?
+    assert (all.w, all.h) == (30, 10)
+    assert [strongest(all, x, 5) for x in [2u64, 15, 27]] == [0, 1, 2]
+    let filled = tile(wide()?, 10, 10)?
     assert (filled.w, filled.h) == (10, 10)
     assert [strongest(filled, x, 5) for x in [1u64, 5, 8]] == [1, 1, 1]
 }

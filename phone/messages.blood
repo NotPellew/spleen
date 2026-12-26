@@ -28,6 +28,8 @@ pub enum Size {
     Medium
     /// The whole photo.
     Large
+    /// The whole photo with more detail, for zooming in.
+    Sharp
 }
 
 @derive(Eq, Hash)
