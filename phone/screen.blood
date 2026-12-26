@@ -19,7 +19,6 @@ pub enum Msg {
     Move
     Undo
     Allow
-    Again
     Change
     Choose { folder: u64 }
 }
@@ -143,7 +142,7 @@ priv fn add_row(mut rows: Vec<Row>, what: What, top: f32, height: f32) -> f32 {
 pub fn Model.arrange(mut m: Model) {
     let rows: Vec<Row> = []
     let top: f32 = 0.0
-    top = add_row(mut rows, .Title, top, m.edges.top + if m.folder.is_empty() || m.picking { 126.0 } else { 178.0 })
+    top = add_row(mut rows, .Title, top, m.edges.top + if m.folder.is_empty() || m.picking { 126.0 } else if m.offers.is_empty() { 130.0 } else { 204.0 })
     if m.picking {
         for i in 0..(m.folders ?? []).len() { top = add_row(mut rows, .Place(i), top, 72.0) }
         m.show_rows(move rows)
@@ -176,8 +175,13 @@ priv fn Model.show_rows(mut m: Model, move rows: Vec<Row>) {
 /// The list's name. Each list starts at its top.
 pub fn Model.list(m: Model) -> str { if m.picking { "folders" } else { "photos${m.turn}" } }
 
-/// Whether the phone's Back button goes back to something in Spleen.
-pub fn Model.has_back(m: Model) -> bool { m.open is .Some(_) || m.picking && !m.folder.is_empty() }
+/// Where the phone's Back button leads: from a photo to its folder, and from there to the list of folders.
+pub fn Model.back(m: Model) -> Option<Msg> {
+    if m.open is .Some(_) { .Some(.Close) } else if m.picking || m.folder.is_empty() || m.busy { .None } else { .Some(.Change) }
+}
+
+/// Whether the phone's Back button stays in Spleen.
+pub fn Model.has_back(m: Model) -> bool { m.back() is .Some(_) }
 
 /// Android lets the app see the photos, or does not.
 pub fn Model.permit(mut m: Model, is_given: bool) {
@@ -203,17 +207,20 @@ pub fn Model.offer_folders(mut m: Model, move folders: Vec<spleen.scan.Folder>) 
 
 priv fn Model.choose(mut m: Model, folder: str) {
     m.picking = false
-    if m.folder != folder {
+    let is_new = m.folder != folder
+    if is_new {
         m.folder = folder.clone()
         m.turn += 1
         m.looked = false
         m.read = 0
         m.photos = 0
         m.skipped = 0
-        m.said = ""
         m.offers = []
         m.decided = Map.new<str, bool>()
         m.undo = .None
+    }
+    if !m.scanning || is_new {
+        m.said = ""
         m.scanning = true
         m.requests.push(.Scan)
     }
@@ -262,7 +269,7 @@ pub fn Model.report(mut m: Model, settled: Settled) {
     let moved: u64 = 0
     for h in settled.handled { if h.outcome is .Moved { moved += 1 } }
     let left = settled.handled.len() - moved
-    m.said = if moved == 0 { "Nothing was moved." } else if m.is_undo { "Put ${count_of(moved)} back." } else { "Moved ${count_of(moved)} to Clutter." }
+    m.said = if moved == 0 { "Nothing was moved." } else if m.is_undo { "Put ${count_of(moved)} back." } else { "Moved ${count_of(moved)} to ${m.folder}/Clutter." }
     if moved > 0 && left > 0 { m.said = "${m.said} ${count_of(left)} had to stay." }
 }
 
@@ -420,10 +427,7 @@ priv fn Model.photo(m: Model, mut v: ui.View<Msg>, key: str, wish: Wish, w: f32,
         v.describe(0, wish.path)
         if m.slots.get_cloned(wish) is .Some(slot) {
             match slot {
-                .Here { image, .. } => {
-                    let faded = offer is .Some(_) && !moves
-                    v.image_styled("picture", ui.Size { w, h }, image, v.style(ui.Style { opacity: if faded { 0.45 } else { 1.0 } }))
-                },
+                .Here { image, .. } => v.image("picture", ui.Size { w, h }, image),
                 .Broken => v.text("broken", "No picture", text_style(mut v, 13.0, ui.FACE_REGULAR, look.soft)),
                 .Asked => (),
             }
@@ -432,7 +436,7 @@ priv fn Model.photo(m: Model, mut v: ui.View<Msg>, key: str, wish: Wish, w: f32,
         v.col("lower", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .End }) { mut v =>
             let badge = v.style(ui.Style { bg: .Some(if moves { colour(RED) } else { colour(0x444a54) }) })
             v.row("badge", ui.Box { h: .Fixed(28.0), align: .Center, justify: .Center, style: badge }) { mut v =>
-                v.text("state", if moves { "Moves" } else { "Stays" }, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, colour(0xffffff)))
+                v.text("state", if moves { "To Clutter" } else { "Stays" }, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, colour(0xffffff)))
             }
         }
         if offer is .Some(i) {
@@ -467,12 +471,18 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
                     return
                 }
                 if !m.folder.is_empty() {
+                    let pill = v.style(ui.Style { color: .Some(look.ink), font: font(15.0, ui.FACE_SEMIBOLD), bg: .Some(look.line), pressed_bg: .Some(look.card), radius: 22.0, pad: ui.Insets.xy(16.0, 13.0) })
                     v.row("folder", ui.Box { h: .Fixed(44.0), gap: GAP, align: .Center }) { mut v =>
                         v.text_box("path", m.folder.clone(), .Fill, .Fixed(24.0), text_style(mut v, 17.0, ui.FACE_SEMIBOLD, look.ink))
-                        if !m.busy { v.button_box("change", "Change", .Hug, .Fixed(44.0), link_style(mut v, look), .Change) }
+                        if !m.busy { v.button_box("folders", "Folders", .Hug, .Fixed(44.0), pill, .Change) }
                     }
                 }
-                v.text_box("help", "Red photos move to a Clutter folder. Tap one to let it stay. Nothing is deleted, and you can undo it.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_REGULAR, look.soft))
+                if m.folder.is_empty() {
+                    v.text_box("help", "Finds screenshots, papers and copies among your photos, and moves what you approve.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_REGULAR, look.soft))
+                } else if !m.offers.is_empty() {
+                    v.text_box("plan", "Photos marked red go to a folder named Clutter when you press Move.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_SEMIBOLD, look.ink))
+                    v.text_box("help", "Tap one to let it stay. Nothing is deleted.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_REGULAR, look.soft))
+                }
             }
         },
         .Heading { kind, count } => {
@@ -513,10 +523,7 @@ priv fn Model.bar(m: Model, mut v: ui.View<Msg>) {
     v.col("bar", ui.Box { gap: 10.0, style }) { mut v =>
         let status = m.status()
         if !status.is_empty() { v.text_box("status", status, .Fill, .Hug, text_style(mut v, 15.0, ui.FACE_REGULAR, look.ink)) }
-        if m.picking {
-            if m.has_back() { push_button(mut v, "back", "Back", .Fill, look.line, look.ink, .Close) }
-            return
-        }
+        if m.picking { return }
         if m.scanning && m.photos > 0 {
             let width = m.width - 2.0 * MARGIN
             v.stack("progress", ui.Box { h: .Fixed(6.0) }) { mut v =>
@@ -528,10 +535,10 @@ priv fn Model.bar(m: Model, mut v: ui.View<Msg>) {
         if m.access is .Given && !m.scanning && !m.busy && m.looked {
             v.row("buttons", ui.Box { gap: GAP }) { mut v =>
                 if m.undo is .Some(last) { push_button(mut v, "undo", "Undo", .Hug, look.line, look.ink, .Undo) }
-                if m.offers.is_empty() {
-                    push_button(mut v, "again", "Look again", .Fill, look.line, look.ink, .Again)
-                } else if m.approved() > 0 {
-                    push_button(mut v, "move", "Move ${count_of(m.approved())}", .Fill, colour(RED), colour(0xffffff), .Move)
+                if m.approved() > 0 {
+                    push_button(mut v, "move", "Move ${count_of(m.approved())} to Clutter", .Fill, colour(RED), colour(0xffffff), .Move)
+                } else {
+                    push_button(mut v, "next", "Choose a folder", .Fill, colour(RED), colour(0xffffff), .Change)
                 }
             }
         }
@@ -553,7 +560,7 @@ priv fn Model.large(m: Model, mut v: ui.View<Msg>, offer: u64) {
             let at = shown.len() - 1 - i
             v.col_ix(i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 let stays = at == 1 || o.stays
-                v.text("name", "${if stays { "Stays" } else { "Moves" }}: ${shown[at].path}", text_style(mut v, 14.0, ui.FACE_REGULAR, white))
+                v.text("name", "${if stays { "Stays" } else { "To Clutter" }}: ${shown[at].path}", text_style(mut v, 14.0, ui.FACE_REGULAR, white))
                 v.stack("frame", ui.Box { h: .Fixed(room), align: .Center, justify: .Center }) { mut v =>
                     if m.slots.get_cloned(shown[at]) is .Some(.Here { image, w, h }) {
                         let scale = std.num.min<f32>((m.width - 2.0 * MARGIN) / w, room / h)
@@ -574,7 +581,7 @@ impl ui.App<Msg> for Model {
         let look = m.look()
         v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(look.paper) }) }) { mut v =>
             v.col("page", ui.Box { h: .Fill }) { mut v =>
-                if m.has_back() { v.key(.Escape, ui.Mods {}, .Close) }
+                if m.back() is .Some(msg) { v.key(.Escape, ui.Mods {}, msg) }
                 v.scroll(m.list(), ui.Box { h: .Fill, pad: ui.Insets.xy(MARGIN, 0.0) }) { mut v =>
                     if m.first < m.last {
                         let end = m.rows[m.rows.len() - 1]
@@ -597,11 +604,7 @@ impl ui.App<Msg> for Model {
             .Flip { offer } => m.decide([offer], !m.offers[offer].stays),
             .All { kind, stays } => m.decide([i for i in 0..m.offers.len() if m.offers[i].suggestion.kind == kind], stays),
             .Open { offer } => m.open = .Some(offer),
-            .Close => {
-                m.open = .None
-                m.picking = false
-                m.arrange()
-            },
+            .Close => m.open = .None,
             .Move => {
                 let files: Vec<(spleen.moves.Kind, spleen.moves.Stamp)> = []
                 for o in m.offers { if !o.stays && files.len() < MOST_MOVES { files.push((o.suggestion.kind, o.suggestion.file.clone())) } }
@@ -620,11 +623,6 @@ impl ui.App<Msg> for Model {
                 m.choose(path)
             },
             .Allow => m.requests.push(.Access),
-            .Again => {
-                m.said = ""
-                m.scanning = true
-                m.requests.push(.Scan)
-            },
         }
     }
 }
