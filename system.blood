@@ -1,5 +1,5 @@
-/// What Spleen needs from Windows and Blood's std doesn't offer. On other systems, nothing in here does anything.
-namespace spleen.windows
+/// What Spleen needs from Linux and Windows and Blood's std doesn't offer.
+namespace spleen.system
 
 /// The rights to add files to a folder, and folders. Either is enough to flush it.
 const ADDING: [u32; 2] = [0x2, 0x4]
@@ -38,7 +38,51 @@ pub shareable extern service Kernel {
     fn find_first(@ptr pattern: [u16], level: u32, mut found: Found, how: u32, @ptr filter: Option<[u8]>, flags: u32) -> u64 = "FindFirstFileExW";
     fn find_next(search: u64, mut found: Found) -> i32 = "FindNextFileW";
     fn find_close(search: u64) -> i32 = "FindClose";
+    fn remove_folder(@ptr path: [u16]) -> i32 = "RemoveDirectoryW";
     fn last_error() -> u32 = "GetLastError";
+}
+
+@target(os: "linux")
+pub shareable extern service Renaming {
+    fn rename(old_folder: i32, from: std.ffi.CStr, new_folder: i32, to: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "renameat2";
+}
+
+const NOTHING: Found = Found { attributes: 0, times: [0; 6], size: [0; 2], tag: 0, reserved: 0, name: [0; 260], short_name: [0; 14] }
+
+/// The only ways in which Spleen changes names in a photo folder. Neither can end a file.
+pub shareable service Names {
+    /// Gives whatever is at `from` the name `to` in one step, unless something has that name. Fails with `ENOTSUP`
+    /// if the disk can't promise that.
+    fn rename(from: str, to: str) fails { std.sys.IoError };
+    /// Removes a folder with nothing in it. Fails for anything else.
+    fn remove_folder(path: str) fails { std.sys.IoError };
+}
+
+priv fn check(succeeded: i32, path: str) needs { Kernel } fails { std.sys.IoError } {
+    if succeeded == 0 { fail std.sys.io_of(std.sys.win32_error_to_errno(Kernel.last_error()), path) }
+}
+
+pub layer RealNames: Names needs { std.os.Libc, Kernel, Renaming } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        match std.os.target() {
+            .Windows => check(Kernel.move_file(std.sys.to_win32_wide_path(from), std.sys.to_win32_wide_path(to), 0), to)?,
+            .Linux => provide { std.mem.Arena } {
+                try {
+                    let _ = Renaming.rename(std.os.AT_FDCWD, std.ffi.CStr.from_str(from)?, std.os.AT_FDCWD, std.ffi.CStr.from_str(to)?, std.os.RENAME_NOREPLACE)?
+                } catch {
+                    // NFS and some others answer EINVAL, and kernels without the call ENOSYS.
+                    std.os.Errno { code } => fail std.sys.io_of(if code == std.os.EINVAL || code == std.os.ENOSYS { std.os.ENOTSUP } else { code }, to),
+                    std.Malformed { .. } => fail std.sys.io(.Invalid, to),
+                }
+            },
+            _ => fail std.sys.io_of(std.os.ENOTSUP, to),
+        }
+    }
+    fn remove_folder(path: str) fails { std.sys.IoError } {
+        if std.os.target() is .Windows { check(Kernel.remove_folder(std.sys.to_win32_wide_path(path)), path)? } else {
+            try { std.os.rmdir(path)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+        }
+    }
 }
 
 /// What an entry with these attributes is for Spleen. A file is `.Other` unless its contents are certain to be
@@ -62,43 +106,41 @@ pub fn is_same_name(a: str, b: str) -> bool {
     if std.os.target() is .Windows { std.text.eq_fold(a, b) } else { a == b }
 }
 
-/// Changes the disk calls that don't do on Windows what `moves.blood` relies on.
-pub layer Files: std.sys.Fs needs { std.sys.Fs, std.os.Libc, Kernel } {
-    /// Renames the file, unless something has the new name. Windows refuses hard links for files that OneDrive
-    /// looks after, and doesn't let one of two names go while another program has the file open.
-    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
-        if std.os.target() is .Windows {
-            // Without file numbers, as on FAT, nobody could tell after a crash which file is which.
-            if std.sys.Fs.stat_os(from)?.file_id() is .None { fail std.sys.io_of(std.os.ENOTSUP, from.display_safe()) }
-            let error = {
-                if Kernel.move_file(std.sys.to_win32_wide_path(from.to_str_lossy()), std.sys.to_win32_wide_path(to.to_str_lossy()), 0) != 0 { 0 } else { Kernel.last_error() }
-            }
-            if error != 0 { fail std.sys.io_of(std.sys.win32_error_to_errno(error), to.display_safe()) }
-        } else { std.sys.Fs.link_os(from, to)? }
-    }
+/// Whether reading `path` is certain not to download anything, looked up as in a listing.
+priv fn is_here(path: str) -> bool needs { Kernel } fails { std.sys.IoError } {
+    let found = NOTHING
+    let search = Kernel.find_first(std.sys.to_win32_wide_path(path), 1, mut found, 0, .None, 0)
+    if search == INVALID_HANDLE { fail std.sys.io_of(std.sys.win32_error_to_errno(Kernel.last_error()), path) }
+    let _ = Kernel.find_close(search)
+    !(kind_of(found) is .Other)
+}
 
-    /// Blood's own does nothing on Windows. Fails with `.Denied` only if this user may add nothing to the folder.
+/// Changes the disk calls that don't do what `moves.blood` and `scan.blood` rely on.
+pub layer Files: std.sys.Fs needs { std.sys.Fs, std.os.Libc, Kernel } {
+    /// Blood's own does nothing on Windows, and on Linux it takes a disk that can't flush folders for one that did.
     fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
-        if std.os.target() is .Windows {
-            let path = std.sys.to_win32_wide_path(dir.to_str_lossy())
-            let error = ACCESS_DENIED
-            for right in ADDING {
-                let folder = Kernel.create_file(path, right, SHARE_ALL, .None, OPEN_EXISTING, BACKUP_SEMANTICS, 0)
-                error = if folder == INVALID_HANDLE { Kernel.last_error() } else {
-                    let failure = if Kernel.flush_file(folder) != 0 { 0 } else { Kernel.last_error() }
-                    let _ = Kernel.close(folder)
-                    // The disk has no such flush. The same counts as done on other systems.
-                    if failure != 0 && std.os.full_sync_unsupported(std.sys.win32_error_to_errno(failure)) { return }
-                    if failure == ACCESS_DENIED { fail std.sys.io_of(std.os.EIO, dir.display_safe()) }
-                    failure
-                }
-                if error != ACCESS_DENIED { break }
+        let path = dir.to_str_lossy()
+        if !(std.os.target() is .Windows) {
+            try {
+                let folder = std.os.open(path, std.os.O_RDONLY | std.os.o_directory(), 0)?
+                defer std.os.close_quiet(move folder)
+                std.os.sync(folder)?
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, path),
             }
-            if error == 0 { return }
-            let code = std.sys.win32_error_to_errno(error)
-            // Blood says the same about a folder that another program keeps for itself.
-            fail std.sys.io_of(if code == std.os.EACCES && error != ACCESS_DENIED { std.os.EBUSY } else { code }, dir.display_safe())
-        } else { std.sys.Fs.sync_dir_os(dir)? }
+            return
+        }
+        let error = ACCESS_DENIED
+        for right in ADDING {
+            let folder = Kernel.create_file(std.sys.to_win32_wide_path(path), right, SHARE_ALL, .None, OPEN_EXISTING, BACKUP_SEMANTICS, 0)
+            error = if folder == INVALID_HANDLE { Kernel.last_error() } else {
+                let failure = if Kernel.flush_file(folder) != 0 { 0 } else { Kernel.last_error() }
+                let _ = Kernel.close(folder)
+                failure
+            }
+            if error != ACCESS_DENIED { break }
+        }
+        if error != 0 { fail std.sys.io_of(std.sys.win32_error_to_errno(error), path) }
     }
 
     /// The path as the disk spells it, so that `c:\photos` and `C:\Photos` are one library.
@@ -116,7 +158,7 @@ pub layer Files: std.sys.Fs needs { std.sys.Fs, std.os.Libc, Kernel } {
     fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } {
         if std.os.target() is .Windows {
             let out = std.os.DirListing { entries: [], invalid: [] }
-            let found = Found { attributes: 0, times: [0; 6], size: [0; 2], tag: 0, reserved: 0, name: [0; 260], short_name: [0; 14] }
+            let found = NOTHING
             let search = Kernel.find_first(std.sys.to_win32_wide_path(std.path.join(dir, "*")), 1, mut found, 0, .None, 2)
             if search == INVALID_HANDLE {
                 let error = Kernel.last_error()
@@ -139,6 +181,11 @@ pub layer Files: std.sys.Fs needs { std.sys.Fs, std.os.Libc, Kernel } {
             out.entries.sort_by { a, b => a.name.cmp(b.name) }
             move out
         } else { std.sys.Fs.list_lossless(dir)? }
+    }
+    /// The contents, unless getting them could start a download. The answer is as fresh as it can be.
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if std.os.target() is .Windows && !is_here(path)? { fail std.sys.io(.WouldBlock, path) }
+        std.sys.Fs.read(path)?
     }
     ..
 }

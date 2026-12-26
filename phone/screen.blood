@@ -310,10 +310,15 @@ pub fn Model.trouble(mut m: Model, move problem: str) {
 pub fn Model.report(mut m: Model, settled: Settled) {
     m.busy = false
     let moved: u64 = 0
-    for h in settled.handled { if h.outcome is .Moved { moved += 1 } }
+    let unsure: u64 = 0
+    for h in settled.handled {
+        if h.outcome.is_there() { moved += 1 }
+        if h.outcome is .Unsure { unsure += 1 }
+    }
     let left = settled.handled.len() - moved
     m.said = if moved == 0 { "Nothing was moved." } else if m.is_undo { "Put ${count_of(moved)} back." } else { "Moved ${count_of(moved)} to ${top_of(m.folder)}/Clutter." }
     if moved > 0 && left > 0 { m.said = "${m.said} ${count_of(left)} had to stay." }
+    if unsure > 0 { m.said = "${m.said} ${count_of(unsure)} changed meanwhile." }
 }
 
 pub fn Model.approved(m: Model) -> u64 {

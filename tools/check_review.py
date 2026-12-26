@@ -237,18 +237,16 @@ with sync_playwright() as playwright:
         with (library / "phone/Screenshot_0.png").open("rb"):
             sender = order_all(link, page)
             answer = json.loads(sender.stdout.read())
-            check(answer == {"moved": count - 2, "left": [{"path": "phone/Screenshot_0.png", "why": "Refused"}]}, f"wrong answer about an open photo: {answer}")
+            check(answer == {"moved": count - 2, "left": [{"path": "phone/Screenshot_0.png", "why": "Refused"}], "unsure": []}, f"wrong answer about an open photo: {answer}")
         interrupt(process, signal.SIGINT)
         process.wait(10)
         check(run("undo").returncode == 0 and tree() == before, "undo did not restore the folder after an open photo")
 
         # Nothing leaves a folder that cannot be flushed, because this user may not add anything to it or another
-        # program keeps it for itself. The first is no obstacle for the library while the folders for Clutter are there.
+        # program keeps it for itself.
         for protected in (on_windows.nothing_added, on_windows.held):
-            for folder in ("Screenshots/phone", "Copies/backup", "Copies/" + "/".join(deep.relative_to(library).parts)):
-                (library / "Clutter" / folder).mkdir(parents=True)
             process, link = start()
-            with protected(library / "phone"), on_windows.nothing_added(library):
+            with protected(library / "phone"):
                 answer = json.loads(order_all(link, page).stdout.read())
             stay = {name for name in before if name.startswith("phone/")} - {kept_path}
             check({left["path"]: left["why"] for left in answer["left"]} == dict.fromkeys(stay, "Refused") and answer["moved"] == count - 1 - len(stay), f"wrong answer about a protected folder: {answer}, not offered: {kept_path}")
@@ -256,7 +254,6 @@ with sync_playwright() as playwright:
             interrupt(process, signal.SIGINT)
             process.wait(10)
             check(run("undo").returncode == 0 and tree() == before, "undo did not restore the folder after a protected one")
-            shutil.rmtree(library / "Clutter", ignore_errors=True)
 
         # Clutter that leads somewhere else is refused.
         (base / "elsewhere").mkdir()
@@ -296,17 +293,31 @@ with sync_playwright() as playwright:
         found = tree()
         check({entry[0] for entry in found.values()} == {entry[0] for entry in before.values()}, f"attempt {attempt}: a file is missing")
         moved = sum(name.startswith("Clutter/") for name in found)
-        halfway += 0 < moved < count or len(found) > len(before)
-        process, _ = start()
-        interrupt(process, signal.SIGTERM)
-        process.wait(10)
-        recovered = sum(name.startswith("Clutter/") for name in tree())
-        check(recovered in (0, count) and len(tree()) == len(before), f"attempt {attempt}: left half done")
-        if recovered:
-            run("undo")
+        halfway += 0 < moved < count
+        check(len(found) == len(before), f"attempt {attempt}: a file has two names")
+        # Every other time, the undo comes without a start in between.
+        if attempt % 2:
+            process, _ = start()
+            interrupt(process, signal.SIGTERM)
+            process.wait(10)
+            check(tree() == found, f"attempt {attempt}: a restart moved something")
+        if moved:
+            check(run("undo").returncode == 0, f"attempt {attempt}: undo left something")
         check(tree() == before, f"attempt {attempt}: undo did not restore the folder")
     print(f"ended 40 times while moving, {halfway} of them halfway through a batch")
     check(halfway > 0, "never ended halfway, so this proved nothing")
+
+    if windows:
+        # A photo that went online-only after the scan is not read for the page. Marked by hand, it could be.
+        process, link = start()
+        shown = page.request.get(link).url
+        data = page.request.get(f"{shown}data").json()
+        picture = f"{shown}photo/{data['view']}/{data['offers'][0]['id']}"
+        check(page.request.get(picture).status == 200, "the page does not show a photo")
+        on_windows.mark(library / data["offers"][0]["path"], on_windows.OFFLINE)
+        check(page.request.get(picture).status == 404, "the page read a photo that is marked as online-only")
+        interrupt(process, signal.SIGINT)
+        process.wait(10)
     browser.close()
 
 if windows:

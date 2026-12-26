@@ -4,23 +4,16 @@ fn library_in(base: str) -> Library { Library { root: "$base/photos", records: "
 
 fn library() -> Library { library_in("") }
 
-/// Moves a file as `spleen.windows.Files` does: in one step, and never over another one.
-fn rename_once(from: std.path.OsPath, to: std.path.OsPath) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if std.sys.Fs.exists(to.to_str_lossy())? { fail std.sys.io(.Exists, to.display_safe()) }
-    std.sys.Fs.rename_os(from, to)?
-}
-
-layer Renames: std.sys.Fs needs { std.sys.Fs } {
-    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { rename_once(from, to)? }
-    ..
-}
-
-/// The way of moving that belongs to the system of the test.
-layer AsHere: std.sys.Fs needs { std.sys.Fs } {
-    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
-        if std.os.target() is .Windows { rename_once(from, to)? } else { std.sys.Fs.link_os(from, to)? }
+/// `spleen.system.RealNames` on a simulated disk. No step of another program comes in between.
+layer SimNames: spleen.system.Names needs { std.sys.Fs } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if look(to)? is .Some(_) { fail std.sys.io(.Exists, to) }
+        std.sys.Fs.rename(from, to)?
     }
-    ..
+    fn remove_folder(path: str) fails { std.sys.IoError } {
+        if !std.sys.Fs.list(path)?.is_empty() { fail std.sys.io(.NotEmpty, path) }
+        std.sys.Fs.remove(path)?
+    }
 }
 
 fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -73,6 +66,9 @@ const BEFORE: [str; 5] = [
     "trip/keep.jpg=bystander",
 ]
 
+/// What an earlier batch brought there. No undo in the tests below is about it.
+const EARLIER: str = "Clutter/Copies/earlier.jpg=oldest"
+
 const AFTER: [str; 5] = [
     "Clutter/Copies/a (2).jpg=one",
     "Clutter/Copies/a.jpg=older clutter",
@@ -102,7 +98,7 @@ fn holds_all(l: Library, texts: Vec<str>) -> bool needs { std.sys.Fs } fails { s
 
 fn as_io(move what: str) -> std.sys.IoError { std.sys.IoError { kind: .Invalid, path: what } }
 
-fn try_apply(l: Library) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn try_apply(l: Library) needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
     try {
         let _ = l.apply(plan_all(l, ["a.jpg", "trip/day 1/b.jpg", "trip/c.jpg"])?)?
     } catch {
@@ -111,7 +107,9 @@ fn try_apply(l: Library) needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
-fn try_undo(l: Library) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Undoes the newest batch, unless only the earlier one is left. A real undo cannot know that one is meant.
+fn try_undo(l: Library) needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
+    if newest_number(l)? < 2 { return }
     try {
         let _ = l.undo()?
     } catch {
@@ -122,33 +120,57 @@ fn try_undo(l: Library) needs { std.sys.Fs } fails { std.sys.IoError } {
 
 fn try_recover(l: Library) needs { std.sys.Fs } fails { std.sys.IoError } {
     try {
-        l.recover()?
+        let _ = l.recover()?
     } catch {
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
         _ => fail as_io("recover"),
     }
 }
 
-/// What has to hold after the power fails at any moment: nothing is lost, a restart leaves the
-/// batch done or not started, and undo restores the folder.
-fn survives(l: Library) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    if !holds_all(l, ["one", "two", "three", "bystander", "older clutter"])? { return false }
+/// The same with an earlier batch, which has the number 1.
+fn set_up_later(l: Library) needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
+    put("${l.root}/earlier.jpg", "oldest")?
+    try { let _ = l.apply(plan_all(l, ["earlier.jpg"])?)? } catch { _ => fail as_io("earlier") }
+    set_up(l)?
+}
+
+/// Whether all is as `set_up_later` left it.
+fn is_back(l: Library) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let expected = [line.clone() for line in BEFORE]
+    expected.push(EARLIER.clone())
+    expected.sort()
+    is_tree(l, expected)? && newest_number(l)? == 1
+}
+
+/// The number of the newest batch, or 0.
+fn newest_number(l: Library) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let newest = try { l.newest()? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        _ => fail as_io("newest"),
+    }
+    if newest is .Some(found) { found.batch } else { 0 }
+}
+
+/// What has to hold after the power fails at any moment: nothing is lost, a restart moves nothing, and
+/// one undo restores the folder without touching the earlier batch.
+fn survives(l: Library) -> bool needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
+    if !holds_all(l, ["one", "two", "three", "bystander", "older clutter", "oldest"])? { return false }
+    let found = tree(l.root)?
     try_recover(l)?
-    if is_tree(l, BEFORE)? { return true }
-    if !is_tree(l, AFTER)? { return false }
+    if tree(l.root)? != found { return false }
     try_undo(l)?
-    is_tree(l, BEFORE)?
+    is_back(l)?
 }
 
 const PLACES: [str; 3] = ["a.jpg", "trip/day 1/b.jpg", "trip/c.jpg"]
 
 /// The same if a sync program puts other files at the names that are free after the restart. They stay,
 /// and undo brings the photos back once those names are free again.
-fn survives_newcomers(l: Library) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+fn survives_newcomers(l: Library) -> bool needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
     let free = [place.clone() for place in PLACES if !std.sys.Fs.exists("${l.root}/$place")?]
     for place in free { put("${l.root}/$place", "newcomer at $place")? }
     let texts = ["newcomer at $place" for place in free]
-    for text in ["one", "two", "three", "bystander", "older clutter"] { texts.push(text.clone()) }
+    for text in ["one", "two", "three", "bystander", "older clutter", "oldest"] { texts.push(text.clone()) }
     try_recover(l)?
     if !free.is_empty() {
         try_undo(l)?
@@ -158,26 +180,26 @@ fn survives_newcomers(l: Library) -> bool needs { std.sys.Fs } fails { std.sys.I
             std.sys.Fs.remove("${l.root}/$place")?
         }
         try_undo(l)?
-        return is_tree(l, BEFORE)?
+        return is_back(l)?
     }
     survives(l)?
 }
 
-layer ApplyCut: std.sim.CutSweepTarget needs { std.sys.Fs } {
-    fn setup() fails { std.sys.IoError } { set_up(library())? }
+layer ApplyCut: std.sim.CutSweepTarget needs { std.sys.Fs, spleen.system.Names } {
+    fn setup() fails { std.sys.IoError } { set_up_later(library())? }
     fn run() fails { std.sys.IoError } { try_apply(library())? }
     fn verify() -> bool fails { std.sys.IoError } { survives(library())? }
 }
 
-layer ApplyCutThenNewcomers: std.sim.CutSweepTarget needs { std.sys.Fs } {
-    fn setup() fails { std.sys.IoError } { set_up(library())? }
+layer ApplyCutThenNewcomers: std.sim.CutSweepTarget needs { std.sys.Fs, spleen.system.Names } {
+    fn setup() fails { std.sys.IoError } { set_up_later(library())? }
     fn run() fails { std.sys.IoError } { try_apply(library())? }
     fn verify() -> bool fails { std.sys.IoError } { survives_newcomers(library())? }
 }
 
-layer UndoCut: std.sim.CutSweepTarget needs { std.sys.Fs } {
+layer UndoCut: std.sim.CutSweepTarget needs { std.sys.Fs, spleen.system.Names } {
     fn setup() fails { std.sys.IoError } {
-        set_up(library())?
+        set_up_later(library())?
         try_apply(library())?
     }
     fn run() fails { std.sys.IoError } { try_undo(library())? }
@@ -191,47 +213,38 @@ fn holds(sweep: std.sim.CutSweep) needs { std.test.Asserts } {
     assert sweep.first_bad() == (0, false)
 }
 
-test "no power cut while applying loses a file or leaves a half-done batch" {
-    holds(provide { std.sim.SimDisk, std.sys.SimFs, AsHere, ApplyCut } { std.sim.sim_fs_cut_sweep()? })
+test "no power cut while applying loses a file or its way back" {
+    holds(provide { std.sim.SimDisk, std.sys.SimFs, SimNames, ApplyCut } { std.sim.sim_fs_cut_sweep()? })
 }
 
-test "no power cut while undoing loses a file or leaves a half-done batch" {
-    holds(provide { std.sim.SimDisk, std.sys.SimFs, AsHere, UndoCut } { std.sim.sim_fs_cut_sweep()? })
-}
-
-test "no power cut while applying in single steps, as on Windows, does either" {
-    holds(provide { std.sim.SimDisk, std.sys.SimFs, AsHere, Renames, ApplyCut } { std.sim.sim_fs_cut_sweep()? })
-}
-
-test "no power cut while undoing in single steps, as on Windows, does either" {
-    holds(provide { std.sim.SimDisk, std.sys.SimFs, AsHere, Renames, UndoCut } { std.sim.sim_fs_cut_sweep()? })
+test "no power cut while undoing loses a file or its way back" {
+    holds(provide { std.sim.SimDisk, std.sys.SimFs, SimNames, UndoCut } { std.sim.sim_fs_cut_sweep()? })
 }
 
 test "other files at the old names after a power cut stay, and undo still knows the photos" {
-    holds(provide { std.sim.SimDisk, std.sys.SimFs, AsHere, ApplyCutThenNewcomers } { std.sim.sim_fs_cut_sweep()? })
-    holds(provide { std.sim.SimDisk, std.sys.SimFs, AsHere, Renames, ApplyCutThenNewcomers } { std.sim.sim_fs_cut_sweep()? })
+    holds(provide { std.sim.SimDisk, std.sys.SimFs, SimNames, ApplyCutThenNewcomers } { std.sim.sim_fs_cut_sweep()? })
 }
 
 /// Runs `step`, cutting the power before change number `at` to the disk, and restarts. Says whether
 /// the step got that far.
-fn cut_during(undoing: bool, recovering: bool, at: u64, seed: u64) -> bool needs { std.sim.Disk, std.sys.Fs } fails { std.sys.IoError } {
+fn cut_during(undoing: bool, recovering: bool, at: u64, seed: u64) -> bool needs { std.sim.Disk, std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
     let _ = std.sim.Disk.run(.Cut { at, before: true })?
     let _ = try {
-        if recovering { try_recover(library())? } else if undoing { try_undo(library())? } else { try_apply(library())? }
+        if undoing { try_undo(library())? } else if recovering { try_recover(library())? } else { try_apply(library())? }
     }
     let was_cut = std.sim.Disk.run(.CutState)? is .Cut { hit: true, .. }
     let _ = std.sim.Disk.run(.CutCrash { seed })?
     was_cut
 }
 
-fn survives_two_cuts(undoing: bool) -> u64 needs { std.sim.Disk, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+fn survives_two_cuts(undoing: bool) -> u64 needs { std.sim.Disk, std.sys.Fs, spleen.system.Names, std.test.Asserts } fails { std.sys.IoError } {
     let checks: u64 = 0
     let first: u64 = 1
     loop {
         let second: u64 = 1
         loop {
             let _ = std.sim.Disk.run(.Reset)?
-            set_up(library())?
+            set_up_later(library())?
             if undoing { try_apply(library())? }
             if !cut_during(undoing, false, first, first + second)? { return checks }
             let was_cut = cut_during(undoing, true, second, first * second)?
@@ -245,13 +258,9 @@ fn survives_two_cuts(undoing: bool) -> u64 needs { std.sim.Disk, std.sys.Fs, std
 }
 
 test "a second power cut while recovering from the first loses nothing" {
-    provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
-        assert survives_two_cuts(false)? > 200
-        assert survives_two_cuts(true)? > 200
-        provide { Renames } {
-            assert survives_two_cuts(false)? > 200
-            assert survives_two_cuts(true)? > 200
-        }
+    provide { std.sim.SimDisk, std.sys.SimFs, SimNames } {
+        assert survives_two_cuts(false)? > 100
+        assert survives_two_cuts(true)? > 100
     }
 }
 
@@ -286,13 +295,13 @@ fn interfere(l: Library, mut random: std.Tape, round: u64) needs { std.sys.Fs } 
 test "whatever else happens to the folder, no step loses or changes a file" {
     for seed in 0..2000u64 {
         let random = std.tape.fresh(seed)
-        provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
+        provide { std.sim.SimDisk, std.sys.SimFs, SimNames } {
             let l = library()
             set_up(l)?
             let planned = plan_all(l, ["a.jpg", "trip/day 1/b.jpg", "trip/c.jpg"])?
             for round in 0..random.pick(4) { interfere(l, mut random, round) }
             let before = contents(l)?
-            let handled = l.apply(move planned)?
+            let handled = l.apply(planned)?
             if handled.len() != 3 || contents(l)? != before { std.test.fail_msg("apply, seed $seed") }
             for round in 10..10 + random.pick(4) { interfere(l, mut random, round) }
             before = contents(l)?
@@ -309,10 +318,142 @@ fn has_no_records(l: Library) -> bool needs { std.sys.Fs } fails { std.sys.IoErr
     entries.len() == 1 && entries[0].name == "lock"
 }
 
+/// Something that happens before each step of Spleen.
+shareable service Intruder { fn act() fails { std.sys.IoError }; }
+
+/// Another program that acts right before step number `at`: it takes the file at `place` elsewhere and, if it
+/// `replaces`, puts its own there. From step `end` on, Spleen has been killed.
+layer Outsider(at: u64, end: u64, place: str, replaces: bool): Intruder needs { std.sys.Fs } {
+    let steps: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn act() fails { std.sys.IoError } {
+        let step = steps.fetch_add(1, .Relaxed) + 1
+        if step == at {
+            let _ = try std.sys.Fs.rename(place, "/photos/taken away.jpg")
+            if replaces { put(place, "foreign")? }
+            // Tells the test that there are this many steps.
+            std.sys.write_text("/reached", "")?
+        }
+        if step >= end { fail std.sys.io_of(std.os.EIO, "killed") }
+    }
+}
+
+layer Nobody: Intruder { fn act() {} }
+
+layer WatchedNames: spleen.system.Names needs { spleen.system.Names, Intruder } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        Intruder.act()?
+        spleen.system.Names.rename(from, to)?
+    }
+    fn remove_folder(path: str) fails { std.sys.IoError } {
+        Intruder.act()?
+        spleen.system.Names.remove_folder(path)?
+    }
+}
+
+layer WatchedFs: std.sys.Fs needs { std.sys.Fs, Intruder } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        Intruder.act()?
+        std.sys.Fs.stat(path)?
+    }
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        Intruder.act()?
+        std.sys.Fs.list(dir)?
+    }
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } {
+        Intruder.act()?
+        std.sys.Fs.create_dir_mode(path, mode)?
+    }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        Intruder.act()?
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        Intruder.act()?
+        std.sys.Fs.rename_os(from, to)?
+    }
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
+        Intruder.act()?
+        std.sys.Fs.sync_dir_os(dir)?
+    }
+    fn remove(path: str) fails { std.sys.IoError } {
+        Intruder.act()?
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+/// Whether undo knows every file in Clutter that wasn't there before, apart from what `outsider` put there itself.
+fn knows_all(l: Library, outsider: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let known: Set<str> = Set.new<str>()
+    let numbers = if look(l.records)? is .None { [] } else { l.numbers()? }
+    for number in numbers { for e in l.load(number)?.entries { let _ = known.insert(e.clutter.clone()) } }
+    for line in tree(l.root)? {
+        let path = line[0..line.find("=") ?? line.len()].clone()
+        if path.starts_with("Clutter/") && path != "Clutter/Copies/a.jpg" && path != outsider && !known.contains(path) { return false }
+    }
+    true
+}
+
+/// One photo moves, or comes back, with every pair of a step for the other program and a later one for the kill.
+fn withstands(undoing: bool) -> u64 needs { std.sim.Disk, std.sys.Fs, spleen.system.Names, Intruder, std.test.Asserts } fails { std.sys.IoError, Problem, NotFound } {
+    let runs: u64 = 0
+    for place in ["trip/c.jpg", "Clutter/Copies/trip/c.jpg"] {
+        for replaces in [false, true] {
+            let at: u64 = 1
+            loop {
+                let end = at
+                let is_over = false
+                // One run to the end, then one for each moment of the kill, until it comes too late.
+                loop {
+                    let what = "undoing $undoing, $place replaced $replaces before step $at, killed at $end"
+                    let _ = std.sim.Disk.run(.Reset)?
+                    let l = library()
+                    put("${l.root}/trip/c.jpg", "three")?
+                    put("${l.root}/Clutter/Copies/a.jpg", "older clutter")?
+                    if undoing { let _ = l.apply(plan_all(l, ["trip/c.jpg"])?)? }
+                    let planned = if undoing { [] } else { plan_all(l, ["trip/c.jpg"])? }
+                    let before = contents(l)?
+                    let was_killed = provide { Outsider(at, end, "${l.root}/$place", replaces) } {
+                        provide { WatchedNames, WatchedFs } {
+                            let done: Option<Vec<Handled>> = if undoing { try l.undo() } else { try l.apply(planned) }
+                            done is .None
+                        }
+                    }
+                    if replaces && holds_all(l, ["foreign"])? { before.push("=foreign") }
+                    before.sort()
+                    if contents(l)? != before || !knows_all(l, place)? { std.test.fail_msg(what) }
+                    let _ = l.recover()?
+                    if contents(l)? != before || !knows_all(l, place)? { std.test.fail_msg("$what, then recovered") }
+                    let _: Option<Vec<Handled>> = try l.undo()
+                    if contents(l)? != before || !knows_all(l, place)? { std.test.fail_msg("$what, then undone") }
+                    runs += 1
+                    if !was_killed {
+                        is_over = !std.sys.Fs.exists("/reached")?
+                        break
+                    }
+                    end += 1
+                }
+                if is_over { break }
+                at += 1
+            }
+        }
+    }
+    runs
+}
+
+test "whatever another program does during a move, and wherever Spleen is killed, no file is lost or forgotten" {
+    provide { std.sim.SimDisk, std.sys.SimFs, SimNames, Nobody } { assert withstands(false)? > 500 }
+}
+
+test "whatever another program does during an undo, and wherever Spleen is killed, no file is lost or forgotten" {
+    provide { std.sim.SimDisk, std.sys.SimFs, SimNames, Nobody } { assert withstands(true)? > 500 }
+}
+
 fn outcomes(handled: Vec<Handled>) -> Vec<Outcome> { [h.outcome for h in handled] }
 
 test "on the real disk, applying and undoing leaves the folder as it was" {
-    provide { std.sys.Host, std.os.Libc, spleen.windows.Kernel, spleen.windows.Files } {
+    provide { std.sys.Host, std.os.Libc, spleen.system.Kernel, spleen.system.Renaming, spleen.system.RealNames, spleen.system.Files } {
         let base = std.r#test.TempDir.with_prefix("spleen")?
         defer std.r#test.TempDir.close_quiet(move base)
         let l = library_in(base.path())
@@ -330,10 +471,10 @@ test "on the real disk, applying and undoing leaves the folder as it was" {
     }
 }
 
-test "a Clutter folder that is a symbolic link is refused, wherever it leads" {
+test "a folder that is a symbolic link is refused, wherever it leads" {
     // Windows makes symbolic links only for administrators. `tools/check_review.py` tries its own kind of link there.
     if std.os.target() is .Windows { return }
-    provide { std.sys.Host, std.os.Libc, spleen.windows.Kernel, spleen.windows.Files } {
+    provide { std.sys.Host, std.os.Libc, spleen.system.Kernel, spleen.system.Renaming, spleen.system.RealNames, spleen.system.Files } {
         for target in [".", "../elsewhere"] {
             let base = std.r#test.TempDir.with_prefix("spleen")?
             defer std.r#test.TempDir.close_quiet(move base)
@@ -342,33 +483,50 @@ test "a Clutter folder that is a symbolic link is refused, wherever it leads" {
             put("${base.path()}/elsewhere/Copies/x.jpg", "other")?
             let planned = plan_all(l, ["Copies/a.jpg"])?
             std.sys.Fs.symlink(target, "${l.root}/Clutter")?
-            assert outcomes(l.apply(move planned)?) == [.Refused]
+            assert outcomes(l.apply(planned)?) == [.Refused]
             assert tree(l.root)? == ["Clutter is special", "Copies/a.jpg=one"]
+            assert tree("${base.path()}/elsewhere")? == ["Copies/x.jpg=other"]
+            std.sys.Fs.remove("${l.root}/Clutter")?
+            assert outcomes(l.apply(planned)?) == [.Moved]
+            std.sys.Fs.remove("${l.root}/Copies")?
+            std.sys.Fs.symlink("../elsewhere", "${l.root}/Copies")?
+            assert outcomes(l.undo()?) == [.Taken]
             assert tree("${base.path()}/elsewhere")? == ["Copies/x.jpg=other"]
         }
     }
 }
 
-layer NoHardLinks: std.sys.Fs needs { std.sys.Fs } {
-    fn link_os(_from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { fail std.sys.io(.Denied, to.display_safe()) }
-    ..
+/// A disk that cannot rename without replacing, such as NFS, and on which no empty folder can be removed.
+layer Clumsy(removes: bool): spleen.system.Names needs { std.sys.Fs } {
+    fn rename(_from: str, to: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, to) }
+    fn remove_folder(path: str) fails { std.sys.IoError } {
+        if !removes { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.remove(path)?
+    }
 }
 
-/// A disk that cannot flush the folder at `path`.
+/// A disk that cannot flush the folder at `path`, and never removes a file there.
 layer Unflushable(path: str): std.sys.Fs needs { std.sys.Fs } {
     fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
-        if dir.display_safe() == path { fail std.sys.io_of(std.os.EMFILE, path) }
+        if dir.display_safe() == path { fail std.sys.io_of(std.os.ENOTSUP, path) }
         std.sys.Fs.sync_dir_os(dir)?
+    }
+    fn remove(place: str) fails { std.sys.IoError } {
+        if place.starts_with(path) { fail std.sys.io_of(std.os.EIO, place) }
+        std.sys.Fs.remove(place)?
     }
     ..
 }
 
-test "nothing moves without a record on the disk, or out of a folder that cannot be flushed" {
-    provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
+test "nothing moves without a record on the disk, then or later, or out of a folder that cannot be flushed" {
+    provide { std.sim.SimDisk, std.sys.SimFs, SimNames } {
         let l = library()
         set_up(l)?
         let failed = try { provide { Unflushable(l.records) } { try_apply(l)? }; false } catch { std.sys.IoError { .. } => true }
         assert failed
+        // The record could not even be taken back.
+        assert l.newest()? is .Some(_)
+        assert outcomes(l.recover()?) == [.Refused, .Refused, .Refused]
         assert is_tree(l, BEFORE)?
         assert l.newest()? is .None
         provide { Unflushable("${l.root}/trip") } {
@@ -378,12 +536,15 @@ test "nothing moves without a record on the disk, or out of a folder that cannot
     }
 }
 
-test "without hard links nothing moves" {
-    provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
+test "a disk that cannot rename safely moves nothing, and folders that cannot be removed stop nothing" {
+    provide { std.sim.SimDisk, std.sys.SimFs, SimNames } {
         let l = library()
         set_up(l)?
-        provide { NoHardLinks } {
-            assert outcomes(l.apply(plan_all(l, ["a.jpg", "trip/c.jpg"])?)?) == [.Refused, .Refused]
+        for removes in [false, true] {
+            provide { Clumsy(removes) } {
+                assert outcomes(l.apply(plan_all(l, ["a.jpg", "trip/c.jpg"])?)?) == [.Unsupported, .Unsupported]
+            }
+            assert std.sys.Fs.exists("${l.root}/Clutter/Copies/trip")? != removes
         }
         assert is_tree(l, BEFORE)?
         assert has_no_records(l)?
@@ -391,7 +552,7 @@ test "without hard links nothing moves" {
 }
 
 test "a second Spleen on the same library is turned away" {
-    provide { std.sys.Host, std.os.Libc, spleen.windows.Kernel, spleen.windows.Files } {
+    provide { std.sys.Host, std.os.Libc, spleen.system.Kernel, spleen.system.Renaming, spleen.system.RealNames, spleen.system.Files } {
         let base = std.r#test.TempDir.with_prefix("spleen")?
         defer std.r#test.TempDir.close_quiet(move base)
         let l = library_in(base.path())
@@ -407,25 +568,28 @@ test "a second Spleen on the same library is turned away" {
 }
 
 test "a record that points outside the library is not followed" {
-    provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
+    provide { std.sim.SimDisk, std.sys.SimFs, SimNames } {
         let l = library()
         set_up(l)?
         put("/secret.txt", "private")?
         for place in ["../secret.txt", "/secret.txt", "trip/../../secret.txt", ""] {
-            let bad = Batch { stage: .Applying, transfers: [Transfer { from: place.clone(), to: "Clutter/x", inode: 1, bytes: 7, modified_ns: 0 }] }
+            let bad = Batch {
+                stage: .Going, folder: l.folder()?, left: []
+                entries: [Entry { home: place.clone(), clutter: "Clutter/x", file: Identity { number: Number { disk: 0, low: 1, high: 0 }, bytes: 7, modified_ns: 0 } }]
+            }
             put("${l.records}/1.json", std.json.encode(bad))?
-            let damaged = try { l.recover()?; false } catch { Problem.Damaged { .. } => true, _ => false }
+            let damaged = try { let _ = l.recover()?; false } catch { Problem.Damaged { .. } => true, _ => false }
             assert damaged
         }
         put("${l.records}/1.json", "{ half a rec")?
-        let damaged = try { l.recover()?; false } catch { Problem.Damaged { .. } => true, _ => false }
+        let damaged = try { let _ = l.recover()?; false } catch { Problem.Damaged { .. } => true, _ => false }
         assert damaged
         assert std.sys.Fs.read_text("/secret.txt")? == "private"
         assert is_tree(l, BEFORE)?
     }
 }
 
-/// A disk that has numbers for folders, but not for files.
+/// A disk that has no numbers for files at the moment.
 layer NoFileNumbers: std.sys.Fs needs { std.sys.Fs } {
     fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
         let st = std.sys.Fs.stat(path)?
@@ -435,8 +599,18 @@ layer NoFileNumbers: std.sys.Fs needs { std.sys.Fs } {
     ..
 }
 
+/// The same disk after a restart, under another number.
+layer Restarted: std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        let st = std.sys.Fs.stat(path)?
+        st.dev += 1
+        st
+    }
+    ..
+}
+
 test "undo returns edited files and keeps those whose old name is taken for another try" {
-    provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
+    provide { std.sim.SimDisk, std.sys.SimFs, SimNames } {
         let l = library()
         set_up(l)?
         let _ = l.apply(plan_all(l, ["a.jpg", "trip/c.jpg"])?)?
@@ -444,80 +618,75 @@ test "undo returns edited files and keeps those whose old name is taken for anot
         put("${l.root}/a.jpg", "a new photo")?
         let unsure = provide { NoFileNumbers } { l.undo()? }
         assert holds_all(l, ["one", "a new photo", "three, edited", "two", "bystander", "older clutter"])?
-        assert outcomes(unsure) == [.Taken, .Refused]
-        assert outcomes(l.undo()?) == [.Taken, .Moved]
+        assert outcomes(unsure) == [.Taken, .Unsure]
+        assert outcomes(l.undo()?) == [.Taken]
         assert std.sys.Fs.read_text("${l.root}/trip/c.jpg")? == "three, edited"
         assert std.sys.Fs.read_text("${l.root}/a.jpg")? == "a new photo"
         std.sys.Fs.remove("${l.root}/a.jpg")?
         assert outcomes(l.undo()?) == [.Moved]
         assert std.sys.Fs.read_text("${l.root}/a.jpg")? == "one"
 
-        // A photo that was moved just before a crash and then edited is still known, whatever has its old name.
+        // What a crash left unclear stays known: the photo is sure to be in Clutter, even after a restart, until it
+        // is edited or the disk gives no numbers.
         let moved = plan_all(l, ["trip/c.jpg"])?
+        let target = "${l.root}/${moved[0].to}"
+        let interrupted = Batch { stage: .Going, folder: l.folder()?, left: [], entries: [Entry { home: "trip/c.jpg", clutter: moved[0].to.clone(), file: l.ready(moved[0])? }] }
         std.sys.Fs.make_dir_all("${l.root}/Clutter/Copies/trip")?
-        std.sys.Fs.rename("${l.root}/trip/c.jpg", "${l.root}/${moved[0].target()}")?
-        let file = std.sys.Fs.open("${l.root}/${moved[0].target()}", .Append)?
+        std.sys.Fs.rename("${l.root}/trip/c.jpg", target)?
+        put("${l.records}/1.json", std.json.encode(interrupted))?
+        std.sys.Fs.rename(target, "/elsewhere.jpg")?
+        assert outcomes(l.recover()?) == [.Missing]
+        std.sys.Fs.rename("/elsewhere.jpg", target)?
+        assert l.newest()? is .Some(missing) && missing.files == 1
+        put("${l.root}/trip/c.jpg", "newcomer")?
+        put("${l.records}/1.json", std.json.encode(interrupted))?
+        assert outcomes(provide { Restarted } { l.recover()? }) == [.Moved]
+        put("${l.records}/1.json", std.json.encode(interrupted))?
+        assert outcomes(provide { NoFileNumbers } { l.recover()? }) == [.Unsure]
+        put("${l.records}/1.json", std.json.encode(interrupted))?
+        let file = std.sys.Fs.open(target, .Append)?
         defer std.sys.Fs.close_quiet(move file)
         std.sys.Fs.write_all(file, " twice")?
-        put("${l.root}/trip/c.jpg", "newcomer")?
-        put("${l.records}/1.json", std.json.encode(Batch { stage: .Applying, transfers: move moved }))?
-        l.recover()?
+        assert outcomes(l.recover()?) == [.Unsure]
         assert l.newest()? is .Some(kept) && kept.files == 1
-        assert holds_all(l, ["three, edited twice", "newcomer"])?
+        assert outcomes(l.undo()?) == [.Taken]
+        std.sys.Fs.remove("${l.root}/trip/c.jpg")?
+        assert outcomes(l.undo()?) == [.Unsure]
+        assert std.sys.Fs.read_text("${l.root}/trip/c.jpg")? == "three, edited twice"
+
+        // Once it is gone from Clutter, another file at its old place is not taken for it.
+        let _ = l.apply(plan_all(l, ["trip/c.jpg"])?)?
+        std.sys.Fs.remove(target)?
+        put("${l.root}/trip/c.jpg", "newcomer")?
+        assert outcomes(l.undo()?) == [.Missing]
+        assert l.newest()? is .None
     }
 }
 
 test "a file that changed since it was approved stays where it is" {
-    provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
+    provide { std.sim.SimDisk, std.sys.SimFs, SimNames } {
         let l = library()
         set_up(l)?
         let planned = plan_all(l, ["a.jpg", "trip/c.jpg"])?
         put("${l.root}/a.jpg", "one, edited")?
         std.sys.Fs.remove("${l.root}/trip/c.jpg")?
-        assert outcomes(l.apply(move planned)?) == [.Changed, .Missing]
+        assert outcomes(l.apply(planned)?) == [.Changed, .Missing]
         assert std.sys.Fs.read_text("${l.root}/a.jpg")? == "one, edited"
         assert has_no_records(l)?
     }
 }
 
-/// Another program that acts between the new names being flushed and the old ones being removed.
-layer Meddler(replaces: bool): std.sys.Fs needs { std.sys.Fs } {
-    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
-        std.sys.Fs.sync_dir_os(dir)?
-        let target = "/photos/Clutter/Copies/a (2).jpg"
-        if dir.display_safe().ends_with("Clutter/Copies") && std.sys.Fs.exists(target)? {
-            if replaces { std.sys.write_text(target, "something else")? } else { std.sys.Fs.remove(target)? }
-        }
-    }
-    ..
-}
-
-test "the old name stays if the new one vanishes or is replaced halfway" {
-    // On Windows there is no halfway.
-    if std.os.target() is .Windows { return }
-    for replaces in [false, true] {
-        provide { std.sim.SimDisk, std.sys.SimFs, AsHere } {
-            let l = library()
-            set_up(l)?
-            let planned = plan_all(l, ["a.jpg", "trip/c.jpg"])?
-            provide { Meddler(replaces) } { assert outcomes(l.apply(move planned)?) == [.Changed, .Moved] }
-            assert std.sys.Fs.read_text("${l.root}/a.jpg")? == "one"
-            assert std.sys.Fs.exists("${l.root}/Clutter/Copies/a (2).jpg")? == replaces
-        }
-    }
-}
-
 /// Moves the files like the phone's system would, but forgets `forgotten`.
-fn system_moves(l: Library, errands: Vec<Transfer>, forgotten: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    for t in errands {
-        if t.source() == forgotten { continue }
-        let to = "${l.root}/${t.target()}"
+fn system_moves(l: Library, errands: Vec<(str, str)>, forgotten: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for (from, target) in errands {
+        if from == forgotten { continue }
+        let to = "${l.root}/$target"
         std.sys.Fs.make_dir_all(std.path.parent(to) ?? "/")?
-        std.sys.Fs.rename("${l.root}/${t.source()}", to)?
+        std.sys.Fs.rename("${l.root}/$from", to)?
     }
 }
 
-fn try_handing_over(l: Library, forgotten: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn try_handing_over(l: Library, forgotten: str) needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
     try {
         system_moves(l, l.hand_over(plan_all(l, ["a.jpg", "trip/day 1/b.jpg", "trip/c.jpg"])?)?, forgotten)?
         let _ = l.settle()?
@@ -527,7 +696,7 @@ fn try_handing_over(l: Library, forgotten: str) needs { std.sys.Fs } fails { std
     }
 }
 
-fn try_handing_back(l: Library, forgotten: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn try_handing_back(l: Library, forgotten: str) needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
     try {
         let .Some(newest) = l.newest()? else { return }
         system_moves(l, l.hand_back(newest.batch)?, forgotten)?
@@ -539,20 +708,20 @@ fn try_handing_back(l: Library, forgotten: str) needs { std.sys.Fs } fails { std
 }
 
 /// After a power cut at any moment, whatever the system did move can be put back.
-fn returns(l: Library) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+fn returns(l: Library) -> bool needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
     if !holds_all(l, ["one", "two", "three", "bystander", "older clutter"])? { return false }
     try_recover(l)?
     try_handing_back(l, "")?
     is_tree(l, BEFORE)?
 }
 
-layer HandOverCut: std.sim.CutSweepTarget needs { std.sys.Fs } {
+layer HandOverCut: std.sim.CutSweepTarget needs { std.sys.Fs, spleen.system.Names } {
     fn setup() fails { std.sys.IoError } { set_up(library())? }
     fn run() fails { std.sys.IoError } { try_handing_over(library(), "")? }
     fn verify() -> bool fails { std.sys.IoError } { returns(library())? }
 }
 
-layer HandBackCut: std.sim.CutSweepTarget needs { std.sys.Fs } {
+layer HandBackCut: std.sim.CutSweepTarget needs { std.sys.Fs, spleen.system.Names } {
     fn setup() fails { std.sys.IoError } {
         set_up(library())?
         try_handing_over(library(), "trip/c.jpg")?
@@ -562,41 +731,43 @@ layer HandBackCut: std.sim.CutSweepTarget needs { std.sys.Fs } {
 }
 
 test "no power cut makes Spleen forget what the system moved" {
-    let over = provide { std.sim.SimDisk, std.sys.SimFs, AsHere, HandOverCut } { std.sim.sim_fs_cut_sweep()? }
+    let over = provide { std.sim.SimDisk, std.sys.SimFs, SimNames, HandOverCut } { std.sim.sim_fs_cut_sweep()? }
     assert over.edges() > 5
     assert over.passed()
     assert over.first_bad() == (0, false)
-    let back = provide { std.sim.SimDisk, std.sys.SimFs, AsHere, HandBackCut } { std.sim.sim_fs_cut_sweep()? }
+    let back = provide { std.sim.SimDisk, std.sys.SimFs, SimNames, HandBackCut } { std.sim.sim_fs_cut_sweep()? }
     assert back.edges() > 5
     assert back.passed()
     assert back.first_bad() == (0, false)
 }
 
 test "files that the system leaves alone are reported and stay out of the undo" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, SimNames } {
         let l = library()
         set_up(l)?
         let planned = plan_all(l, ["a.jpg", "trip/day 1/b.jpg", "trip/c.jpg"])?
         put("${l.root}/trip/day 1/b.jpg", "edited since")?
-        let ready = l.hand_over(move planned)?
-        assert [t.source() for t in ready] == ["a.jpg", "trip/c.jpg"]
+        let ready = l.hand_over(planned)?
+        assert [from.clone() for (from, _) in ready] == ["a.jpg", "trip/c.jpg"]
         system_moves(l, ready, "trip/c.jpg")?
-        assert [h.outcome for h in l.settle()?] == [Outcome.Moved, .Changed, .Refused]
+        // An app edits the photo where it is now, before Spleen looks.
+        std.sys.write_text("${l.root}/Clutter/Copies/a (2).jpg", "one, edited")?
+        assert outcomes(l.settle()?) == [.Changed, .Unsure, .Refused]
         assert l.newest()? is .Some(rest) && rest.files == 1
 
         put("${l.root}/a.jpg", "newcomer")?
         assert l.hand_back(1)?.is_empty()
-        assert [h.outcome for h in l.settle()?] == [Outcome.Taken]
+        assert outcomes(l.settle()?) == [.Taken]
         std.sys.Fs.remove("${l.root}/a.jpg")?
         system_moves(l, l.hand_back(1)?, "")?
-        assert [h.outcome for h in l.settle()?] == [Outcome.Moved]
+        assert outcomes(l.settle()?) == [.Unsure]
         assert l.newest()? is .None
-        assert std.sys.Fs.read_text("${l.root}/a.jpg")? == "one"
+        assert std.sys.Fs.read_text("${l.root}/a.jpg")? == "one, edited"
     }
 }
 
 test "a request that the person turns down leaves no trace" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, SimNames } {
         let l = library()
         set_up(l)?
         assert l.hand_over(plan_all(l, ["a.jpg", "trip/c.jpg"])?)?.len() == 2

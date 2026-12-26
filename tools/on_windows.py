@@ -10,7 +10,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 READ_ONLY, HIDDEN, NORMAL = 0x1, 0x2, 0x80
-ONLY_ONLINE = 0x441000
+OFFLINE, ONLY_ONLINE = 0x1000, 0x441000
 
 
 class Registration(ctypes.Structure):

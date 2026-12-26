@@ -81,7 +81,7 @@ priv fn has_extension(name: str, among: [str]) -> bool {
     false
 }
 
-priv fn is_clutter(name: str) -> bool { spleen.windows.is_same_name(name, spleen.moves.CLUTTER) }
+priv fn is_clutter(name: str) -> bool { spleen.system.is_same_name(name, spleen.moves.CLUTTER) }
 
 /// Whether `found` is all that is in a Clutter folder made by Spleen.
 priv fn is_ours(found: [std.sys.DirEntry]) -> bool {
@@ -106,7 +106,7 @@ priv fn walk(root: str) -> Names needs { std.sys.Fs } {
         out.unreachable += found.invalid.len()
         for entry in found.entries {
             if entry.hidden || entry.name.starts_with(".") { continue }
-            if spleen.windows.is_ambiguous(entry.name) {
+            if spleen.system.is_ambiguous(entry.name) {
                 out.unreachable += 1
                 continue
             }
@@ -200,7 +200,7 @@ pub fn run(folder: str, top: str = "") -> Report needs { std.sys.Fs, std.sys.Env
 fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights, Stopped } {
     let (root, state) = places(folder)?
     let all = libraries(folder, top)?
-    for l in all { l.recover()? }
+    for l in all { recover(l)? }
     let known = remembered(state)?
     let names = walk(root)
     let photos: Vec<spleen.suggest.Seen> = []
@@ -299,7 +299,18 @@ needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience } fail
 /// The library in `folder`, for moving its files.
 pub fn library(folder: str) -> spleen.moves.Library needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
     let (root, state) = places(folder)?
-    spleen.moves.Library { root, records: std.path.join(state, "moves") }
+    spleen.moves.Library { root, records: std.path.join(state, "moves-2") }
+}
+
+/// Says what became of a move that was interrupted, if there was one.
+pub fn recover(l: spleen.moves.Library) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, spleen.moves.Problem } {
+    let handled = l.recover()?
+    if handled.is_empty() { return }
+    let moved = [h.path.clone() for h in handled if h.outcome.is_there()]
+    std.sys.Stdio.eprintln("The last move was interrupted: ${moved.len()} of ${handled.len()} photos are in ${spleen.moves.CLUTTER}. Undo puts them back.")
+    for h in handled {
+        if h.outcome is .Unsure { std.sys.Stdio.eprintln("Edited or replaced meanwhile: ${std.path.OsPath.from_str(h.path).display_safe()}") }
+    }
 }
 
 /// The libraries for moving photos out of `folder` when their Clutter goes to `top`, a folder further up. The
@@ -313,7 +324,7 @@ pub fn libraries(folder: str, top: str) -> Vec<spleen.moves.Library> needs { std
     if !own.root.starts_with("$root/") { return [own] }
     let within = own.root[root.len() + 1..own.root.len()].clone()
     let (_, state) = places(folder)?
-    [spleen.moves.Library { root, within, records: std.path.join(state, "moves-to-top") }, own]
+    [spleen.moves.Library { root, within, records: std.path.join(state, "moves-to-top-2") }, own]
 }
 
 /// The photos that are in `folder` now.

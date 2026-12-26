@@ -6,8 +6,9 @@ Package {
         Dep { name: "image", source: .Blood }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi {
-        symbols: ["CreateFileW", "FlushFileBuffers", "CloseHandle", "MoveFileExW", "FindFirstFileExW", "FindNextFileW", "FindClose", "GetLastError"]
+        symbols: ["renameat2", "CreateFileW", "FlushFileBuffers", "CloseHandle", "MoveFileExW", "RemoveDirectoryW", "FindFirstFileExW", "FindNextFileW", "FindClose", "GetLastError"]
         // Part of the program, because Windows doesn't come with VCRUNTIME140.dll.
         windows: Link { libs: ["libvcruntime"] }
     }

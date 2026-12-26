@@ -48,6 +48,14 @@ shareable extern service Turn { fn is_over() -> i32 = "spleen_is_over"; }
 /// Java ends a scan when the person chooses another folder.
 layer Impatient: spleen.scan.Patience needs { Turn } { fn is_over() -> bool { Turn.is_over() != 0 } }
 
+/// On a phone, only the system may move photos.
+layer NoMoves: spleen.system.Names needs { std.os.Libc } {
+    fn rename(_from: str, to: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, to) }
+    fn remove_folder(path: str) fails { std.sys.IoError } {
+        try { std.os.rmdir(path)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+    }
+}
+
 @derive(std.Json)
 priv struct Errand {
     from: str
@@ -138,8 +146,8 @@ priv fn last_used(chosen: str) -> Option<spleen.moves.Library> needs { std.sys.F
     .None
 }
 
-priv fn carry(chosen: str, l: spleen.moves.Library, transfers: Vec<spleen.moves.Transfer>) needs { Phone } {
-    let errands = [Errand { from: t.source(), to: t.target() } for t in transfers]
+priv fn carry(chosen: str, l: spleen.moves.Library, moves: Vec<(str, str)>) needs { Phone } {
+    let errands = [Errand { from: from.clone(), to: to.clone() } for (from, to) in moves]
     let base = if l.within.is_empty() { chosen.clone() } else { spleen.phone.top_of(chosen) }
     Phone.tell(CARRY, std.json.encode(Order { folder: chosen.clone(), base, errands }))
 }
@@ -157,7 +165,7 @@ priv fn show(move wish: spleen.phone.Wish) needs { std.sys.Fs, std.sys.Env, Phon
 }
 
 /// Does one job about the folder `chosen`. `number` is a box from the screen, or what the job says.
-priv fn perform(job: u32, number: u64, chosen: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience, Phone }
+priv fn perform(job: u32, number: u64, chosen: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience, spleen.system.Names, Phone }
 fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem, spleen.vision.BadWeights } {
     let folder = full(chosen)
     match job {
@@ -184,7 +192,7 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
             let reserved: Set<str> = Set.new<str>()
             let transfers: Vec<spleen.moves.Transfer> = []
             for (kind, file) in approved.files { transfers.push(l.plan(kind, file, mut reserved)?) }
-            carry(chosen, l, l.hand_over(move transfers)?)
+            carry(chosen, l, l.hand_over(transfers)?)
         },
         // The number of the batch to put back.
         BACK => {
@@ -203,7 +211,7 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
 /// What Java calls through bridge.c. Anything that goes wrong becomes a sentence for the person.
 @export("spleen_work")
 pub fn work(job: u32, number: u64, folder: [u8]) {
-    provide { std.sys.Host, std.tasks.PoolTasks, Impatient, Turn, Phone } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, NoMoves, Impatient, Turn, Phone } {
         try {
             perform(job, number, std.text.from_utf8_lossy(folder))?
         } catch {
@@ -217,6 +225,7 @@ pub fn work(job: u32, number: u64, folder: [u8]) {
             | spleen.vision.BadWeights.WrongSize { .. } | spleen.vision.BadWeights.WrongFormat => complain("Spleen is not installed properly. Install it again."),
             spleen.moves.Problem.Busy => complain("Spleen is still moving photos."),
             spleen.moves.Problem.Damaged { .. } => complain("Spleen's notes about the last move are damaged, so it leaves your photos alone."),
+            spleen.moves.Problem.Halfway { .. } => complain("Your phone could not finish a move. Try again."),
             spleen.moves.Problem.NothingToUndo => complain("There is nothing to put back."),
         }
     }

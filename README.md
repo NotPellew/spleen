@@ -2,7 +2,7 @@
 
 Filters the clutter out of your photos. Written in [Blood](https://github.com/anomalyco/blood).
 
-**Status:** early, tested on made-up folders only. `spleen scan FOLDER` finds clutter, and `spleen review FOLDER` opens a page where you choose what moves to `FOLDER/Clutter`. Nothing is ever deleted: the page's Undo button or `spleen undo FOLDER` puts the last move back. Photos you let stay are not suggested again. The scan needs the image model at `~/.local/share/spleen/kinds-1.spleen` (16 MB; [elsewhere on Windows](#on-windows)), made with `tools/train/`. See the [plan](PLAN.md).
+**Status:** early, tested on made-up folders only. `spleen scan FOLDER` finds clutter, and `spleen review FOLDER` opens a page where you choose what moves to `FOLDER/Clutter`. Nothing is ever deleted: the page's Undo button or `spleen undo FOLDER` puts the last move back. Spleen refuses to move photos on disks that can't rename a file without the risk of overwriting another, such as NFS. Photos you let stay are not suggested again. The scan needs the image model at `~/.local/share/spleen/kinds-1.spleen` (16 MB; [elsewhere on Windows](#on-windows)), made with `tools/train/`. See the [plan](PLAN.md).
 
 ## Use it with an AI agent
 
@@ -20,7 +20,7 @@ For Windows 10 and 11 with an Intel Haswell, AMD Zen or newer processor. You nee
 
 - **OneDrive:** photos that are only online, or might be, are skipped and counted, never downloaded. To include them, choose *Always keep on this device* in Explorer and scan again.
 - **Photos that another program has open**, or in folders you may not write to, may refuse to move. They stay where they are, and you can try again.
-- **Memory cards and USB sticks:** Spleen moves nothing on FAT and exFAT, because files have no lasting numbers there and it could not recover from a crash safely.
+- **Memory cards and USB sticks:** Spleen moves nothing on FAT and exFAT, because files have no lasting numbers there and it could not tell after a crash which photo is which.
 - **Not tested:** a real OneDrive account (only folders set up through the same Windows functions), other cloud drives, network drives, ReFS, a power cut, Windows 10.
 
 ## On an Android phone
@@ -55,8 +55,8 @@ Needs Blood 0.0.23, Clang 16 or newer, and `uv` for the developer tools. On Wind
 | `suggest.blood`, `drops.blood` | Decide what is clutter, and remember what you let stay |
 | `picture.blood`, `exif.blood` | Turns a photo's bytes into what Spleen compares |
 | `review.blood`, `page.blood` | The private review page: its server, and its HTML, CSS and JavaScript |
-| `moves.blood` | Moves files, survives crashes, undoes moves |
-| `windows.blood` | The few Windows functions that Blood's library lacks |
+| `moves.blood` | Moves files, survives crashes, undoes moves. `moves_model_tests.blood` proves the steps |
+| `system.blood` | The few Linux and Windows functions that Blood's library lacks |
 | `phone/` | The phone app's screen |
 | `android/` | What connects that screen and the engine above with Android |
 | `tools/train/` | Teaches the image model what CLIP ViT-B/16 knows about photos, screenshots, papers and memes |

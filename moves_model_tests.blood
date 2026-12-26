@@ -1,0 +1,226 @@
+/// The protocol of `moves.blood` for one photo, as a model of which `verify` visits every reachable state. Between
+/// any two steps of Spleen, another program may change either place, Spleen may be killed, or the power may fail.
+/// The decisions are the real ones, `went` and `came_back`. `moves_tests.blood` ties the rest to the real code.
+///
+/// What the model takes for granted is what the system promises: a rename happens as a whole and never replaces
+/// anything, a record is written as a whole, and a flushed folder keeps its names.
+namespace spleen.moves
+
+/// `Foreign` is any file that is not the approved photo: another one, or the photo after an edit.
+@derive(Copy, Eq, Hash, Show)
+enum Thing { Empty, Photo, Foreign }
+
+@derive(Copy, Eq, Hash, Show)
+struct Places { home: Thing, clutter: Thing }
+
+/// What Spleen does next.
+@derive(Copy, Eq, Hash, Show)
+enum Next { Rest, FlushClutter, Record, Rename, FlushNew, FlushOld, LookHome, LookClutter, Conclude }
+
+@derive(Copy, Eq, Hash, Show)
+enum Noted { Nothing, Going, Gone, Returning }
+
+@derive(Copy, Eq, Hash, Show)
+struct World {
+    now: Places
+    /// What a power cut would leave.
+    lasting: Places
+    record: Noted
+    next: Next
+    undoing: bool
+    home_seen: Seen
+    clutter_seen: Seen
+    /// The disk answers with an error for whatever is in Clutter.
+    unreadable: bool
+    /// Spleen brought what is in Clutter there.
+    ours: bool
+    /// A step of Spleen or a power cut ended a file.
+    lost: bool
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum Event {
+    Approve
+    Undo
+    Restart
+    Go
+    /// The next step fails.
+    Fail
+    /// The names cannot be flushed, but Spleen goes on, as it does after a restart.
+    FailUnheeded
+    /// The record cannot be saved, but is there after all.
+    FailLate
+    Kill
+    PowerCut { all_kept: bool }
+    /// Another program. Its own change may reach the disk at once, and all earlier ones with it, or not.
+    Put { at_home: bool, lasts: bool }
+    Remove { at_home: bool, lasts: bool }
+    ByHand { to_home: bool }
+    Blink
+}
+
+/// Ways to get the protocol wrong, to see that the rules below notice.
+@derive(Copy, Eq, Show)
+enum Mistake { None, NoRecordFirst, OldNameFirst, TurnsAtOnce, ForgetsUnsure, Replaces }
+
+@derive(Copy)
+struct Protocol { mistake: Mistake }
+
+fn count(p: Places, thing: Thing) -> u64 { (if p.home == thing { 1 } else { 0 }) + (if p.clutter == thing { 1 } else { 0 }) }
+
+fn seen(thing: Thing, unreadable: bool) -> Seen {
+    if unreadable { return .Other }
+    match thing { .Empty => .Nothing, .Photo => .Same, .Foreign => .Other }
+}
+
+/// Whether going from `before` to `after` ended a file.
+fn ends_file(before: Places, after: Places) -> bool {
+    count(after, .Photo) < count(before, .Photo) || count(after, .Foreign) < count(before, .Foreign)
+}
+
+fn Protocol.go(m: Protocol, w: World) -> World {
+    let s = w
+    match w.next {
+        .Rest => (),
+        // What went before has to last before the record says that it goes back.
+        .FlushClutter => {
+            s.lasting.clutter = w.now.clutter
+            s.next = .Record
+        },
+        .Record => {
+            if m.mistake != .NoRecordFirst { s.record = if w.undoing { .Returning } else { .Going } }
+            s.next = .Rename
+        },
+        .Rename => {
+            let (from, to) = if w.undoing { (w.now.clutter, w.now.home) } else { (w.now.home, w.now.clutter) }
+            if from != .Empty && (to == .Empty || m.mistake == .Replaces) {
+                s.now = if w.undoing { Places { home: from, clutter: .Empty } } else { Places { home: .Empty, clutter: from } }
+                s.ours = !w.undoing
+                s.lost = w.lost || ends_file(w.now, s.now)
+            }
+            s.next = .FlushNew
+        },
+        .FlushNew => {
+            if w.undoing == (m.mistake != .OldNameFirst) { s.lasting.home = w.now.home } else { s.lasting.clutter = w.now.clutter }
+            s.next = .FlushOld
+        },
+        .FlushOld => {
+            s.lasting = w.now
+            s.next = .LookHome
+        },
+        .LookHome => {
+            s.home_seen = seen(w.now.home, false)
+            s.next = .LookClutter
+        },
+        .LookClutter => {
+            s.clutter_seen = seen(w.now.clutter, w.unreadable)
+            s.next = .Conclude
+        },
+        .Conclude => {
+            let v = if w.undoing { came_back(w.home_seen, w.clutter_seen, .None) } else { went(w.home_seen, w.clutter_seen, .None) }
+            let stays = v.stays && !(m.mistake == .ForgetsUnsure && v.outcome is .Unsure)
+            s.record = if stays { .Gone } else { .Nothing }
+            // The photo was at its old place, so whatever is in Clutter is an extra.
+            if w.home_seen is .Same { s.ours = false }
+            s = rested(s)
+        },
+    }
+    s
+}
+
+fn rested(w: World) -> World {
+    let s = w
+    s.next = .Rest
+    s.undoing = false
+    s.home_seen = .Nothing
+    s.clutter_seen = .Nothing
+    s
+}
+
+/// `w` after another program changed the names to `now`.
+fn changed(w: World, now: Places, lasts: bool) -> World {
+    let s = w
+    s.now = now
+    if lasts { s.lasting = now }
+    if now.clutter == .Empty { s.ours = false }
+    s
+}
+
+impl verify.Model<World, Event> for Protocol {
+    fn init(m: Self, mut out: Vec<World>) {
+        let start = Places { home: .Photo, clutter: .Empty }
+        out.push(World { now: start, lasting: start, record: .Nothing, next: .Rest, undoing: false, home_seen: .Nothing, clutter_seen: .Nothing, unreadable: false, ours: false, lost: false })
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Event>) {
+        if w.next is .Rest {
+            if w.record is .Nothing && w.now.home == .Photo && w.now.clutter == .Empty { out.push(.Approve) }
+            if w.record is .Going { out.push(.Restart) }
+            if !(w.record is .Nothing) { out.push(.Undo) }
+        } else {
+            out.push(.Go)
+            if w.next is .FlushClutter | .Record | .Rename | .FlushNew | .FlushOld | .Conclude { out.push(.Fail) }
+            if w.next is .FlushNew | .FlushOld && !w.undoing { out.push(.FailUnheeded) }
+            if w.next is .Record | .Conclude { out.push(.FailLate) }
+            out.push(.Kill)
+        }
+        for all_kept in [true, false] { out.push(.PowerCut { all_kept }) }
+        for at_home in [true, false] {
+            let there = if at_home { w.now.home } else { w.now.clutter }
+            for lasts in [true, false] {
+                out.push(.Put { at_home, lasts })
+                if there != .Empty { out.push(.Remove { at_home, lasts }) }
+            }
+            if there == .Empty && (w.now.home != .Empty || w.now.clutter != .Empty) { out.push(.ByHand { to_home: at_home }) }
+        }
+        out.push(.Blink)
+    }
+
+    fn step(m: Self, w: World, e: Event) -> Option<World> {
+        let s = w
+        match e {
+            .Approve => s.next = .Record,
+            .Undo => {
+                s.undoing = true
+                s.next = if w.record is .Returning { .Rename } else if m.mistake is .TurnsAtOnce { .Record } else { .FlushClutter }
+            },
+            .Restart => s.next = .FlushNew,
+            .Go => s = m.go(w),
+            // A failed rename is followed by the look. Any other failure ends the command.
+            .Fail => s = if w.next is .Rename { let t = w; t.next = .FlushNew; t } else { rested(w) },
+            .FailUnheeded => s.next = .LookHome,
+            .FailLate => s = rested(m.go(w)),
+            .Kill => s = rested(w),
+            .PowerCut { all_kept } => {
+                s = rested(w)
+                s.unreadable = false
+                if all_kept { s.lasting = w.now } else {
+                    s.now = w.lasting
+                    // What only another program did is its own affair, but the photo has to be somewhere.
+                    s.lost = w.lost || count(w.now, .Photo) > 0 && count(w.lasting, .Photo) == 0
+                    s.ours = w.ours && w.lasting.clutter != .Empty || w.lasting.clutter == .Photo && !(w.record is .Nothing)
+                }
+            },
+            .Put { at_home, lasts } => s = changed(w, if at_home { Places { home: .Foreign, clutter: w.now.clutter } } else { Places { home: w.now.home, clutter: .Foreign } }, lasts),
+            .Remove { at_home, lasts } => s = changed(w, if at_home { Places { home: .Empty, clutter: w.now.clutter } } else { Places { home: w.now.home, clutter: .Empty } }, lasts),
+            .ByHand { to_home } => s = changed(w, Places { home: w.now.clutter, clutter: w.now.home }, true),
+            .Blink => s.unreadable = !w.unreadable,
+        }
+        .Some(s)
+    }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.lost { broken.push(verify.FailureId.invariant("contents", .Custom("a file was lost"))) }
+        if w.ours && w.record is .Nothing { broken.push(verify.FailureId.invariant("undo", .Custom("undo does not know what Spleen moved"))) }
+    }
+}
+
+test "in every reachable state, no file was lost and undo knows what Spleen moved" {
+    let sound = verify.spec<Protocol, World, Event>(Protocol { mistake: .None }).try_explore(.{}).verdict
+    if sound is .Violated { id, witness: .Trace { steps, .. }, .. } { std.test.fail_msg("${id.text()} after $steps") }
+    sound.assert_proved()
+    for mistake in [Mistake.NoRecordFirst, .OldNameFirst, .TurnsAtOnce, .ForgetsUnsure, .Replaces] {
+        let flawed = verify.spec<Protocol, World, Event>(Protocol { mistake }).try_explore(.{}).verdict
+        verify.breaks("$mistake", flawed, .{}).assert_caught()
+    }
+}

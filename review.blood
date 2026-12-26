@@ -70,6 +70,8 @@ priv struct UndoOrder { batch: u64 }
 priv struct Done {
     moved: u64
     left: Vec<Left>
+    /// Those of `moved` that are not the recorded photo, because something edited or replaced it.
+    unsure: Vec<str>
 }
 
 @derive(std.Json)
@@ -95,7 +97,7 @@ pub struct Totals {
 }
 
 /// `earlier` is what had been turned down before.
-pub layer Session.Page(move folder: str, move earlier: spleen.drops.Drops, move code: str, move secret: str): http.App, Session needs { std.sys.Fs, std.sys.Env } {
+pub layer Session.Page(move folder: str, move earlier: spleen.drops.Drops, move code: str, move secret: str): http.App, Session needs { std.sys.Fs, std.sys.Env, spleen.system.Names } {
     let opened: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
     let finished: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
     let moved: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
@@ -219,7 +221,7 @@ priv fn ordered(view: std.sync.Mutex<View>, number: u64, photos: Vec<u64>) -> Ve
 
 /// Moves the chosen photos, as far as each one is still suggested for the reason on the page.
 priv fn move_out(folder: str, view: std.sync.Mutex<View>, order: MoveOrder) -> Done
-needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem, Refusal } {
+needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem, Refusal } {
     let chosen = ordered(view, order.view, order.photos)?
     let current = spleen.scan.suggestions(folder)?
     let library = spleen.scan.library(folder)?
@@ -241,15 +243,15 @@ needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem, 
         if (try library.plan(offer.kind, file, mut reserved)).ok() is .Some(t) { transfers.push(t) }
         else { left.push(Left { path: file.path.clone(), why: .Missing }) }
     }
-    done(library.apply(move transfers)?, move left)
+    done(library.apply(transfers)?, move left)
 }
 
 priv fn done(handled: Vec<spleen.moves.Handled>, move left: Vec<Left>) -> Done {
     let moved: u64 = 0
     for h in handled {
-        if h.outcome is .Moved { moved += 1 } else { left.push(Left { path: h.path(), why: h.outcome }) }
+        if h.outcome.is_there() { moved += 1 } else { left.push(Left { path: h.path.clone(), why: h.outcome }) }
     }
-    Done { moved, left: move left }
+    Done { moved, left: move left, unsure: [h.path.clone() for h in handled if h.outcome is .Unsure] }
 }
 
 /// Answers the page's questions and orders.
@@ -260,7 +262,7 @@ priv fn work(
     moved: std.sync.Atomic<u64>,
     put_back: std.sync.Atomic<u64>,
     req: http.Request,
-) -> http.Response needs { std.sys.Fs, std.sys.Env } {
+) -> http.Response needs { std.sys.Fs, std.sys.Env, spleen.system.Names } {
     try {
         match req.route_id() {
             STAY => {
@@ -285,6 +287,7 @@ priv fn work(
         Refusal.Outdated | spleen.moves.Problem.NothingToUndo => http.Response.text(409, "The folder changed since this page was loaded, so nothing was done. Please look again."),
         spleen.moves.Problem.Busy => http.Response.text(409, "Another Spleen is moving files in this folder. Please try again."),
         spleen.moves.Problem.Damaged { record } => http.Response.text(500, "This record of an unfinished move is damaged: $record"),
+        spleen.moves.Problem.Halfway { path } => http.Response.text(500, "The disk failed halfway, so some photos may have moved and others not: $path. Undo puts back what moved."),
         std.sys.IoError { kind, path, .. } => http.Response.text(500, "$kind: $path"),
         spleen.scan.Problem.NeverScanned => http.Response.text(409, "Scan this folder again first."),
         spleen.scan.Problem.NotAFolder | spleen.scan.Problem.NoHome | spleen.scan.Problem.NoModel { .. } => http.Response.text(500, "The folder is gone."),
@@ -316,11 +319,11 @@ priv fn open_browser(move link: str) needs { std.sys.Process } fails { std.sys.I
 
 /// Opens the review page for `folder` in the browser and serves it until the page is finished or
 /// the program is interrupted.
-pub fn run(folder: str) -> Totals needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process }
+pub fn run(folder: str) -> Totals needs { std.sys.Stdio, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process }
 fails { std.sys.IoError, std.os.Errno, http.RouteConflict, Problem, spleen.scan.Problem, spleen.moves.Problem } {
     let _ = spleen.scan.suggestions(folder)?
     let library = spleen.scan.library(folder)?
-    library.recover()?
+    spleen.scan.recover(library)?
     let code = random_name()?
     let secret = random_name()?
     let signals = std.sys.Signals.open([.Int, .Term])?

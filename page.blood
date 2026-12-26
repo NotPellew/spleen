@@ -69,6 +69,7 @@ const reasons = {
   Changed: 'changed since this page showed it',
   Missing: 'no longer there',
   Taken: 'another file has that name now',
+  Unsupported: 'this disk cannot move files safely',
   Refused: 'the disk does not allow it, or another program has it open',
 };
 const at = id => document.getElementById(id);
@@ -201,8 +202,9 @@ async function step(work) {
   at('undo').disabled = at('finish').disabled = false;
 }
 
-const report = (verb, { moved, left }) =>
-  verb + ' ' + count(moved) + '.' + left.map(({ path, why }) => String.fromCharCode(10) + 'Left alone: ' + path + ', ' + reasons[why]).join('');
+const report = (verb, { moved, left, unsure }) =>
+  verb + ' ' + count(moved) + '.' + left.map(({ path, why }) => String.fromCharCode(10) + 'Left alone: ' + path + ', ' + reasons[why]).join('') +
+  unsure.map(path => String.fromCharCode(10) + 'Edited or replaced meanwhile: ' + path).join('');
 at('move').onclick = () => step(async () => report('Moved', await ask('move', { view: shown.view, photos: chosen().map(offer => offer.id),
   better: [...going].map(path => shown.offers.find(offer => offer.copy_of === path).id) })));
 at('undo').onclick = () => step(async () => report('Put back', await ask('undo', { batch: shown.undo.batch })));

@@ -93,6 +93,8 @@ priv struct NotBack {
 priv struct UndoResult {
     put_back: u64
     left: Vec<NotBack>
+    /// Those that were put back but are not the file that Spleen moved.
+    unsure: Vec<str>
 }
 
 @derive(std.Json)
@@ -121,6 +123,7 @@ priv fn explain_moves(p: spleen.moves.Problem, folder: str) -> str {
         .Busy => "another Spleen is moving files in $folder",
         .Damaged { record } => "this record of an unfinished move is damaged: $record",
         .NothingToUndo => "nothing to undo",
+        .Halfway { path } => "the disk failed halfway, so some photos may have moved and others not: $path. Undo puts back what moved",
     }
 }
 
@@ -174,6 +177,7 @@ fn scan(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.task
         spleen.moves.Problem.Busy => complain(explain_moves(.Busy, o.folder)),
         spleen.moves.Problem.Damaged { record } => complain(explain_moves(.Damaged(record), o.folder)),
         spleen.moves.Problem.NothingToUndo => complain(explain_moves(.NothingToUndo, o.folder)),
+        spleen.moves.Problem.Halfway { path } => complain(explain_moves(.Halfway(path), o.folder)),
     }
 }
 
@@ -229,7 +233,7 @@ fn drop(o: Order, dropped: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.
     }
 }
 
-fn review(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio } {
+fn review(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio } {
     try {
         let totals = spleen.review.run(o.folder)?
         say(if o.json { std.json.encode(totals) } else { "${totals.moved} photos moved to ${spleen.moves.CLUTTER}, ${totals.put_back} put back" })?
@@ -251,23 +255,29 @@ fn review(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.
         spleen.moves.Problem.Busy => complain(explain_moves(.Busy, o.folder)),
         spleen.moves.Problem.Damaged { record } => complain(explain_moves(.Damaged(record), o.folder)),
         spleen.moves.Problem.NothingToUndo => complain(explain_moves(.NothingToUndo, o.folder)),
+        spleen.moves.Problem.Halfway { path } => complain(explain_moves(.Halfway(path), o.folder)),
     }
 }
 
-fn undo(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+fn undo(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio } {
     try {
         let handled = spleen.scan.library(o.folder)?.undo()?
-        let result = UndoResult { put_back: 0, left: [] }
-        for h in handled { if h.outcome is .Moved { result.put_back += 1 } else { result.left.push(NotBack { path: h.path(), why: h.outcome }) } }
+        let result = UndoResult { put_back: 0, left: [], unsure: [] }
+        for h in handled {
+            if h.outcome.is_there() { result.put_back += 1 } else { result.left.push(NotBack { path: h.path.clone(), why: h.outcome }) }
+            if h.outcome is .Unsure { result.unsure.push(h.path.clone()) }
+        }
         if o.json { say(std.json.encode(result))? } else {
             for l in result.left {
                 let why = match l.why {
                     .Missing => "not in ${spleen.moves.CLUTTER} any more",
                     .Taken => "its old name is taken",
-                    .Moved | .Changed | .Refused => "could not be moved",
+                    .Unsupported => "this disk cannot move files safely",
+                    .Moved | .Unsure | .Changed | .Refused => "could not be moved",
                 }
                 say("$why: ${plain(l.path)}")?
             }
+            for path in result.unsure { say("not the file that Spleen moved, because it was edited or replaced since: ${plain(path)}")? }
             say("${result.put_back} of ${handled.len()} files are back")?
         }
         if result.left.is_empty() { 0 } else { 1 }
@@ -280,6 +290,7 @@ fn undo(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
         spleen.moves.Problem.Busy => complain(explain_moves(.Busy, o.folder)),
         spleen.moves.Problem.Damaged { record } => complain(explain_moves(.Damaged(record), o.folder)),
         spleen.moves.Problem.NothingToUndo => complain(explain_moves(.NothingToUndo, o.folder)),
+        spleen.moves.Problem.Halfway { path } => complain(explain_moves(.Halfway(path), o.folder)),
     }
 }
 
@@ -322,7 +333,7 @@ fn asks_for_help(args: Vec<str>) -> bool {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, spleen.windows.Kernel, spleen.windows.Files } {
+    provide { std.sys.Host, std.os.Libc, spleen.system.Kernel, spleen.system.Renaming, spleen.system.RealNames, spleen.system.Files } {
         let args = std.os.args()
         if asks_for_help(args) {
             return if (try say(HELP)) is .Ok(_) { 0 } else { 1 }
