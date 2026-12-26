@@ -8,7 +8,7 @@ Point Spleen at a photo folder. It suggests clutter, you review it on a local pa
 
 **In version 1:** screenshots, papers and receipts, exact copies and near-exact copies.
 
-**Not in version 1:** blurry shots, look-alike shots, memes, trips, faces, videos, HEIC photos, deleting anything, Nextcloud's own API, a native window, Windows.
+**Not in version 1:** blurry shots, look-alike shots, memes, trips, faces, videos, HEIC photos, deleting anything, Nextcloud's own API, a native window.
 
 ## Why these types
 
@@ -88,7 +88,7 @@ The check of step 4 again, 2026-12-26, on 299 of the owner's photos that no mode
 ## Safety rules
 
 - **Never delete.** The only removal is the old name of a file already linked at its new place.
-- **Never overwrite.** A move is a hard link, which fails if the target exists, followed by removing the old name. If the folder's file system has no hard links, Spleen refuses to move anything and says so.
+- **Never overwrite.** A move is a hard link, which fails if the target exists, followed by removing the old name. If the folder's file system has no hard links, Spleen refuses to move anything and says so. On Windows, a move is a rename that fails if the target exists: OneDrive refuses hard links for its files, and Windows keeps the old name while another program has the file open, which would leave both.
 - **Journal first.** Each batch is written and flushed to a plain log file before the first move. All new names are flushed to disk before any old name is removed. After a crash, the next start finishes the batch. A log is simpler to recover than `bsqlite`, which is days old.
 - **Check before moving.** A file that changed since the scan is skipped and reported.
 - **Stay inside the folder.** Symlinks are not followed.
@@ -123,7 +123,7 @@ Each step ends with a check that has to pass before the next one starts.
 | Risk | What we do |
 |---|---|
 | Blood is pre-alpha, its repo is 11 days old, and it breaks compatibility freely | Pin one version, now 0.0.23. Upgrade only on purpose, with the full checks |
-| Its ownership checker accepts some unsafe programs | No `Unsafe` in Spleen, and no C code except a small bridge to Java in the Android app. File safety rests on the journal and tests, not on the compiler |
+| Its ownership checker accepts some unsafe programs | No `Unsafe` in Spleen, and no C code except a small bridge to Java in the Android app. `windows.blood` calls six Windows functions directly. File safety rests on the journal and tests, not on the compiler |
 | Other compiler bugs | Report them upstream (they take issues, not outside pull requests). Keep the Python test as a second opinion on results |
 | Few people know Blood | Accepted: it's part of the point |
 | `image` refuses valid files: PNGs with leftover data after their end, and by default anything over 32 megapixels | Both handled in `picture.blood`. Every file that cannot be read is reported and tried again in the next scan |
