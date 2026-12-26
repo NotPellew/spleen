@@ -4,6 +4,7 @@
 /// new place, those links are flushed, and only then are the old names removed. A crash at any point
 /// leaves every file under at least one of its two names, and `Library.recover` finishes the batch.
 /// Nothing is overwritten, and the only thing ever removed is one of two names of the same file.
+/// On Windows, `spleen.windows.Files` renames each file in one step instead, and never over another one.
 ///
 /// On a phone only the system may move photos. There a batch is recorded, handed over, and settled
 /// afterwards by looking where each file ended up, which works after a crash as well.
@@ -136,6 +137,7 @@ priv fn is_as_approved(st: std.sys.Stat, t: Transfer) -> bool {
 priv fn is_inside(place: str) -> bool {
     for part in place.split("/") {
         if part.is_empty() || part == "." || part == ".." || part.contains("\0") { return false }
+        if std.os.target() is .Windows && (part.contains("\\") || part.contains(":")) { return false }
     }
     true
 }
@@ -177,14 +179,17 @@ priv fn Library.has_both_names(l: Library, t: Transfer) -> bool needs { std.sys.
     if !is_same_file(from, to) { return false }
     let from_folder = std.sys.Fs.lstat(l.at(folder_of(t.from)))?
     let to_folder = std.sys.Fs.lstat(l.at(folder_of(t.to)))?
-    from_folder.inode != to_folder.inode || from_folder.dev != to_folder.dev
+    from_folder.file_id() != to_folder.file_id()
 }
+
+/// `name` in `folder`, which is "" for the library itself. Places have slashes on all systems.
+priv fn below(folder: str, name: str) -> str { if folder.is_empty() { name.clone() } else { "$folder/$name" } }
 
 /// The folder holding `place`, or "" for the library itself.
 priv fn folder_of(place: str) -> str { std.path.parent(place) ?? "" }
 
-/// Gives the file its new name beside the old one. `Moved` means that both names, or only the new
-/// one, now lead to the approved file.
+/// Gives the file its new name, beside the old one or, on Windows, instead of it. `Moved` means that
+/// both names, or only the new one, now lead to the approved file.
 priv fn Library.link(l: Library, t: Transfer) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
     if !l.has_real_folders(t.from)? || !l.has_real_folders(t.to)? { return .Refused }
     let target = look(l.at(t.to))?
@@ -271,7 +276,8 @@ priv fn Library.drop_empty_folders(l: Library, places: Vec<str>) needs { std.sys
     for folder in ordered {
         let path = l.at(folder)
         if !l.has_real_folders("$folder/x")? || look(path)? is .None { continue }
-        if std.sys.Fs.list(path)?.is_empty() { std.sys.Fs.remove(path)? }
+        // Windows keeps a folder that another program is using, which does no harm.
+        if std.sys.Fs.list(path)?.is_empty() { let _ = try std.sys.Fs.remove(path) }
     }
 }
 
@@ -390,16 +396,16 @@ pub fn Library.recover(l: Library) needs { std.sys.Fs } fails { std.sys.IoError,
 /// or is in `reserved`. Whether the file is still what `file` says is checked when it is moved.
 /// Fails `NotFound` if the path does not lead into the library.
 pub fn Library.plan(l: Library, kind: Kind, file: Stamp, mut reserved: Set<str>) -> Transfer needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
-    let from = std.path.join(l.within, file.path)
+    let from = below(l.within, file.path)
     if !is_inside(from) || !is_inside(file.path) { fail NotFound {} }
     let name = std.path.file_name(from)?
     let extension = std.path.extension(name) ?? ""
     let stem = if extension.is_empty() { name.clone() } else { name[0..name.len() - extension.len() - 1].clone() }
-    let folder = std.path.join("$CLUTTER/${kind.folder()}", folder_of(from))
-    let to = std.path.join(folder, name)
+    let folder = if from == name { "$CLUTTER/${kind.folder()}" } else { "$CLUTTER/${kind.folder()}/${folder_of(from)}" }
+    let to = below(folder, name)
     let copy: u64 = 2
     while reserved.contains(to) || look(l.at(to))? is .Some(_) {
-        to = std.path.join(folder, if extension.is_empty() { "$stem ($copy)" } else { "$stem ($copy).$extension" })
+        to = below(folder, if extension.is_empty() { "$stem ($copy)" } else { "$stem ($copy).$extension" })
         copy += 1
     }
     let _ = reserved.insert(to.clone())

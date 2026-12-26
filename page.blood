@@ -69,7 +69,7 @@ const reasons = {
   Changed: 'changed since this page showed it',
   Missing: 'no longer there',
   Taken: 'another file has that name now',
-  Refused: 'the disk does not allow it',
+  Refused: 'the disk does not allow it, or another program has it open',
 };
 const at = id => document.getElementById(id);
 let shown = { view: 0, offers: [], hidden: 0, undo: null };

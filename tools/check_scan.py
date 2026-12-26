@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,10 +18,16 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
 
 spleen, cache = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
-work = tempfile.TemporaryDirectory(prefix="spleen-scan-", dir="/var/tmp")
+windows = sys.platform == "win32"
+work = tempfile.TemporaryDirectory(prefix="spleen-scan-", dir=None if windows else "/var/tmp")
 base = Path(work.name)
 sys.path.insert(0, str(Path(__file__).parent))
 from reference import Reference, shrunk  # noqa: E402
+
+if windows:
+    import _winapi
+
+    import on_windows
 
 library = base / "library"
 expected: dict[str, tuple[str, str | None]] = {}
@@ -89,8 +96,23 @@ save(Image.new("RGB", (800, 600), "white"), "blank/1.jpg")
 save(Image.new("RGB", (640, 480), "white"), "blank/2.jpg")
 save(scene(0), "Clutter/Copies/moved before.jpg")
 save(scene(0), ".hidden/a.jpg")
-(library / "linked.jpg").symlink_to(library / "camera/a.jpg")
-(library / "loop").symlink_to(library)
+if windows:
+    # Links to folders are the only ones that need no special rights.
+    _winapi.CreateJunction(str(library / "camera"), str(library / "loop"))
+    save(scene(0), "hidden.jpg")
+    on_windows.mark(library / "hidden.jpg", on_windows.HIDDEN)
+    # As in a OneDrive folder: two photos that are only online, and one that is on this PC too.
+    (library / "synced").mkdir()
+    on_windows.start_sync(library / "synced")
+    for name in ("away 1.jpg", "away 2.png"):
+        on_windows.leave_online(library / "synced" / name, 4_000_000)
+    save(scene(0), "synced/here.jpg", camera=True, quality=92, wanted=("Copy", "camera/a.jpg"))
+    on_windows.sync(library / "synced/here.jpg")
+    long = "/".join(["a folder with quite a long name, as people make them"] * 5)
+    save(scene(1), f"{long}/b.jpg", camera=True, wanted=("Copy", "camera/b.JPG"))
+else:
+    (library / "linked.jpg").symlink_to(library / "camera/a.jpg")
+    (library / "loop").symlink_to(library)
 (library / "later.HEIC").write_bytes(b"x")
 (library / "notes.txt").write_text("not a photo")
 broken = {"broken/text.jpg": b"not an image", "broken/empty.png": b"", "broken/cut.png": (library / "formats/palette.png").read_bytes()[:900]}
@@ -103,16 +125,26 @@ for photo in sorted((cache / "images").iterdir())[:30]:
 
 data = base / "data/spleen"
 data.mkdir(parents=True)
-(data / "kinds-1.spleen").symlink_to(cache / "kinds-1.spleen")
+shutil.copy(cache / "kinds-1.spleen", data)
+# On Windows, the model and the memory share a folder.
+state = data if windows else base / "state/spleen"
 environment = {**os.environ, "XDG_DATA_HOME": str(base / "data"), "XDG_STATE_HOME": str(base / "state")}
+if windows:
+    environment = {**os.environ, "LOCALAPPDATA": str(base / "data")}
 
 
 def run(*arguments: str) -> str:
-    return subprocess.run([spleen, *arguments, library], env=environment, check=True, capture_output=True, text=True).stdout
+    # On Windows, the folder's name is written differently from time to time, which must not matter.
+    folder = str(library).swapcase() if windows and arguments == ("list", "--json") else library
+    return subprocess.run([spleen, *arguments, folder], env=environment, check=True, capture_output=True, encoding="utf-8").stdout
+
+
+def is_away(path: Path) -> bool:
+    return windows and bool(on_windows.attributes(path) & on_windows.ONLY_ONLINE)
 
 
 def tree() -> dict[str, tuple[int, bytes]]:
-    return {str(path): (path.lstat().st_mtime_ns, path.read_bytes()) for path in library.rglob("*") if path.is_file() and "loop" not in path.parts}
+    return {str(path): (path.lstat().st_mtime_ns, b"away" if is_away(path) else path.read_bytes()) for path in library.rglob("*") if "loop" not in path.parts and path.is_file()}
 
 
 before = tree()
@@ -128,9 +160,11 @@ for name in broken:
         faults.append(f"{name} not reported")
 if "\n1 skipped: HEIC" not in report:
     faults.append("HEIC not reported")
-memory, = (base / "state/spleen").glob("*/seen-2.jsonl")
-seen = {entry["path"]: entry for entry in map(json.loads, memory.read_text().splitlines())}
-unexpected = {name for name in seen if name.startswith(("Clutter", ".hidden", "loop", "linked"))}
+if windows and "\n2 skipped: only in the cloud" not in report:
+    faults.append("photos that are only online not reported")
+memory, = state.glob("*/seen-2.jsonl")
+seen = {entry["path"]: entry for entry in map(json.loads, memory.read_text("utf-8").splitlines())}
+unexpected = {name for name in seen if name.startswith(("Clutter", ".hidden", "hidden", "loop", "linked", "synced/away"))}
 if unexpected:
     faults.append(f"should not have looked at {unexpected}")
 suggested = {entry["path"]: (entry["kind"], entry["copy_of"]) for entry in json.loads(run("list", "--json"))}
@@ -221,5 +255,10 @@ for name, entry in seen.items():
 print(f"compared {len(seen) - len(broken)} photos; largest difference in print {worst_bits}, in share {worst_share}")
 if worst_bits[0] > 12 or worst_share[0] > 0.05:
     faults.append("too far from the reference")
+if windows:
+    if not all(is_away(library / "synced" / name) for name in ("away 1.jpg", "away 2.png")):
+        faults.append("a photo that is only online was downloaded")
+    on_windows.stop_sync(library / "synced")
+    (library / "loop").rmdir()
 print("\n".join(faults) or "ok")
 sys.exit(bool(faults))

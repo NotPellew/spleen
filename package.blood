@@ -6,4 +6,9 @@ Package {
         Dep { name: "image", source: .Blood }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
+    ffi: Ffi {
+        symbols: ["CreateFileW", "FlushFileBuffers", "CloseHandle", "MoveFileExW", "GetFileAttributesW", "GetLastError"]
+        // Part of the program, because Windows doesn't come with VCRUNTIME140.dll.
+        windows: Link { libs: ["libvcruntime"] }
+    }
 }

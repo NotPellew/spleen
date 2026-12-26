@@ -3,9 +3,11 @@
 # requires-python = "==3.12.*"
 # dependencies = ["pillow", "playwright"]
 # ///
+import contextlib
 import json
 import os
 import random
+import shutil
 import signal
 import subprocess
 import sys
@@ -18,16 +20,31 @@ from playwright.sync_api import Page, sync_playwright
 
 spleen, cache = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 pictures = Path(sys.argv[3]) if len(sys.argv) > 3 else None
-work = tempfile.TemporaryDirectory(prefix="spleen-review-", dir="/var/tmp")
+windows = sys.platform == "win32"
+work = tempfile.TemporaryDirectory(prefix="spleen-review-", dir=None if windows else "/var/tmp")
 base = Path(work.name)
 library = base / "library"
-(base / "bin").mkdir()
-opener = base / "bin/xdg-open"
-opener.write_text(f'#!/bin/sh\nprintf %s "$1" > {base}/link.part && mv {base}/link.part {base}/link\n')
-opener.chmod(0o755)
-(base / "data/spleen").mkdir(parents=True)
-(base / "data/spleen/kinds-1.spleen").symlink_to(cache / "kinds-1.spleen")
-environment = {**os.environ, "PATH": f"{base}/bin:{os.environ['PATH']}", "XDG_DATA_HOME": str(base / "data"), "XDG_STATE_HOME": str(base / "state")}
+data = base / "data/spleen"
+data.mkdir(parents=True)
+shutil.copy(cache / "kinds-1.spleen", data)
+environment = {**os.environ, "PATH": f"{base / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+if windows:
+    sys.path.insert(0, str(Path(__file__).parent))
+    import _winapi
+
+    import on_windows
+
+    on_windows.fake_browser(base / "bin", base / "link")
+    # On Windows, the model and the memory share a folder.
+    state = data
+    environment |= {"LOCALAPPDATA": str(base / "data")}
+else:
+    (base / "bin").mkdir()
+    opener = base / "bin/xdg-open"
+    opener.write_text(f'#!/bin/sh\nprintf %s "$1" > {base}/link.part && mv {base}/link.part {base}/link\n')
+    opener.chmod(0o755)
+    state = base / "state/spleen"
+    environment |= {"XDG_DATA_HOME": str(base / "data"), "XDG_STATE_HOME": str(base / "state")}
 faults: list[str] = []
 
 
@@ -41,21 +58,42 @@ def check(holds: bool, what: str) -> None:
 
 
 def run(*arguments: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([spleen, *arguments, library], env=environment, capture_output=True, text=True)
+    return subprocess.run([spleen, *arguments, library], env=environment, capture_output=True, encoding="utf-8")
 
 
 def tree() -> dict[str, tuple[int, int, bytes]]:
     """What undo has to restore: every name with its file's identity, time and contents."""
-    return {str(path.relative_to(library)): (path.stat().st_ino, path.stat().st_mtime_ns, path.read_bytes()) for path in library.rglob("*") if path.is_file()}
+    return {path.relative_to(library).as_posix(): (path.stat().st_ino, path.stat().st_mtime_ns, path.read_bytes()) for path in library.rglob("*") if path.is_file()}
 
 
 def start() -> tuple[subprocess.Popen[bytes], str]:
     (base / "link").unlink(missing_ok=True)
-    process = subprocess.Popen([spleen, "review", library], env=environment)
-    while not (base / "link").exists():
+    process = subprocess.Popen([spleen, "review", library], env=environment, cwd=base / "bin", creationflags=subprocess.CREATE_NO_WINDOW if windows else 0)
+    while True:
+        # Windows denies access for a moment after the file got its name.
+        with contextlib.suppress(FileNotFoundError, PermissionError):
+            return process, (base / "link").read_text()
         assert process.poll() is None, "review ended early"
         time.sleep(0.02)
-    return process, (base / "link").read_text()
+
+
+def interrupt(process: subprocess.Popen[bytes], how: signal.Signals) -> None:
+    if windows:
+        on_windows.press_ctrl_c(process)
+    else:
+        process.send_signal(how)
+
+
+def order_all(link: str, page: Page) -> subprocess.Popen[str]:
+    """Moves everything on the page without the browser, which would wait for the answer."""
+    shown = page.request.get(link).url
+    data = page.request.get(f"{shown}data").json()
+    order = json.dumps({"view": data["view"], "photos": [offer["id"] for offer in data["offers"]]})
+    address, secret = shown.split("/")[2], shown.split("/")[3]
+    sender = subprocess.Popen(["curl", "-s", "-d", "@-", f"http://{address}/{secret}/move"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    sender.stdin.write(order)
+    sender.stdin.close()
+    return sender
 
 
 def until(page: Page, holds: str) -> None:
@@ -73,11 +111,20 @@ for number, photo in enumerate(photos[:30]):
     name.write_bytes(photo.read_bytes())
     if number < 10:
         (library / "backup").mkdir(exist_ok=True)
-        (library / "backup" / f"{photo.stem} <b>&'\"ü 1{photo.suffix}").write_bytes(photo.read_bytes())
+        (library / "backup" / f"{photo.stem} {'&' if windows else '<b>&'}'{'' if windows else '"'}ü 1{photo.suffix}").write_bytes(photo.read_bytes())
 (library / "backup/a third version.jpg").write_bytes(photos[0].read_bytes())
 for number, photo in enumerate(photos[30:42]):
     (library / "phone").mkdir(exist_ok=True)
     Image.open(photo).convert("RGB").resize((540, 1200)).save(library / f"phone/Screenshot_{number}.png")
+if windows:
+    on_windows.mark(library / "phone/Screenshot_1.png", on_windows.READ_ONLY)
+    deep = library / "/".join(["a folder with quite a long name, as people make them"] * 5)
+    deep.mkdir(parents=True)
+    (deep / "a deep copy.jpg").write_bytes(photos[11].read_bytes())
+    # Half of the photos are as in a OneDrive folder.
+    on_windows.start_sync(library)
+    for path in [*library.glob("trips/*/*"), *library.glob("phone/*"), *library.glob("backup/*")][::2]:
+        on_windows.sync(path)
 check(run("review").returncode == 1, "review of an unscanned folder should fail")
 print(run("scan").stdout)
 before = tree()
@@ -181,19 +228,41 @@ with sync_playwright() as playwright:
     if pictures:
         page.screenshot(path=pictures / "dropped.png")
     until(page, LOADED)
-    process.send_signal(signal.SIGINT)
+    interrupt(process, signal.SIGINT)
     check(process.wait(10) == 0, "Ctrl-C did not end the program well")
+
+    if windows:
+        # A photo that another program has open stays, and doesn't keep the others from moving.
+        process, link = start()
+        with (library / "phone/Screenshot_0.png").open("rb"):
+            sender = order_all(link, page)
+            answer = json.loads(sender.stdout.read())
+            check(answer == {"moved": count - 2, "left": [{"path": "phone/Screenshot_0.png", "why": "Refused"}]}, f"wrong answer about an open photo: {answer}")
+        interrupt(process, signal.SIGINT)
+        process.wait(10)
+        check(run("undo").returncode == 0 and tree() == before, "undo did not restore the folder after an open photo")
+
+        # Clutter that leads somewhere else is refused.
+        (base / "elsewhere").mkdir()
+        _winapi.CreateJunction(str(base / "elsewhere"), str(library / "Clutter"))
+        process, link = start()
+        answer = json.loads(order_all(link, page).stdout.read())
+        check(answer["moved"] == 0 and len(answer["left"]) == count - 1, f"moved into a linked folder: {answer}")
+        interrupt(process, signal.SIGINT)
+        process.wait(10)
+        (library / "Clutter").rmdir()
+        check(tree() == before and not any((base / "elsewhere").iterdir()), "a linked Clutter folder changed something")
 
     # Ended at random moments, without a chance to clean up.
     # A longer batch makes that likely, so the scan's memory gets a line for each of many small files.
-    memory, = (base / "state/spleen").glob("*/seen-2.jsonl")
-    line = next(entry for entry in map(json.loads, memory.read_text().splitlines()) if "Screenshot" in entry["path"])
+    memory, = state.glob("*/seen-2.jsonl")
+    line = next(entry for entry in map(json.loads, memory.read_text("utf-8").splitlines()) if "Screenshot" in entry["path"])
     (library / "many").mkdir()
-    with memory.open("a") as file:
+    with memory.open("a", encoding="utf-8", newline="\n") as file:
         for number in range(1500):
             name = library / f"many/Screenshot_{number}.png"
             name.write_text(f"file {number}")
-            line |= {"path": str(name.relative_to(library)), "inode": name.stat().st_ino, "bytes": name.stat().st_size, "modified_ns": name.stat().st_mtime_ns}
+            line |= {"path": name.relative_to(library).as_posix(), "inode": name.stat().st_ino, "bytes": name.stat().st_size, "modified_ns": name.stat().st_mtime_ns}
             line["facts"]["sha"] = str(number)
             file.write(json.dumps(line, separators=(",", ":")) + "\n")
     before, count = tree(), count - 1 + 1500
@@ -201,17 +270,11 @@ with sync_playwright() as playwright:
     chance = random.Random(1)
     for attempt in range(40):
         process, link = start()
-        shown = page.request.get(link).url
-        data = page.request.get(f"{shown}data").json()
-        order = json.dumps({"view": data["view"], "photos": [offer["id"] for offer in data["offers"]]})
-        address, secret = shown.split("/")[2], shown.split("/")[3]
-        sender = subprocess.Popen(["curl", "-s", "-o", "/dev/null", "-d", "@-", f"http://{address}/{secret}/move"], stdin=subprocess.PIPE, text=True)
-        sender.stdin.write(order)
-        sender.stdin.close()
+        sender = order_all(link, page)
         while not (library / "Clutter").exists() and sender.poll() is None:
             time.sleep(0.001)
         time.sleep(chance.uniform(0, 0.25))
-        process.send_signal(signal.SIGKILL)
+        process.kill()
         process.wait()
         sender.wait()
         found = tree()
@@ -219,7 +282,7 @@ with sync_playwright() as playwright:
         moved = sum(name.startswith("Clutter/") for name in found)
         halfway += 0 < moved < count or len(found) > len(before)
         process, _ = start()
-        process.send_signal(signal.SIGTERM)
+        interrupt(process, signal.SIGTERM)
         process.wait(10)
         recovered = sum(name.startswith("Clutter/") for name in tree())
         check(recovered in (0, count) and len(tree()) == len(before), f"attempt {attempt}: left half done")
@@ -230,5 +293,8 @@ with sync_playwright() as playwright:
     check(halfway > 0, "never ended halfway, so this proved nothing")
     browser.close()
 
+if windows:
+    on_windows.stop_sync(library)
+    on_windows.mark(library / "phone/Screenshot_1.png", on_windows.NORMAL)
 print("\n".join(faults + complaints) or "ok")
 sys.exit(bool(faults or complaints))

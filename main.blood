@@ -21,6 +21,7 @@ usage: spleen COMMAND [--json] FOLDER [PHOTO...]
       Looks at every photo and says how many of each kind it suggests to move. Moves nothing.
       Allow about 30 s for 1,000 photos the first time. Later scans only read new and changed
       photos, and an interrupted scan goes on where it stopped. Reads JPEG, PNG and WebP.
+      On Windows, skips photos that are only in the cloud, instead of downloading them.
 
   list FOLDER
       Shows the suggestions of the last scan, one per line: the kind, the photo, and for a copy
@@ -66,6 +67,7 @@ priv struct ScanResult {
     unreadable: Vec<str>
     unsupported: u64
     unreachable: u64
+    only_online: u64
     screenshots: u64
     papers: u64
     copies: u64
@@ -108,7 +110,7 @@ priv struct Order {
 priv fn explain_scan(p: spleen.scan.Problem, folder: str) -> str {
     match p {
         .NotAFolder => "$folder is not a folder",
-        .NoHome => "HOME is not set",
+        .NoHome => if std.os.target() is .Windows { "LOCALAPPDATA is not set" } else { "HOME is not set" },
         .NoModel { path } => "the image model is missing: $path",
         .NeverScanned => "scan it first: spleen scan $folder",
     }
@@ -138,7 +140,7 @@ fn scan(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.task
         let drops = spleen.scan.drops(o.folder)?
         let result = ScanResult {
             photos: report.photos, read: report.read, unreadable: report.unreadable.clone(), unsupported: report.unsupported
-            unreachable: report.unreachable, screenshots: 0, papers: 0, copies: 0, dropped: 0
+            unreachable: report.unreachable, only_online: report.only_online, screenshots: 0, papers: 0, copies: 0, dropped: 0
         }
         for s in spleen.scan.suggestions(o.folder)? {
             if drops.has(s) { result.dropped += 1 } else {
@@ -157,6 +159,7 @@ fn scan(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.task
         if result.unsupported > 0 { say("${result.unsupported} skipped: HEIC, AVIF, TIFF and DNG are not supported yet")? }
         for path in result.unreadable { say("cannot read: ${plain(path)}")? }
         if result.unreachable > 0 { say("${result.unreachable} files or folders skipped: no access, or a name that is not valid text")? }
+        if result.only_online > 0 { say("${result.only_online} skipped: only in the cloud, and looking at them would download them")? }
         say("Screenshots: ${result.screenshots}\nPapers: ${result.papers}\nCopies: ${result.copies}")?
         if result.dropped > 0 { say("Dropped before: ${result.dropped}")? }
         0
@@ -233,7 +236,7 @@ fn review(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.
         0
     } catch {
         std.sys.IoError { kind, path, .. } => complain("$kind: $path"),
-        spleen.review.Problem.NoBrowser => complain("cannot open a browser: xdg-open is missing"),
+        spleen.review.Problem.NoBrowser => complain(if std.os.target() is .Windows { "cannot open a browser" } else { "cannot open a browser: xdg-open is missing" }),
         std.os.Errno { .. } => complain("the system gave no random numbers"),
         http.RouteConflict.Duplicate { .. }
         | http.RouteConflict.AmbiguousParam { .. }
@@ -319,7 +322,7 @@ fn asks_for_help(args: Vec<str>) -> bool {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc, spleen.windows.Kernel, spleen.windows.Files } {
         let args = std.os.args()
         if asks_for_help(args) {
             return if (try say(HELP)) is .Ok(_) { 0 } else { 1 }

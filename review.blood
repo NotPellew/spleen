@@ -296,14 +296,21 @@ priv fn random_name() -> str needs { std.sys.Random } fails { std.os.Errno } {
 }
 
 priv fn open_browser(move link: str) needs { std.sys.Process } fails { std.sys.IoError, Problem } {
-    let started = std.sys.Process.run_status(std.sys.Command {
+    let started = std.sys.Process.run_status(if std.os.target() is .Windows { std.sys.Command {
+        program: "rundll32"
+        args: ["url.dll,FileProtocolHandler", link]
+        cwd: ""
+        stdout: .Null
+        stderr: .Null
+        timeout_ns: 10_000_000_000
+    } } else { std.sys.Command {
         program: "sh"
         args: ["-c", "command -v xdg-open >/dev/null || exit 1; setsid xdg-open \"$$1\" >/dev/null 2>&1 &", "sh", link]
         cwd: ""
         stdout: .Null
         stderr: .Null
         timeout_ns: 10_000_000_000
-    })?
+    } })?
     if !(started.status is .Code(0)) { fail .NoBrowser }
 }
 

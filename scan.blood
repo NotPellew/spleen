@@ -34,6 +34,8 @@ pub struct Report {
     unsupported: u64
     /// Folders that could not be opened and files whose names are not valid text.
     unreachable: u64
+    /// Photos whose contents only a cloud service has. Reading them would download them.
+    only_online: u64
 }
 
 /// What the names in a folder say, without a look at the files.
@@ -42,6 +44,7 @@ pub struct Names {
     photos: Vec<str>
     unsupported: u64
     unreachable: u64
+    only_online: u64
 }
 
 /// A folder to choose, and how many photos Spleen can read in it.
@@ -51,8 +54,13 @@ pub struct Folder {
     photos: u64
 }
 
+/// Where Spleen keeps things: below what `variable` names or `fallback` in the home folder, and in one place on Windows.
 priv fn home_for(variable: str, fallback: str) -> str needs { std.sys.Env } fails { Problem } {
     if std.sys.Env.var_non_empty(variable) is .Some(folder) && std.path.is_abs(folder) { return std.path.join(folder, "spleen") }
+    if std.os.target() is .Windows {
+        let .Some(folder) = std.sys.Env.var_non_empty("LOCALAPPDATA") else { fail .NoHome }
+        return std.path.join(folder, "spleen")
+    }
     let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail .NoHome }
     std.path.join(home, "$fallback/spleen")
 }
@@ -73,6 +81,8 @@ priv fn has_extension(name: str, among: [str]) -> bool {
     false
 }
 
+priv fn is_clutter(name: str) -> bool { spleen.windows.is_same_name(name, spleen.moves.CLUTTER) }
+
 /// Whether `found` is all that is in a Clutter folder made by Spleen.
 priv fn is_ours(found: [std.sys.DirEntry]) -> bool {
     for entry in found {
@@ -84,7 +94,7 @@ priv fn is_ours(found: [std.sys.DirEntry]) -> bool {
 /// Every photo below `root`, without hidden files and symbolic links. Clutter stays out: the one of
 /// this folder, and those that Spleen made in folders further down.
 priv fn walk(root: str) -> Names needs { std.sys.Fs } {
-    let out = Names { photos: [], unsupported: 0, unreachable: 0 }
+    let out = Names { photos: [], unsupported: 0, unreachable: 0, only_online: 0 }
     let open: Vec<str> = [""]
     while (try open.pop()).ok() is .Some(folder) {
         let listing = try std.sys.Fs.list_lossless(std.path.join(root, folder))
@@ -92,18 +102,23 @@ priv fn walk(root: str) -> Names needs { std.sys.Fs } {
             out.unreachable += 1
             continue
         }
-        if folder.ends_with("/${spleen.moves.CLUTTER}") && is_ours(found.entries) { continue }
+        if !folder.is_empty() && is_clutter(std.path.file_name(folder) ?? "") && is_ours(found.entries) { continue }
         out.unreachable += found.invalid.len()
         for entry in found.entries {
-            if entry.name.starts_with(".") { continue }
+            if entry.hidden || entry.name.starts_with(".") { continue }
+            if spleen.windows.is_ambiguous(entry.name) {
+                out.unreachable += 1
+                continue
+            }
             let place = if folder.is_empty() { entry.name.clone() } else { "$folder/${entry.name}" }
             match entry.kind {
-                .Dir => if place != spleen.moves.CLUTTER { open.push(place) },
+                .Dir => if !is_clutter(place) { open.push(place) },
                 .File => {
                     if has_extension(entry.name, LATER) { out.unsupported += 1 }
                     if has_extension(entry.name, READABLE) { out.photos.push(place) }
                 },
-                _ => (),
+                .Other => if std.os.target() is .Windows && has_extension(entry.name, READABLE) { out.only_online += 1 },
+                .Symlink => (),
             }
         }
     }
@@ -226,6 +241,7 @@ fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights
         unreadable
         unsupported: names.unsupported
         unreachable: names.unreachable
+        only_online: names.only_online
     }
 }
 

@@ -1,0 +1,88 @@
+/// What Spleen needs from Windows and Blood's std doesn't offer. On other systems, nothing in here does anything.
+namespace spleen.windows
+
+const WRITE_DATA: u32 = 0x2
+const SHARE_ALL: u32 = 0x7
+const OPEN_EXISTING: u32 = 3
+const BACKUP_SEMANTICS: u32 = 0x0200_0000
+const INVALID_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+const INVALID_ATTRIBUTES: u32 = 0xFFFF_FFFF
+/// OFFLINE, RECALL_ON_OPEN and RECALL_ON_DATA_ACCESS: reading the file would fetch it first.
+const ELSEWHERE: u32 = 0x0044_1000
+
+@target(os: "windows")
+pub shareable extern service Kernel {
+    fn create_file(@ptr path: [u16], access: u32, share: u32, @ptr security: Option<[u8]>, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    fn flush_file(handle: u64) -> i32 = "FlushFileBuffers";
+    fn close(handle: u64) -> i32 = "CloseHandle";
+    fn move_file(@ptr from: [u16], @ptr to: [u16], flags: u32) -> i32 = "MoveFileExW";
+    fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW";
+    fn last_error() -> u32 = "GetLastError";
+}
+
+/// Whether Windows would take `name` for another one: it ignores dots and spaces at the end.
+pub fn is_ambiguous(name: str) -> bool {
+    std.os.target() is .Windows && (name.ends_with(".") || name.ends_with(" "))
+}
+
+/// Whether two names in the same folder mean the same file there.
+pub fn is_same_name(a: str, b: str) -> bool {
+    if std.os.target() is .Windows { std.text.eq_fold(a, b) } else { a == b }
+}
+
+/// Changes the disk calls that don't do on Windows what `moves.blood` relies on.
+pub layer Files: std.sys.Fs needs { std.sys.Fs, std.os.Libc, Kernel } {
+    /// Renames the file, unless something has the new name. Windows refuses hard links for files that OneDrive
+    /// looks after, and doesn't let one of two names go while another program has the file open.
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if std.os.target() is .Windows {
+            // Without file numbers, as on FAT, nobody could tell after a crash which file is which.
+            if std.sys.Fs.stat_os(from)?.file_id() is .None { fail std.sys.io_of(std.os.ENOTSUP, from.display_safe()) }
+            let error = {
+                if Kernel.move_file(std.sys.to_win32_wide_path(from.to_str_lossy()), std.sys.to_win32_wide_path(to.to_str_lossy()), 0) != 0 { 0 } else { Kernel.last_error() }
+            }
+            if error != 0 { fail std.sys.io_of(std.sys.win32_error_to_errno(error), to.display_safe()) }
+        } else { std.sys.Fs.link_os(from, to)? }
+    }
+
+    /// Blood's own does nothing on Windows. A folder that this user cannot change has nothing to flush.
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
+        if std.os.target() is .Windows {
+            let error = {
+                let folder = Kernel.create_file(std.sys.to_win32_wide_path(dir.to_str_lossy()), WRITE_DATA, SHARE_ALL, .None, OPEN_EXISTING, BACKUP_SEMANTICS, 0)
+                if folder == INVALID_HANDLE { 0 } else {
+                    let error = if Kernel.flush_file(folder) != 0 { 0 } else { Kernel.last_error() }
+                    let _ = Kernel.close(folder)
+                    error
+                }
+            }
+            let code = std.sys.win32_error_to_errno(error)
+            if error != 0 && !std.os.full_sync_unsupported(code) { fail std.sys.io_of(code, dir.display_safe()) }
+        } else { std.sys.Fs.sync_dir_os(dir)? }
+    }
+
+    /// The path as the disk spells it, so that `c:\photos` and `C:\Photos` are one library.
+    fn resolve(path: str) -> str fails { std.sys.IoError } {
+        if std.os.target() is .Windows {
+            try {
+                std.os.physical_path(path)?
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, path),
+            }
+        } else { std.sys.Fs.resolve(path)? }
+    }
+    /// Lists a file as `.Other` if only a cloud service such as OneDrive has its contents, so that reading it would
+    /// download it.
+    fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } {
+        let out = std.sys.Fs.list_lossless(dir)?
+        if std.os.target() is .Windows {
+            for i in 0..out.entries.len() {
+                if !(out.entries[i].kind is .File) { continue }
+                let found = Kernel.attributes(std.sys.to_win32_wide_path(std.path.join(dir, out.entries[i].name)))
+                if found != INVALID_ATTRIBUTES && found & ELSEWHERE != 0 { out.entries[i].kind = .Other }
+            }
+        }
+        move out
+    }
+    ..
+}
