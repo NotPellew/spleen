@@ -110,6 +110,39 @@ test "only the chosen photos move, and undo takes back the batch it was asked fo
     }
 }
 
+test "the better version of a copy goes only if it was chosen as well" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
+        set_up()?
+        put("trip/best (2).jpg", "the same")?
+        let state = std.path.parent(spleen.scan.library(FOLDER)?.records) ?? "/"
+        let st = std.sys.Fs.lstat("$FOLDER/trip/best (2).jpg")?
+        let log = "$state/seen-2.jsonl"
+        let last = std.sys.Fs.read_text(log)?.split("\n").filter({ line => line.contains("best (1)") })[0]
+        let old = std.json.decode<spleen.suggest.Seen>(last)?
+        std.sys.write_text(log, "${std.sys.Fs.read_text(log)?}${std.json.encode(spleen.suggest.Seen { path: "trip/best (2).jpg", inode: st.inode, modified_ns: st.modified.ns, ..old })}\n")?
+        provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
+            let shown = page()?
+            let copies = [o.id for o in shown.offers if o.copy_of == .Some("trip/best.jpg")]
+            assert copies.len() == 2
+            // A screenshot has no better version.
+            assert http.call_req(http.TestReq.post("/secret/move").json(MoveOrder { view: shown.view, photos: [], better: [0] })).status == 409
+            let order = MoveOrder { view: shown.view, photos: copies.clone(), better: copies.clone() }
+            let done = std.json.decode<Done>(http.call_req(http.TestReq.post("/secret/move").json(order)).body_text()?)?
+            assert done.moved == 3 && done.left.is_empty()
+            assert std.sys.Fs.exists("$FOLDER/Clutter/Copies/trip/best.jpg")? && !std.sys.Fs.exists("$FOLDER/trip/best.jpg")?
+            assert http.call_req(http.TestReq.post("/secret/undo").json(UndoOrder { batch: 1 })).status == 200
+            assert page()?.offers.len() == shown.offers.len()
+
+            // A copy that changed no longer vouches for its better version.
+            let again = page()?
+            put("trip/best (1).jpg", "a holiday photo")?
+            let changed = [o.id for o in again.offers if o.path == "trip/best (1).jpg"]
+            let refused = std.json.decode<Done>(http.call_req(http.TestReq.post("/secret/move").json(MoveOrder { view: again.view, photos: [], better: changed })).body_text()?)?
+            assert refused.moved == 0 && refused.left[0].path == "trip/best.jpg"
+        }
+    }
+}
+
 test "a photo moves only while it is what the page showed, and a copy only while the better version is there" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(home()?) } {
         set_up()?

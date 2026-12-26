@@ -59,6 +59,8 @@ priv struct StayOrder {
 priv struct MoveOrder {
     view: u64
     photos: Vec<u64>
+    /// Copies whose better version shall go too.
+    better: Vec<u64> = []
 }
 
 @derive(std.Json, Copy)
@@ -224,13 +226,20 @@ needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem, 
     let reserved: Set<str> = Set.new<str>()
     let transfers: Vec<spleen.moves.Transfer> = []
     let left: Vec<Left> = []
-    for offer in chosen {
+    // Each file once, with the offer it was shown for.
+    let files: Vec<(spleen.moves.Stamp, spleen.suggest.Suggestion)> = [(offer.file.clone(), offer.clone()) for offer in chosen]
+    let taken: Set<str> = Set.new<str>()
+    for offer in ordered(view, order.view, order.better)? {
+        let .Some(better) = offer.better else { fail .Outdated }
+        if taken.insert(better.path.clone()) { files.push((better.clone(), offer.clone())) }
+    }
+    for (file, offer) in files {
         if !current.contains(offer) {
-            left.push(Left { path: offer.file.path.clone(), why: .Changed })
+            left.push(Left { path: file.path.clone(), why: .Changed })
             continue
         }
-        if (try library.plan(offer.kind, offer.file, mut reserved)).ok() is .Some(t) { transfers.push(t) }
-        else { left.push(Left { path: offer.file.path.clone(), why: .Missing }) }
+        if (try library.plan(offer.kind, file, mut reserved)).ok() is .Some(t) { transfers.push(t) }
+        else { left.push(Left { path: file.path.clone(), why: .Missing }) }
     }
     done(library.apply(move transfers)?, move left)
 }

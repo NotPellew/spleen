@@ -74,6 +74,7 @@ for number, photo in enumerate(photos[:30]):
     if number < 10:
         (library / "backup").mkdir(exist_ok=True)
         (library / "backup" / f"{photo.stem} <b>&'\"ü 1{photo.suffix}").write_bytes(photo.read_bytes())
+(library / "backup/a third version.jpg").write_bytes(photos[0].read_bytes())
 for number, photo in enumerate(photos[30:42]):
     (library / "phone").mkdir(exist_ok=True)
     Image.open(photo).convert("RGB").resize((540, 1200)).save(library / f"phone/Screenshot_{number}.png")
@@ -117,7 +118,7 @@ with sync_playwright() as playwright:
         page.screenshot(path=pictures / "larger.png")
     page.keyboard.press("Escape")
 
-    kept = page.locator(".frame[aria-pressed]").nth(2)
+    kept = page.locator(".frame[aria-pressed]:not(.best)").nth(2)
     kept_path = kept.get_attribute("aria-label")
     kept.click()
     page.click("#move")
@@ -126,19 +127,39 @@ with sync_playwright() as playwright:
     check(page.inner_text("#status").startswith(f"Moved {count - 1} photos."), f"unexpected status {page.inner_text('#status')}")
     check(sum(name.startswith("Clutter/") for name in after) == count - 1 and kept_path in after, "wrong photos moved")
     check(sorted(after.values()) == sorted(before.values()), "moving changed a file")
-    check(page.locator(".frame[aria-pressed=false]").count() == 1, "the photo that stays was not remembered")
+    check(page.locator(".frame[aria-pressed=false]:not(.best)").count() == 1, "the photo that stays was not remembered")
     if pictures:
         page.screenshot(path=pictures / "moved.png")
     page.click("#undo")
     until(page, "document.querySelector('#status').textContent.startsWith('Put back')")
     check(tree() == before and not (library / "Clutter").exists(), "undo did not restore the folder")
-    check(page.locator(".frame[aria-pressed]").count() == count, "suggestions did not return after undo")
-    page.reload()
-    until(page, "document.querySelectorAll('.frame[aria-pressed]').length > 0")
-    check(page.locator(".frame[aria-pressed=false]").get_attribute("aria-label") == kept_path, "the photo that stays was forgotten")
+    check(page.locator(".frame[aria-pressed]:not(.best)").count() == count, "suggestions did not return after undo")
+
+    # A best version goes along only after a click on it.
+    best = page.locator(".frame.best").first
+    best_path = best.get_attribute("aria-label")
+    best.click()
     page.locator("section button", has_text="Let all stay").last.click()
     page.locator("section button", has_text="Move all").last.click()
-    check(page.locator(".frame[aria-pressed=false]").count() == 1, "the buttons for a whole section do not work")
+    check(page.locator(".frame.best[aria-pressed=true]").count() == 0, "Move all marked a best version")
+    best.click()
+    if pictures:
+        best.scroll_into_view_if_needed()
+        page.wait_for_timeout(500)
+        page.screenshot(path=pictures / "best.png")
+    expected = page.locator(".frame[aria-pressed=true]").count()
+    page.click("#move")
+    until(page, "document.querySelector('#status').textContent.startsWith('Moved')")
+    check(page.inner_text("#status").startswith(f"Moved {expected} photos.") and f"Clutter/Copies/{best_path}" in tree() and best_path not in tree(), "the chosen best version did not move")
+    page.click("#undo")
+    until(page, "document.querySelector('#status').textContent.startsWith('Put back')")
+    check(tree() == before, "undo did not restore a best version")
+    page.reload()
+    until(page, "document.querySelectorAll('.frame[aria-pressed]').length > 0")
+    check(page.locator(".frame[aria-pressed=false]:not(.best)").get_attribute("aria-label") == kept_path, "the photo that stays was forgotten")
+    page.locator("section button", has_text="Let all stay").last.click()
+    page.locator("section button", has_text="Move all").last.click()
+    check(page.locator(".frame[aria-pressed=false]:not(.best)").count() == 1, "the buttons for a whole section do not work")
 
     # The same after a restart, with undo on the command line.
     page.click("#move")
@@ -156,7 +177,7 @@ with sync_playwright() as playwright:
     process, link = start()
     page.goto(link)
     until(page, "document.querySelectorAll('.frame[aria-pressed]').length > 0")
-    check(page.locator(".frame[aria-pressed]").count() == count - 1 and page.inner_text("#hidden").startswith("1 photo not shown"), "the page does not say what was dropped before")
+    check(page.locator(".frame[aria-pressed]:not(.best)").count() == count - 1 and page.inner_text("#hidden").startswith("1 photo not shown"), "the page does not say what was dropped before")
     if pictures:
         page.screenshot(path=pictures / "dropped.png")
     until(page, LOADED)

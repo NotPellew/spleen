@@ -13,7 +13,7 @@ pub const HTML: str = "<!doctype html>
 <header>
 <h1>Spleen</h1>
 <p id=folder></p>
-<p>Marked photos move to the Clutter folder. Click a photo to let it stay, and it will not be suggested again. Nothing is deleted, and you can undo a move.</p>
+<p><strong>Photos marked red go to a folder named Clutter when you press Move.</strong> Click a photo to change that. One that you let stay will not be suggested again. Nothing is deleted, and you can undo a move.</p>
 <p id=hidden></p>
 </header>
 <main></main>
@@ -38,11 +38,12 @@ section>button{margin:0 8px 14px 0}
 button{font:inherit;padding:7px 14px;cursor:pointer}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:16px 12px}
 .card{display:flex;flex-direction:column;gap:4px;min-width:0}
-.pair{grid-column:span 2;display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.pair,.group{display:grid;gap:6px;padding:8px;border-radius:12px;background:#8882}
+.pair{grid-column:span 2;grid-template-columns:1fr 1fr}
+.group{grid-column:1/-1;grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}
 .frame{box-sizing:border-box;width:100%;height:210px;padding:0;border:4px solid transparent;border-radius:8px;background:#8883;overflow:hidden;position:relative}
 .frame img{width:100%;height:100%;object-fit:contain;display:block}
 .frame[aria-pressed=true]{border-color:var(--mark)}
-.frame[aria-pressed=false] img{opacity:.45}
 .badge{position:absolute;inset:auto 0 0;padding:3px;background:#444;color:#fff;font-weight:600}
 [aria-pressed=true] .badge{background:var(--mark)}
 .name{font-size:.82rem;opacity:.85}
@@ -62,7 +63,7 @@ pub const SCRIPT: str = "'use strict';
 const kinds = {
   Screenshot: ['Screenshots', ''],
   Paper: ['Papers and receipts', ''],
-  Copy: ['Copies', 'Left: the version that stays. Right: the copy that moves.'],
+  Copy: ['Copies', 'The best one of each group stays, unless you click it too.'],
 };
 const reasons = {
   Changed: 'changed since this page showed it',
@@ -72,6 +73,8 @@ const reasons = {
 };
 const at = id => document.getElementById(id);
 let shown = { view: 0, offers: [], hidden: 0, undo: null };
+// The best versions that shall go too, by path. Nothing but a click on one puts it here.
+const going = new Set();
 
 const el = (tag, set = {}, ...inside) => {
   const node = Object.assign(document.createElement(tag), set);
@@ -106,25 +109,49 @@ function picture(offer, stays) {
 function enlarge(offer) {
   const figure = (path, stays, note) => el('figure', {},
     el('img', { src: source(offer, stays), alt: path }), el('figcaption', { className: 'name', textContent: note + path }));
-  at('large').replaceChildren(...(offer.copy_of ? [figure(offer.copy_of, true, 'Stays: ')] : []), figure(offer.path, false, ''));
+  at('large').replaceChildren(...(offer.copy_of ? [figure(offer.copy_of, true, 'The best: ')] : []), figure(offer.path, false, offer.copy_of ? 'The copy: ' : ''));
   document.querySelector('dialog').showModal();
 }
 
-function card(offer) {
+// A photo to click. isBest says that this is about the best version, not about the offered copy.
+function card(offer, isBest) {
+  const path = isBest ? offer.copy_of : offer.path;
+  const goes = () => isBest ? going.has(path) : !offer.stays;
   const badge = el('span', { className: 'badge' });
-  const frame = el('button', { className: 'frame', type: 'button' }, picture(offer, false), badge);
-  frame.setAttribute('aria-label', offer.path);
+  const frame = el('button', { className: isBest ? 'frame best' : 'frame', type: 'button' }, picture(offer, isBest), badge);
+  frame.setAttribute('aria-label', path);
   const draw = () => {
-    frame.setAttribute('aria-pressed', !offer.stays);
-    badge.textContent = offer.stays ? 'Stays' : 'Moves';
+    frame.setAttribute('aria-pressed', goes());
+    badge.textContent = goes() ? 'To Clutter' : isBest ? 'Best, stays' : 'Stays';
   };
-  frame.onclick = () => decide([{ offer, draw }], !offer.stays);
+  frame.onclick = () => {
+    if (!isBest) return decide([{ offer, draw }], !offer.stays);
+    if (!going.delete(path)) going.add(path);
+    draw();
+    total();
+  };
   draw();
   const larger = el('button', { className: 'view', type: 'button', textContent: 'Larger', onclick: () => enlarge(offer) });
-  const own = el('div', { className: 'card' }, frame, el('span', { className: 'name', textContent: offer.path }), larger);
-  const node = !offer.copy_of ? own : el('div', { className: 'pair' },
-    el('div', { className: 'card' }, el('div', { className: 'frame' }, picture(offer, true)), el('span', { className: 'name', textContent: offer.copy_of })), own);
-  return { offer, node, draw };
+  return { offer, draw, node: el('div', { className: 'card' }, frame, el('span', { className: 'name', textContent: path }), larger) };
+}
+
+// The cards of a section, and what to show: single photos, or each best version with its copies.
+function arrange(offers) {
+  const groups = new Map();
+  for (const offer of offers) {
+    const key = offer.copy_of || offer.path;
+    groups.set(key, [...(groups.get(key) || []), offer]);
+  }
+  const cards = [], bests = [], nodes = [];
+  for (const members of groups.values()) {
+    const own = members.map(offer => card(offer, false));
+    cards.push(...own);
+    if (!members[0].copy_of) { nodes.push(own[0].node); continue; }
+    const best = card(members[0], true);
+    bests.push(best);
+    nodes.push(el('div', { className: members.length === 1 ? 'pair' : 'group' }, best.node, ...own.map(c => c.node)));
+  }
+  return { cards, bests, nodes };
 }
 
 // Shows the decision at once, and shows what is true again if Spleen could not remember it.
@@ -136,7 +163,7 @@ async function decide(cards, stays) {
 
 const chosen = () => shown.offers.filter(offer => !offer.stays);
 function total() {
-  const n = chosen().length;
+  const n = chosen().length + going.size;
   at('move').hidden = shown.offers.length === 0;
   at('move').disabled = n === 0;
   at('move').textContent = 'Move ' + count(n) + ' to Clutter';
@@ -144,14 +171,19 @@ function total() {
 
 async function load() {
   shown = await ask('data');
+  for (const path of going) if (!shown.offers.some(offer => offer.copy_of === path)) going.delete(path);
   near.disconnect();
   at('folder').textContent = shown.folder;
   document.querySelector('main').replaceChildren(...Object.entries(kinds).flatMap(([kind, [title, help]]) => {
-    const cards = shown.offers.filter(offer => offer.kind === kind).map(card);
+    const { cards, bests, nodes } = arrange(shown.offers.filter(offer => offer.kind === kind));
     if (!cards.length) return [];
-    const all = (label, stays) => el('button', { type: 'button', textContent: label, onclick: () => decide(cards, stays) });
+    // Move all means the suggestions, so the best versions stay where they are.
+    const all = (label, stays) => el('button', { type: 'button', textContent: label, onclick: () => {
+      if (stays) for (const { offer, draw } of bests) { going.delete(offer.copy_of); draw(); }
+      decide(cards, stays);
+    } });
     return [el('section', {}, el('h2', { textContent: title + ' (' + cards.length + ')' }), el('p', { textContent: help }),
-      all('Move all', false), all('Let all stay', true), el('div', { className: 'grid' }, ...cards.map(c => c.node)))];
+      all('Move all', false), all('Let all stay', true), el('div', { className: 'grid' }, ...nodes))];
   }));
   total();
   at('hidden').textContent = shown.hidden ? count(shown.hidden) + ' not shown, because the suggestion was dropped before. To see which: spleen list --dropped' : '';
@@ -171,7 +203,8 @@ async function step(work) {
 
 const report = (verb, { moved, left }) =>
   verb + ' ' + count(moved) + '.' + left.map(({ path, why }) => String.fromCharCode(10) + 'Left alone: ' + path + ', ' + reasons[why]).join('');
-at('move').onclick = () => step(async () => report('Moved', await ask('move', { view: shown.view, photos: chosen().map(offer => offer.id) })));
+at('move').onclick = () => step(async () => report('Moved', await ask('move', { view: shown.view, photos: chosen().map(offer => offer.id),
+  better: [...going].map(path => shown.offers.find(offer => offer.copy_of === path).id) })));
 at('undo').onclick = () => step(async () => report('Put back', await ask('undo', { batch: shown.undo.batch })));
 at('finish').onclick = async () => {
   try { await ask('finish', null); } catch (problem) { at('status').textContent = problem.message; return; }
