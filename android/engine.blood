@@ -37,6 +37,8 @@ const BACK: u32 = 115
 const SETTLE: u32 = 116
 const START: u32 = 117
 const LIST: u32 = 118
+/// Comes with a `Landed` as JSON in place of the folder.
+const LANDED: u32 = 119
 
 /// Where Android lets an app move photos.
 const TOPS: [str; 2] = ["DCIM", "Pictures"]
@@ -49,11 +51,13 @@ shareable extern service Turn { fn is_over() -> i32 = "spleen_is_over"; }
 layer Impatient: spleen.scan.Patience needs { Turn } { fn is_over() -> bool { Turn.is_over() != 0 } }
 
 /// On a phone, only the system may move photos.
-layer NoMoves: spleen.system.Names needs { std.os.Libc } {
+layer NoMoves: spleen.system.Names needs { std.sys.Fs, std.os.Libc } {
     fn rename(_from: str, to: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, to) }
     fn remove_folder(path: str) fails { std.sys.IoError } {
         try { std.os.rmdir(path)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
     }
+    /// There is only one disk, the phone's own.
+    fn mark(folder: str) -> str fails { std.sys.IoError } { "${std.sys.Fs.lstat(folder)?.inode}" }
 }
 
 @derive(std.Json)
@@ -68,6 +72,14 @@ priv struct Order {
     folder: str
     base: str
     errands: Vec<Errand>
+}
+
+/// Android gave a file the place `real` instead of `meant`. Both are in the phone's storage.
+@derive(std.Json)
+priv struct Landed {
+    folder: str
+    meant: str
+    real: str
 }
 
 /// The number of a box, as it travels: eight bytes, highest first.
@@ -106,7 +118,7 @@ priv fn choice() -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var_no
 
 priv fn complain(problem: str) needs { Phone } { Phone.tell(PROBLEM, problem) }
 
-priv fn look(chosen: str, scanning: bool) -> spleen.phone.Looked needs { std.sys.Fs, std.sys.Env }
+priv fn look(chosen: str, scanning: bool) -> spleen.phone.Looked needs { std.sys.Fs, spleen.system.Names, std.sys.Env }
 fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
     let folder = full(chosen)
     let known = try {
@@ -141,16 +153,18 @@ priv fn libraries(chosen: str) -> Vec<spleen.moves.Library> needs { std.sys.Fs, 
 }
 
 /// The library with the newest move out of the folder `chosen`.
-priv fn last_used(chosen: str) -> Option<spleen.moves.Library> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
+priv fn last_used(chosen: str) -> Option<spleen.moves.Library> needs { std.sys.Fs, spleen.system.Names, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
     for l in libraries(chosen)? { if l.newest()? is .Some(_) { return .Some(l.clone()) } }
     .None
 }
 
 priv fn carry(chosen: str, l: spleen.moves.Library, moves: Vec<(str, str)>) needs { Phone } {
     let errands = [Errand { from: from.clone(), to: to.clone() } for (from, to) in moves]
-    let base = if l.within.is_empty() { chosen.clone() } else { spleen.phone.top_of(chosen) }
-    Phone.tell(CARRY, std.json.encode(Order { folder: chosen.clone(), base, errands }))
+    Phone.tell(CARRY, std.json.encode(Order { folder: chosen.clone(), base: base_of(chosen, l), errands }))
 }
+
+/// The folder in the phone's storage that places in `l` are relative to.
+priv fn base_of(chosen: str, l: spleen.moves.Library) -> str { if l.within.is_empty() { chosen.clone() } else { spleen.phone.top_of(chosen) } }
 
 /// Makes the picture that `wish` is about.
 priv fn show(move wish: spleen.phone.Wish) needs { std.sys.Fs, std.sys.Env, Phone } {
@@ -166,7 +180,7 @@ priv fn show(move wish: spleen.phone.Wish) needs { std.sys.Fs, std.sys.Env, Phon
 
 /// Does one job about the folder `chosen`. `number` is a box from the screen, or what the job says.
 priv fn perform(job: u32, number: u64, chosen: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience, spleen.system.Names, Phone }
-fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem, spleen.vision.BadWeights } {
+fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem, spleen.vision.BadWeights, std.json.Bad } {
     let folder = full(chosen)
     match job {
         START => {
@@ -176,6 +190,8 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
         },
         LIST => send(FOLDERS, std.hot.box_new_shared<Vec<spleen.scan.Folder>>(spleen.scan.folders(full(""), TOPS)), ""),
         SCAN => {
+            // Some apps remove an album once it is empty. Undo needs it again.
+            if !std.sys.Fs.exists(folder)? { std.sys.Fs.make_dir_all(folder)? }
             std.sys.Fs.write_atomic(choice(), chosen)?
             let _ = try { spleen.scan.run(folder, full(spleen.phone.top_of(chosen)))? } catch {
                 spleen.scan.Stopped {} => return,
@@ -198,6 +214,15 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
         BACK => {
             let .Some(l) = last_used(chosen)? else { fail spleen.moves.Problem.NothingToUndo }
             carry(chosen, l, l.hand_back(number)?)
+        },
+        LANDED => {
+            let news = std.json.decode<Landed>(chosen)?
+            for l in libraries(news.folder)? {
+                let base = "${base_of(news.folder, l)}/"
+                if news.meant.starts_with(base) && news.real.starts_with(base) {
+                    l.landed(news.meant[base.len()..news.meant.len()].clone(), news.real[base.len()..news.real.len()].clone())?
+                }
+            }
         },
         SETTLE => {
             let handled: Vec<spleen.moves.Handled> = []
@@ -223,6 +248,8 @@ pub fn work(job: u32, number: u64, folder: [u8]) {
             spleen.scan.Problem.NotAFolder => complain("There is no folder for Spleen to look at."),
             spleen.scan.Problem.NoHome | spleen.scan.Problem.NoModel { .. } | spleen.scan.Problem.NeverScanned
             | spleen.vision.BadWeights.WrongSize { .. } | spleen.vision.BadWeights.WrongFormat => complain("Spleen is not installed properly. Install it again."),
+            std.json.Bad { .. } => Phone.tell(NOTE, "Java sent something else"),
+            spleen.moves.Problem.OtherFolder => complain("These photos were moved in another folder that was here then, so Spleen leaves them alone."),
             spleen.moves.Problem.Busy => complain("Spleen is still moving photos."),
             spleen.moves.Problem.Damaged { .. } => complain("Spleen's notes about the last move are damaged, so it leaves your photos alone."),
             spleen.moves.Problem.Halfway { .. } => complain("Your phone could not finish a move. Try again."),

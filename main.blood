@@ -123,6 +123,7 @@ priv fn explain_moves(p: spleen.moves.Problem, folder: str) -> str {
         .Busy => "another Spleen is moving files in $folder",
         .Damaged { record } => "this record of an unfinished move is damaged: $record",
         .NothingToUndo => "nothing to undo",
+        .OtherFolder => "these photos were moved in another folder that was at $folder then: a different disk, or a copy from a backup took its place. Nothing was touched, and undo works again once that folder is back",
         .Halfway { path } => "the disk failed halfway, so some photos may have moved and others not: $path. Undo puts back what moved",
     }
 }
@@ -137,7 +138,7 @@ fn complain(message: str) -> u8 needs { std.sys.Stdio } {
 
 fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
 
-fn scan(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
+fn scan(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
     try {
         let report = spleen.scan.run(o.folder)?
         let drops = spleen.scan.drops(o.folder)?
@@ -177,6 +178,7 @@ fn scan(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.task
         spleen.moves.Problem.Busy => complain(explain_moves(.Busy, o.folder)),
         spleen.moves.Problem.Damaged { record } => complain(explain_moves(.Damaged(record), o.folder)),
         spleen.moves.Problem.NothingToUndo => complain(explain_moves(.NothingToUndo, o.folder)),
+        spleen.moves.Problem.OtherFolder => complain(explain_moves(.OtherFolder, o.folder)),
         spleen.moves.Problem.Halfway { path } => complain(explain_moves(.Halfway(path), o.folder)),
     }
 }
@@ -255,6 +257,7 @@ fn review(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, 
         spleen.moves.Problem.Busy => complain(explain_moves(.Busy, o.folder)),
         spleen.moves.Problem.Damaged { record } => complain(explain_moves(.Damaged(record), o.folder)),
         spleen.moves.Problem.NothingToUndo => complain(explain_moves(.NothingToUndo, o.folder)),
+        spleen.moves.Problem.OtherFolder => complain(explain_moves(.OtherFolder, o.folder)),
         spleen.moves.Problem.Halfway { path } => complain(explain_moves(.Halfway(path), o.folder)),
     }
 }
@@ -290,6 +293,7 @@ fn undo(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, st
         spleen.moves.Problem.Busy => complain(explain_moves(.Busy, o.folder)),
         spleen.moves.Problem.Damaged { record } => complain(explain_moves(.Damaged(record), o.folder)),
         spleen.moves.Problem.NothingToUndo => complain(explain_moves(.NothingToUndo, o.folder)),
+        spleen.moves.Problem.OtherFolder => complain(explain_moves(.OtherFolder, o.folder)),
         spleen.moves.Problem.Halfway { path } => complain(explain_moves(.Halfway(path), o.folder)),
     }
 }

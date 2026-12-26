@@ -505,7 +505,7 @@ priv fn Model.place(m: Model, mut v: ui.View<Msg>, at: u64, folder: u64, height:
             }
             v.describe(0, name)
             v.text_box("name", name, .Fill, .Fixed(22.0), text_style(mut v, 17.0, ui.FACE_SEMIBOLD, look.ink))
-            v.text_box("count", "$top${count_of(place.photos)}", .Fill, .Fixed(20.0), text_style(mut v, 14.0, ui.FACE_REGULAR, look.soft))
+            v.text_box("count", if place.photos == 0 { "${top}no photos left, but Undo works" } else { "$top${count_of(place.photos)}" }, .Fill, .Fixed(20.0), text_style(mut v, 14.0, ui.FACE_REGULAR, look.soft))
         }
     }
 }

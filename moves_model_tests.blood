@@ -1,5 +1,6 @@
-/// The protocol of `moves.blood` for one photo, as a model of which `verify` visits every reachable state. Between
-/// any two steps of Spleen, another program may change either place, Spleen may be killed, or the power may fail.
+/// The protocol of `moves.blood` as two models, of which `verify` visits every reachable state. In the first, one photo
+/// moves. Between any two steps of Spleen, another program may change either place, Spleen may be killed, or the power
+/// may fail, and between two commands another library may take the place of this one. The second has several batches.
 /// The decisions are the real ones, `went` and `came_back`. `moves_tests.blood` ties the rest to the real code.
 ///
 /// What the model takes for granted is what the system promises: a rename happens as a whole and never replaces
@@ -15,7 +16,7 @@ struct Places { home: Thing, clutter: Thing }
 
 /// What Spleen does next.
 @derive(Copy, Eq, Hash, Show)
-enum Next { Rest, FlushClutter, Record, Rename, FlushNew, FlushOld, LookHome, LookClutter, Conclude }
+enum Next { Rest, FlushClutter, Record, LookAgain, Rename, FlushNew, FlushOld, LookHome, LookClutter, Conclude }
 
 @derive(Copy, Eq, Hash, Show)
 enum Noted { Nothing, Going, Gone, Returning }
@@ -28,12 +29,19 @@ struct World {
     record: Noted
     next: Next
     undoing: bool
+    tried: Tried
     home_seen: Seen
     clutter_seen: Seen
     /// The disk answers with an error for whatever is in Clutter.
     unreadable: bool
     /// Spleen brought what is in Clutter there.
     ours: bool
+    /// Another program has moved the photo aside and may put it back.
+    aside: bool
+    /// Another library, on another disk for example, is at the path. It has a file at each place that isn't empty here.
+    swapped: bool
+    /// Spleen moved something in the other library because of this one's record.
+    strayed: bool
     /// A step of Spleen or a power cut ended a file.
     lost: bool
 }
@@ -56,12 +64,14 @@ enum Event {
     Put { at_home: bool, lasts: bool }
     Remove { at_home: bool, lasts: bool }
     ByHand { to_home: bool }
+    PutBack { at_home: bool }
     Blink
+    Swap
 }
 
 /// Ways to get the protocol wrong, to see that the rules below notice.
 @derive(Copy, Eq, Show)
-enum Mistake { None, NoRecordFirst, OldNameFirst, TurnsAtOnce, ForgetsUnsure, Replaces }
+enum Mistake { None, NoRecordFirst, OldNameFirst, TurnsAtOnce, ForgetsUnsure, Replaces, TrustsOldPlace, IgnoresSwap }
 
 @derive(Copy)
 struct Protocol { mistake: Mistake }
@@ -89,13 +99,22 @@ fn Protocol.go(m: Protocol, w: World) -> World {
         },
         .Record => {
             if m.mistake != .NoRecordFirst { s.record = if w.undoing { .Returning } else { .Going } }
+            s.next = if w.undoing { .Rename } else { .LookAgain }
+        },
+        .LookAgain => {
             s.next = .Rename
+            if w.now.home != .Photo {
+                s.tried = .Failed(if w.now.home == .Empty { .Missing } else { .Changed })
+                s.next = .LookHome
+            }
         },
         .Rename => {
+            s.tried = .Failed(.Taken)
             let (from, to) = if w.undoing { (w.now.clutter, w.now.home) } else { (w.now.home, w.now.clutter) }
             if from != .Empty && (to == .Empty || m.mistake == .Replaces) {
                 s.now = if w.undoing { Places { home: from, clutter: .Empty } } else { Places { home: .Empty, clutter: from } }
                 s.ours = !w.undoing
+                s.tried = .Renamed
                 s.lost = w.lost || ends_file(w.now, s.now)
             }
             s.next = .FlushNew
@@ -117,11 +136,11 @@ fn Protocol.go(m: Protocol, w: World) -> World {
             s.next = .Conclude
         },
         .Conclude => {
-            let v = if w.undoing { came_back(w.home_seen, w.clutter_seen, .None) } else { went(w.home_seen, w.clutter_seen, .None) }
-            let stays = v.stays && !(m.mistake == .ForgetsUnsure && v.outcome is .Unsure)
+            let v = if w.undoing { came_back(w.home_seen, w.clutter_seen, w.tried) } else { went(w.home_seen, w.clutter_seen, w.tried) }
+            let stays = v.stays && !(m.mistake == .ForgetsUnsure && v.outcome is .Unsure) && !(m.mistake == .TrustsOldPlace && w.home_seen is .Same)
             s.record = if stays { .Gone } else { .Nothing }
-            // The photo was at its old place, so whatever is in Clutter is an extra.
-            if w.home_seen is .Same { s.ours = false }
+            // Some disks could keep both names of the photo when the power failed. One of them is enough.
+            if w.home_seen is .Same && w.clutter_seen is .Same { s.ours = false }
             s = rested(s)
         },
     }
@@ -132,6 +151,7 @@ fn rested(w: World) -> World {
     let s = w
     s.next = .Rest
     s.undoing = false
+    s.tried = .Unknown
     s.home_seen = .Nothing
     s.clutter_seen = .Nothing
     s
@@ -143,16 +163,23 @@ fn changed(w: World, now: Places, lasts: bool) -> World {
     s.now = now
     if lasts { s.lasting = now }
     if now.clutter == .Empty { s.ours = false }
+    if count(now, .Photo) < count(w.now, .Photo) { s.aside = true }
     s
 }
 
 impl verify.Model<World, Event> for Protocol {
     fn init(m: Self, mut out: Vec<World>) {
         let start = Places { home: .Photo, clutter: .Empty }
-        out.push(World { now: start, lasting: start, record: .Nothing, next: .Rest, undoing: false, home_seen: .Nothing, clutter_seen: .Nothing, unreadable: false, ours: false, lost: false })
+        out.push(World { now: start, lasting: start, record: .Nothing, next: .Rest, undoing: false, tried: .Unknown, home_seen: .Nothing, clutter_seen: .Nothing, unreadable: false, ours: false, aside: false, swapped: false, strayed: false, lost: false })
     }
 
     fn actions(m: Self, w: World, mut out: Vec<Event>) {
+        if w.next is .Rest { out.push(.Swap) }
+        if w.swapped {
+            // Nobody touches this library while it is away.
+            if !(w.record is .Nothing) { out.push(.Undo) }
+            return
+        }
         if w.next is .Rest {
             if w.record is .Nothing && w.now.home == .Photo && w.now.clutter == .Empty { out.push(.Approve) }
             if w.record is .Going { out.push(.Restart) }
@@ -171,6 +198,7 @@ impl verify.Model<World, Event> for Protocol {
                 out.push(.Put { at_home, lasts })
                 if there != .Empty { out.push(.Remove { at_home, lasts }) }
             }
+            if w.aside { out.push(.PutBack { at_home }) }
             if there == .Empty && (w.now.home != .Empty || w.now.clutter != .Empty) { out.push(.ByHand { to_home: at_home }) }
         }
         out.push(.Blink)
@@ -180,14 +208,19 @@ impl verify.Model<World, Event> for Protocol {
         let s = w
         match e {
             .Approve => s.next = .Record,
-            .Undo => {
+            .Undo => if w.swapped { s.strayed = m.mistake is .IgnoresSwap } else {
                 s.undoing = true
                 s.next = if w.record is .Returning { .Rename } else if m.mistake is .TurnsAtOnce { .Record } else { .FlushClutter }
             },
             .Restart => s.next = .FlushNew,
             .Go => s = m.go(w),
             // A failed rename is followed by the look. Any other failure ends the command.
-            .Fail => s = if w.next is .Rename { let t = w; t.next = .FlushNew; t } else { rested(w) },
+            .Fail => s = if w.next is .Rename {
+                let t = w
+                t.tried = .Failed(.Refused)
+                t.next = .FlushNew
+                t
+            } else { rested(w) },
             .FailUnheeded => s.next = .LookHome,
             .FailLate => s = rested(m.go(w)),
             .Kill => s = rested(w),
@@ -196,6 +229,7 @@ impl verify.Model<World, Event> for Protocol {
                 s.unreadable = false
                 if all_kept { s.lasting = w.now } else {
                     s.now = w.lasting
+                    if count(w.lasting, .Photo) > 0 { s.aside = false }
                     // What only another program did is its own affair, but the photo has to be somewhere.
                     s.lost = w.lost || count(w.now, .Photo) > 0 && count(w.lasting, .Photo) == 0
                     s.ours = w.ours && w.lasting.clutter != .Empty || w.lasting.clutter == .Photo && !(w.record is .Nothing)
@@ -204,6 +238,11 @@ impl verify.Model<World, Event> for Protocol {
             .Put { at_home, lasts } => s = changed(w, if at_home { Places { home: .Foreign, clutter: w.now.clutter } } else { Places { home: w.now.home, clutter: .Foreign } }, lasts),
             .Remove { at_home, lasts } => s = changed(w, if at_home { Places { home: .Empty, clutter: w.now.clutter } } else { Places { home: w.now.home, clutter: .Empty } }, lasts),
             .ByHand { to_home } => s = changed(w, Places { home: w.now.clutter, clutter: w.now.home }, true),
+            .PutBack { at_home } => {
+                s = changed(w, if at_home { Places { home: .Photo, clutter: w.now.clutter } } else { Places { home: w.now.home, clutter: .Photo } }, true)
+                s.aside = false
+            },
+            .Swap => s.swapped = !w.swapped,
             .Blink => s.unreadable = !w.unreadable,
         }
         .Some(s)
@@ -211,6 +250,7 @@ impl verify.Model<World, Event> for Protocol {
 
     fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
         if w.lost { broken.push(verify.FailureId.invariant("contents", .Custom("a file was lost"))) }
+        if w.strayed { broken.push(verify.FailureId.invariant("folder", .Custom("Spleen changed another library"))) }
         if w.ours && w.record is .Nothing { broken.push(verify.FailureId.invariant("undo", .Custom("undo does not know what Spleen moved"))) }
     }
 }
@@ -219,8 +259,97 @@ test "in every reachable state, no file was lost and undo knows what Spleen move
     let sound = verify.spec<Protocol, World, Event>(Protocol { mistake: .None }).try_explore(.{}).verdict
     if sound is .Violated { id, witness: .Trace { steps, .. }, .. } { std.test.fail_msg("${id.text()} after $steps") }
     sound.assert_proved()
-    for mistake in [Mistake.NoRecordFirst, .OldNameFirst, .TurnsAtOnce, .ForgetsUnsure, .Replaces] {
+    for mistake in [Mistake.NoRecordFirst, .OldNameFirst, .TurnsAtOnce, .ForgetsUnsure, .Replaces, .TrustsOldPlace, .IgnoresSwap] {
         let flawed = verify.spec<Protocol, World, Event>(Protocol { mistake }).try_explore(.{}).verdict
         verify.breaks("$mistake", flawed, .{}).assert_caught()
+    }
+}
+
+/// The numbers of several batches. A move or an undo is one step here, but a kill may leave an undo unfinished.
+@derive(Copy, Eq, Hash, Show)
+struct Shelf {
+    /// The number of each batch in the order they were made, or 0 if that has none any more. No more than four are made.
+    numbers: [u8; 4]
+    made: u8
+    last: u8
+    /// The newest batch if its undo was interrupted, counted from 1.
+    interrupted: u8
+    /// What an open review page would undo: the batch that it showed, counted from 1, and its number.
+    shown: u8
+    shown_number: u8
+    /// An undo was about another batch than the one that was shown or interrupted.
+    wrong: bool
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum Visit { Make, MakeAndKill, Undo { killed: bool }, Show, UndoShown }
+
+@derive(Copy)
+struct Shelves { reuses: bool, goes_on: bool }
+
+/// The newest batch that has a number, counted from 1, or 0.
+fn Shelf.newest(s: Shelf) -> u8 {
+    for i in 0..4u64 { if s.numbers[3 - i] != 0 { return (4 - i).to_u8() } }
+    0
+}
+
+impl verify.Model<Shelf, Visit> for Shelves {
+    fn init(m: Self, mut out: Vec<Shelf>) { out.push(Shelf { numbers: [0; 4], made: 0, last: 0, interrupted: 0, shown: 0, shown_number: 0, wrong: false }) }
+
+    fn actions(m: Self, s: Shelf, mut out: Vec<Visit>) {
+        if s.made < 4 {
+            out.push(.Make)
+            out.push(.MakeAndKill)
+        }
+        if s.newest() > 0 {
+            out.push(.Undo { killed: true })
+            out.push(.Undo { killed: false })
+            out.push(.Show)
+        }
+        if s.shown > 0 { out.push(.UndoShown) }
+    }
+
+    fn step(m: Self, s: Shelf, v: Visit) -> Option<Shelf> {
+        let t = s
+        let newest = s.newest()
+        match v {
+            .Make | .MakeAndKill => {
+                let before = if newest == 0 { 0 } else { s.numbers[newest.to_u64() - 1] }
+                // The number is written down before the batch, so a kill in between only skips it.
+                t.last = if m.reuses { before + 1 } else { s.last + 1 }
+                if v is .Make { t.numbers[s.made.to_u64()] = t.last }
+                t.made = s.made + 1
+                t.interrupted = 0
+            },
+            .Undo { killed } => {
+                if s.interrupted > 0 && s.interrupted != newest { t.wrong = true }
+                if killed { t.interrupted = newest } else {
+                    t.numbers[newest.to_u64() - 1] = 0
+                    t.interrupted = 0
+                    if m.goes_on && s.interrupted > 0 && t.newest() > 0 { t.wrong = true }
+                }
+            },
+            .Show => {
+                t.shown = newest
+                t.shown_number = s.numbers[newest.to_u64() - 1]
+            },
+            .UndoShown => if newest > 0 && s.numbers[newest.to_u64() - 1] == s.shown_number {
+                if newest != s.shown { t.wrong = true }
+                t.numbers[newest.to_u64() - 1] = 0
+                t.interrupted = 0
+            },
+        }
+        .Some(t)
+    }
+
+    fn check(m: Self, s: Shelf, mut broken: Vec<verify.FailureId>) {
+        if s.wrong { broken.push(verify.FailureId.invariant("batch", .Custom("the wrong batch was undone"))) }
+    }
+}
+
+test "in every reachable state, an undo was about the batch that was shown or interrupted" {
+    verify.spec<Shelves, Shelf, Visit>(Shelves { reuses: false, goes_on: false }).try_explore(.{}).verdict.assert_proved()
+    for flawed in [Shelves { reuses: true, goes_on: false }, Shelves { reuses: false, goes_on: true }] {
+        verify.breaks("reuses ${flawed.reuses}", verify.spec<Shelves, Shelf, Visit>(flawed).try_explore(.{}).verdict, .{}).assert_caught()
     }
 }

@@ -15,13 +15,33 @@ test "Clutter that Spleen made further down is no photo folder, but somebody's o
 }
 
 test "folders to choose from are those with photos, and a whole only if it is more than its one part" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, spleen.moves.SimNames, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/a"), ("LOCALAPPDATA", "/home/a")])?) } {
         for path in ["DCIM/Camera/a.jpg", "DCIM/Camera/2024/b.jpg", "Pictures/loose.png", "Pictures/Trip/c.jpg", "Pictures/Notes/list.txt", "Pictures/.thumbnails/d.jpg"] { put("/phone/$path")? }
         assert folders("/phone", ["DCIM", "Pictures", "Absent"]) == [
             Folder { path: "DCIM/Camera", photos: 2 },
             Folder { path: "Pictures", photos: 2 },
             Folder { path: "Pictures/Trip", photos: 1 },
         ]
+
+        // An album whose photos are all in Clutter stays, even if some app removes it, until they are back.
+        let l = libraries("/phone/DCIM/Camera", "/phone/DCIM")?[0].clone()
+        let reserved: Set<str> = Set.new<str>()
+        let transfers: Vec<spleen.moves.Transfer> = []
+        for path in ["a.jpg", "2024/b.jpg"] { transfers.push(l.plan(.Copy, at(path, std.sys.Fs.lstat("/phone/DCIM/Camera/$path")?).stamp(), mut reserved)?) }
+        let _ = l.apply(transfers)?
+        put("/phone/DCIM/New/e.jpg")?
+        for is_there in [true, false] {
+            if !is_there { std.sys.Fs.remove_tree("/phone/DCIM/Camera")? }
+            assert folders("/phone", ["DCIM"]) == [Folder { path: "DCIM/Camera", photos: 0 }, Folder { path: "DCIM/New", photos: 1 }]
+        }
+        let _ = l.undo()?
+        std.sys.Fs.remove_tree("/phone/DCIM/New")?
+        assert folders("/phone", ["DCIM"]) == [Folder { path: "DCIM/Camera", photos: 2 }]
+
+        // The same for a top as a whole.
+        let whole = library("/phone/DCIM")?
+        let _ = whole.apply([whole.plan(.Copy, at("Camera/a.jpg", std.sys.Fs.lstat("/phone/DCIM/Camera/a.jpg")?).stamp(), mut reserved)?])?
+        assert folders("/phone", ["DCIM"]) == [Folder { path: "DCIM", photos: 1 }, Folder { path: "DCIM/Camera", photos: 1 }]
     }
 }
 

@@ -2,7 +2,7 @@
 
 Filters the clutter out of your photos. Written in [Blood](https://github.com/anomalyco/blood).
 
-**Status:** early, tested on made-up folders only. `spleen scan FOLDER` finds clutter, and `spleen review FOLDER` opens a page where you choose what moves to `FOLDER/Clutter`. Nothing is ever deleted: the page's Undo button or `spleen undo FOLDER` puts the last move back. Spleen refuses to move photos on disks that can't rename a file without the risk of overwriting another, such as NFS. Photos you let stay are not suggested again. The scan needs the image model at `~/.local/share/spleen/kinds-1.spleen` (16 MB; [elsewhere on Windows](#on-windows)), made with `tools/train/`. See the [plan](PLAN.md).
+**Status:** early, tested on made-up folders only. `spleen scan FOLDER` finds clutter, and `spleen review FOLDER` opens a page where you choose what moves to `FOLDER/Clutter`. Nothing is ever deleted: the page's Undo button or `spleen undo FOLDER` puts the last move back. Spleen refuses to move photos on disks that can't rename a file without the risk of overwriting another, such as NFS, or that give files no lasting numbers, such as FAT and exFAT on memory cards and USB sticks. Undo works only in the very folder the photos were moved in, not in a copy of it from a backup. Photos you let stay are not suggested again. The scan needs the image model at `~/.local/share/spleen/kinds-1.spleen` (16 MB; [elsewhere on Windows](#on-windows)), made with `tools/train/`. See the [plan](PLAN.md).
 
 ## Use it with an AI agent
 
@@ -25,7 +25,7 @@ For Windows 10 and 11 with an Intel Haswell, AMD Zen or newer processor. You nee
 
 ## On an Android phone
 
-A first test version for Android 13 and newer. You choose a folder in `DCIM` or `Pictures`, or everything in one of them. Android doesn't let apps move photos anywhere else, so downloads and WhatsApp's own folder stay out of reach. The app looks through the folder, shows what it found, and moves what you approve to `DCIM/Clutter` or `Pictures/Clutter`. The magnifying glass on a photo opens it over the whole screen, where you swipe through all suggestions and zoom in. Android asks you before the app may see your photos and before each move. Undo works as on the PC.
+A first test version for Android 13 and newer. You choose a folder in `DCIM` or `Pictures`, or everything in one of them. Android doesn't let apps move photos anywhere else, so downloads and WhatsApp's own folder stay out of reach. The app looks through the folder, shows what it found, and moves what you approve to `DCIM/Clutter` or `Pictures/Clutter`. The magnifying glass on a photo opens it over the whole screen, where you swipe through all suggestions and zoom in. Android asks you before the app may see your photos and before each move. Undo works as on the PC, and an album stays in the list while its photos are in Clutter.
 
 A Pixel 7a looks at about 40 photos a second, and only new ones the next time. Keep the app open meanwhile: in the background Android slows it down or stops it, and then it goes on when you come back. Backup apps such as Google Photos, Immich and Nextcloud keep what they already have, so the clutter stays in the cloud. If Nextcloud's app uploads all of `DCIM` or `Pictures`, it uploads moved photos a second time. On a PC with Nextcloud's sync folder, the moves happen on the server too.
 

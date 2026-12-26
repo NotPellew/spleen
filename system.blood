@@ -45,9 +45,22 @@ pub shareable extern service Kernel {
 @target(os: "linux")
 pub shareable extern service Renaming {
     fn rename(old_folder: i32, from: std.ffi.CStr, new_folder: i32, to: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "renameat2";
+    fn disk(path: std.ffi.CStr, mut info: DiskInfo) -> i32 fails { std.os.Errno } = "statfs";
 }
 
 const NOTHING: Found = Found { attributes: 0, times: [0; 6], size: [0; 2], tag: 0, reserved: 0, name: [0; 260], short_name: [0; 14] }
+
+/// What Linux says about a disk. Only the first of the numbers matters.
+@derive(Copy)
+@repr(C)
+pub struct DiskInfo {
+    kind: i64
+    rest: [u64; 31]
+}
+
+/// Linux makes up the numbers of files on these disks, new ones each time.
+const FAT: i64 = 0x4D44
+const EXFAT: i64 = 0x2011_BAB0
 
 /// The only ways in which Spleen changes names in a photo folder. Neither can end a file.
 pub shareable service Names {
@@ -56,13 +69,16 @@ pub shareable service Names {
     fn rename(from: str, to: str) fails { std.sys.IoError };
     /// Removes a folder with nothing in it. Fails for anything else.
     fn remove_folder(path: str) fails { std.sys.IoError };
+    /// What tells `folder` from any other that is ever at its path, on this disk or another one, also after a restart.
+    /// Fails with `ENOTSUP` if the disk gives files and folders no lasting numbers.
+    fn mark(folder: str) -> str fails { std.sys.IoError };
 }
 
 priv fn check(succeeded: i32, path: str) needs { Kernel } fails { std.sys.IoError } {
     if succeeded == 0 { fail std.sys.io_of(std.sys.win32_error_to_errno(Kernel.last_error()), path) }
 }
 
-pub layer RealNames: Names needs { std.os.Libc, Kernel, Renaming } {
+pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
     fn rename(from: str, to: str) fails { std.sys.IoError } {
         match std.os.target() {
             .Windows => check(Kernel.move_file(std.sys.to_win32_wide_path(from), std.sys.to_win32_wide_path(to), 0), to)?,
@@ -81,6 +97,33 @@ pub layer RealNames: Names needs { std.os.Libc, Kernel, Renaming } {
     fn remove_folder(path: str) fails { std.sys.IoError } {
         if std.os.target() is .Windows { check(Kernel.remove_folder(std.sys.to_win32_wide_path(path)), path)? } else {
             try { std.os.rmdir(path)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+        }
+    }
+    fn mark(folder: str) -> str fails { std.sys.IoError } {
+        match std.os.target() {
+            // The disk's number is made up when it is formatted.
+            .Windows => {
+                let .Some(id) = std.sys.Fs.stat(folder)?.file_id() else { fail std.sys.io_of(std.os.ENOTSUP, folder) }
+                "${id.dev}:${id.low}:${id.high}"
+            },
+            // Linux numbers disks as they come, and the topmost folder has the same number on each of them. But no
+            // two were made at the same moment.
+            .Linux => provide { std.mem.Arena } {
+                try {
+                    let info = DiskInfo { kind: 0, rest: [0; 31] }
+                    let _ = Renaming.disk(std.ffi.CStr.from_str(folder)?, mut info)?
+                    let about = std.os.zero_statx()
+                    let opened = std.os.DirFd.open_dir(folder)?
+                    defer std.os.DirFd.close_quiet(move opened)
+                    opened.statx_self(std.os.STATX_INO | std.os.STATX_BTIME, mut about)?
+                    if info.kind == FAT || info.kind == EXFAT || about.mask & std.os.STATX_BTIME == 0 { fail std.os.Errno { code: std.os.ENOTSUP } }
+                    "${about.ino}:${about.btime_sec}:${about.btime_nsec}"
+                } catch {
+                    std.os.Errno { code } => fail std.sys.io_of(code, folder),
+                    std.Malformed { .. } => fail std.sys.io(.Invalid, folder),
+                }
+            },
+            _ => fail std.sys.io_of(std.os.ENOTSUP, folder),
         }
     }
 }

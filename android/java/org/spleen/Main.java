@@ -38,7 +38,7 @@ public final class Main extends Activity {
 
     private record Message(int code, byte[] data) {}
 
-    private record Errand(Uri photo, String to) {}
+    private record Errand(Uri photo, String from, String to) {}
 
     private final File storage = Environment.getExternalStorageDirectory();
     private BloodView view;
@@ -126,7 +126,7 @@ public final class Main extends Activity {
                 for (int i = 0; i < list.length(); i++) {
                     JSONObject one = list.getJSONObject(i);
                     Uri photo = find(new File(storage, base + "/" + one.getString("from")));
-                    if (photo != null) found.add(new Errand(photo, base + "/" + one.getString("to")));
+                    if (photo != null) found.add(new Errand(photo, base + "/" + one.getString("from"), base + "/" + one.getString("to")));
                 }
                 if (found.isEmpty()) {
                     settle(folder);
@@ -161,7 +161,7 @@ public final class Main extends Activity {
         String folder = asked;
         errands = List.of();
         Engine.desk.execute(() -> {
-            for (Errand e : agreed) move(e);
+            for (Errand e : agreed) move(e, folder);
             settle(folder);
         });
     }
@@ -173,7 +173,7 @@ public final class Main extends Activity {
         Engine.work(Engine.LOOK, 0, name);
     }
 
-    private void move(Errand e) {
+    private void move(Errand e, String folder) {
         File target = new File(storage, e.to);
         if (target.exists()) return;
         ContentValues place = new ContentValues();
@@ -183,6 +183,26 @@ public final class Main extends Activity {
             getContentResolver().update(e.photo, place, null, null);
         } catch (RuntimeException refused) {
             Log.w("Spleen", "Android did not move a photo", refused);
+        }
+        // If another file took the name just now, Android adds a number to it. Blood has to know before anything else happens.
+        String real = place(e.photo);
+        if (real == null || real.equals(e.to) || real.equals(e.from)) return;
+        try {
+            byte[] news = new JSONObject().put("folder", folder).put("meant", e.to).put("real", real).toString().getBytes(StandardCharsets.UTF_8);
+            Engine.work(Engine.LANDED, 0, news);
+        } catch (JSONException impossible) {
+            Log.e("Spleen", "cannot say where a photo went", impossible);
+        }
+    }
+
+    /** Where Android says that a photo is, inside the phone's storage. */
+    private String place(Uri photo) {
+        String[] columns = {MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME};
+        try (Cursor c = getContentResolver().query(photo, columns, null, null, null)) {
+            return c != null && c.moveToFirst() ? c.getString(0) + c.getString(1) : null;
+        } catch (RuntimeException refused) {
+            Log.w("Spleen", "Android does not say where a photo is", refused);
+            return null;
         }
     }
 

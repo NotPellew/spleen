@@ -9,9 +9,11 @@
 ///
 /// The record gets its new stage, safely on disk, before the first file moves. Afterwards, or on the next start
 /// if there was a crash, `went` and `came_back` tell from what is at the two places of each photo what became of
-/// it. After a crash nothing is moved any more: what went stays in the record, what didn't leaves it. An
-/// interrupted undo goes on when `undo` is called again. A photo leaves the record only when it is seen at its
-/// old place, or when an undo finds nothing in Clutter.
+/// it. After a crash nothing is moved any more: what may have gone stays in the record. An interrupted undo goes on
+/// when `undo` is called again. A photo leaves the record only when it is sure that it didn't go, or when an undo has
+/// emptied its place in Clutter or finds it empty.
+///
+/// A record is about one folder, not about a path. While another folder is there, nothing is undone or concluded.
 ///
 /// On a phone only the system may move photos. There, somebody else carries the batch out between the record and
 /// the look.
@@ -76,7 +78,7 @@ priv fn identity(st: std.sys.Stat) -> Option<Identity> {
     .Some(Identity { number: Number { disk: id.dev, low: id.low, high: id.high }, bytes: st.len, modified_ns: st.modified.ns })
 }
 
-@derive(std.Json, Copy, Eq, Show)
+@derive(std.Json, Copy, Eq, Hash, Show)
 pub enum Outcome {
     Moved
     /// Something has moved, or is where the photo should have gone, but it is not the photo as recorded: it was
@@ -114,11 +116,13 @@ priv struct Entry {
     file: Identity
 }
 
-/// `folder` is the library itself. `left` are the photos that were not even tried.
+/// `folder` is the library itself, and `mark` tells it from any other folder at the same path. `left` are the
+/// photos that were not even tried.
 @derive(std.Json)
 priv struct Batch {
     stage: Stage
     folder: Number
+    mark: str = ""
     entries: Vec<Entry>
     left: Vec<Handled>
 }
@@ -134,27 +138,37 @@ priv struct Verdict {
     stays: bool
 }
 
-/// What became of a photo that should go to Clutter. `problem` is why it could not be moved, if that is known.
-priv fn went(home: Seen, clutter: Seen, problem: Option<Outcome>) -> Verdict {
+/// What is known about the one rename of a photo. After a crash, or if somebody else moves the files, nothing is.
+@derive(Copy, Eq, Hash, Show)
+priv enum Tried { Unknown, Renamed, Failed { why: Outcome } }
+
+priv fn Tried.or(t: Tried, otherwise: Outcome) -> Outcome { if t is .Failed { why } { why } else { otherwise } }
+
+/// What became of a photo that should go to Clutter. It leaves the record only if it is sure that nothing went, or
+/// if nothing is there. Whatever stands at the old place doesn't matter: a program that saves in two steps may
+/// have put the photo back after Spleen moved its replacement.
+priv fn went(home: Seen, clutter: Seen, tried: Tried) -> Verdict {
+    let renamed = tried is .Renamed
     match (home, clutter) {
-        (.Same, .Nothing) => Verdict { outcome: problem ?? .Refused, stays: false },
-        (.Same, _) => Verdict { outcome: problem ?? .Taken, stays: false },
+        (.Same, .Nothing) => Verdict { outcome: tried.or(.Refused), stays: renamed },
+        (.Other, .Nothing) => Verdict { outcome: tried.or(.Changed), stays: renamed },
+        (.Nothing, .Nothing) => Verdict { outcome: tried.or(.Missing), stays: !(tried is .Failed { .. }) },
+        (.Same, _) if !renamed => Verdict { outcome: tried.or(.Taken), stays: tried is .Unknown },
         (_, .Same) => Verdict { outcome: .Moved, stays: true },
         (_, .Other) => Verdict { outcome: .Unsure, stays: true },
-        (.Other, .Nothing) => Verdict { outcome: .Changed, stays: false },
-        (.Nothing, .Nothing) => Verdict { outcome: .Missing, stays: true },
     }
 }
 
 /// What became of a photo that should go back. The place in Clutter decides, because many programs save an edited
-/// photo as a new file.
-priv fn came_back(home: Seen, clutter: Seen, problem: Option<Outcome>) -> Verdict {
+/// photo as a new file. It leaves the record once that place is empty, or its file went home.
+priv fn came_back(home: Seen, clutter: Seen, tried: Tried) -> Verdict {
     match (home, clutter) {
-        (.Same, _) => Verdict { outcome: .Moved, stays: false },
-        (.Other, .Nothing) => Verdict { outcome: problem ?? .Unsure, stays: false },
+        (.Same, .Nothing | .Same) => Verdict { outcome: .Moved, stays: false },
+        (.Other, .Nothing) => Verdict { outcome: tried.or(.Unsure), stays: false },
         (.Nothing, .Nothing) => Verdict { outcome: .Missing, stays: false },
-        (.Other, _) => Verdict { outcome: .Taken, stays: true },
-        (.Nothing, _) => Verdict { outcome: problem ?? .Refused, stays: true },
+        (.Nothing, _) => Verdict { outcome: tried.or(.Refused), stays: true },
+        (_, .Other) if tried is .Renamed => Verdict { outcome: if home is .Same { .Moved } else { .Unsure }, stays: false },
+        _ => Verdict { outcome: .Taken, stays: true },
     }
 }
 
@@ -165,6 +179,8 @@ pub enum Problem {
     Damaged { record: str }
     /// There is no batch, or not the expected one.
     NothingToUndo
+    /// The photos were moved in another folder, which was at this path then. Nothing was touched, and the record stays.
+    OtherFolder
     /// The disk failed after the first file may have moved. An undo puts back what did.
     Halfway { path: str }
 }
@@ -255,22 +271,30 @@ priv fn Library.can_sync(l: Library, folder: str, mut known: Map<str, bool>) -> 
     answer
 }
 
-/// Moves one file and says what is in the way, if anything. All folders concerned were flushed before.
-priv fn Library.rename(l: Library, from: str, to: str, mut known: Map<str, bool>) -> Option<Outcome> needs { std.sys.Fs, spleen.system.Names } {
+/// Moves one file, after flushing all folders concerned. Until right before, it has to be the photo of `expected`,
+/// if that is given.
+priv fn Library.rename(l: Library, from: str, to: str, expected: Option<Entry>, mut known: Map<str, bool>) -> Tried needs { std.sys.Fs, spleen.system.Names } {
     try {
-        if !l.has_real_folders(from)? || !l.has_real_folders(to)? { return .Some(.Refused) }
+        if !l.has_real_folders(from)? || !l.has_real_folders(to)? { return .Failed(.Refused) }
         for folder in folders_above(to) {
             if look(l.at(folder))? is .Some(_) { continue }
             std.sys.Fs.create_dir(l.at(folder))?
             l.sync(folder_of(folder))?
         }
-        if !l.can_sync("", mut known) { return .Some(.Refused) }
-        for folder in folders_above(to) { if !l.can_sync(folder, mut known) { return .Some(.Refused) } }
-        if !l.can_sync(folder_of(from), mut known) { return .Some(.Refused) }
+        if !l.can_sync("", mut known) { return .Failed(.Refused) }
+        for folder in folders_above(to) { if !l.can_sync(folder, mut known) { return .Failed(.Refused) } }
+        if !l.can_sync(folder_of(from), mut known) { return .Failed(.Refused) }
+        if expected is .Some(e) {
+            match l.see(from, e) {
+                .Same => (),
+                .Nothing => return .Failed(.Missing),
+                .Other => return .Failed(.Changed),
+            }
+        }
         spleen.system.Names.rename(l.at(from), l.at(to))?
-        .None
+        .Renamed
     } catch {
-        std.sys.IoError { kind, .. } => .Some(match kind {
+        std.sys.IoError { kind, .. } => .Failed(match kind {
             .Exists => .Taken,
             .Other { code } if code == std.os.ENOTSUP => .Unsupported,
             _ => .Refused,
@@ -354,31 +378,48 @@ fn Library.numbers(l: Library) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.
     move out
 }
 
-/// Looks what became of batch `number` and brings its record up to date. `problems` belong to its entries, if
-/// somebody tried to move them just now.
-priv fn Library.conclude(l: Library, number: u64, move batch: Batch, problems: Vec<Option<Outcome>>) -> Vec<Handled> needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Whether the folder at the library's path is the one that `batch` is about. In doubt, it isn't.
+priv fn Library.is_home_of(l: Library, batch: Batch) -> bool needs { spleen.system.Names } {
+    (try spleen.system.Names.mark(l.root)) is .Ok(mark) && mark == batch.mark
+}
+
+/// The newest batch about this folder, or else the newest one of all. Says whether it is about this folder.
+priv fn Library.current(l: Library) -> Option<(u64, Batch, bool)> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
+    let numbers = l.numbers()?
+    for i in 0..numbers.len() {
+        let number = numbers[numbers.len() - 1 - i]
+        let batch = l.load(number)?
+        if l.is_home_of(batch) { return .Some((number, move batch, true)) }
+    }
+    if numbers.is_empty() { return .None }
+    let number = numbers[numbers.len() - 1]
+    .Some((number, l.load(number)?, false))
+}
+
+/// Looks what became of batch `number`, which is about this folder, and brings its record up to date. `tried` belongs
+/// to its entries, if somebody tried to move them just now.
+priv fn Library.conclude(l: Library, number: u64, move batch: Batch, tried: Vec<Tried>) -> Vec<Handled> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
     let folder = l.folder()?
-    // Linux may number its disks anew when it starts.
-    let is_same_folder = folder == (Number { disk: folder.disk, low: batch.folder.low, high: batch.folder.high })
     let is_undo = batch.stage is .Returning
     let rest: Vec<Entry> = []
     let handled = batch.left.clone()
     for i in 0..batch.entries.len() {
         let e = batch.entries[i].clone()
-        if is_same_folder && e.file.number.disk == batch.folder.disk { e.file.number.disk = folder.disk }
+        // Linux may number its disks anew when it starts.
+        if e.file.number.disk == batch.folder.disk { e.file.number.disk = folder.disk }
         let (home, clutter) = (l.see(e.home, e), l.see(e.clutter, e))
-        let problem = if problems.is_empty() { Option<Outcome>.None } else { problems[i] }
-        let v = if is_undo { came_back(home, clutter, problem) } else { went(home, clutter, problem) }
+        let known = if tried.is_empty() { Tried.Unknown } else { tried[i] }
+        let v = if is_undo { came_back(home, clutter, known) } else { went(home, clutter, known) }
         handled.push(Handled { path: e.home.clone(), outcome: v.outcome })
-        // With another disk in its place, or none, a missing photo says nothing.
-        if v.stays || v.outcome is .Missing && !is_same_folder { rest.push(move e) }
+        if v.stays { rest.push(move e) }
     }
-    if l.folder()? != folder { fail std.sys.io(.NotFound, l.root) }
+    // Without the folder, missing photos say nothing.
+    if !l.is_home_of(batch) { fail std.sys.io(.NotFound, l.root) }
     if rest.is_empty() {
         std.sys.Fs.remove(l.record_path(number))?
         std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(l.records))?
     } else {
-        l.save(number, Batch { stage: .Gone, folder: if is_same_folder { folder } else { batch.folder }, entries: move rest, left: [] })?
+        l.save(number, Batch { stage: .Gone, folder, mark: batch.mark.clone(), entries: move rest, left: [] })?
     }
     move handled
 }
@@ -413,11 +454,11 @@ priv fn Library.take(l: Library) -> std.os.Fd needs { std.sys.Fs } fails { std.s
     move lock
 }
 
-priv fn Library.recover_taken(l: Library) -> Vec<Handled> needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+priv fn Library.recover_taken(l: Library) -> Vec<Handled> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     let out: Vec<Handled> = []
     for number in l.numbers()? {
         let batch = l.load(number)?
-        if !(batch.stage is .Going) { continue }
+        if !(batch.stage is .Going) || !l.is_home_of(batch) { continue }
         let _ = try l.make_last(batch.entries, false)
         out.append_move(l.conclude(number, move batch, [])?)
     }
@@ -425,7 +466,7 @@ priv fn Library.recover_taken(l: Library) -> Vec<Handled> needs { std.sys.Fs } f
 }
 
 /// Looks what became of a move that a crash interrupted, and says so. Moves nothing.
-pub fn Library.recover(l: Library) -> Vec<Handled> needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+pub fn Library.recover(l: Library) -> Vec<Handled> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     let lock = l.take()?
     defer std.sys.Fs.close_quiet(move lock)
     l.recover_taken()?
@@ -451,9 +492,18 @@ pub fn Library.plan(l: Library, kind: Kind, file: Stamp, mut reserved: Set<str>)
     Transfer { from: from.clone(), to, file: file.clone() }
 }
 
-priv fn Library.next_number(l: Library) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
-    let existing = l.numbers()?
-    if existing.is_empty() { 1 } else { existing[existing.len() - 1] + 1 }
+/// A number for a new batch. It is written down first, so that no batch ever gets the number of an earlier one, which
+/// an old review page may still ask to undo.
+priv fn Library.new_number(l: Library) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let path = std.path.join(l.records, "last")
+    let last: u64 = if look(path)? is .None { 0 } else {
+        let text: Option<str> = try std.sys.Fs.read_text(path)
+        let .Some(number) = (try std.num.parse_u64(text ?? "")).ok() else { fail .Damaged(path) }
+        number
+    }
+    for number in l.numbers()? { last = std.num.max<u64>(last, number) }
+    std.sys.Fs.write_durable(path, "${last + 1}", .Stable)?
+    last + 1
 }
 
 /// The approved file, if it can go now.
@@ -466,9 +516,10 @@ fn Library.ready(l: Library, t: Transfer) -> Identity needs { std.sys.Fs } fails
     file
 }
 
-/// Records what is ready of `transfers` as a new batch. Nothing has moved if this fails, and nothing will.
-priv fn Library.begin(l: Library, transfers: Vec<Transfer>) -> (u64, Batch) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let batch = Batch { stage: .Going, folder: l.folder()?, entries: [], left: [] }
+/// Records what is ready of `transfers` as a new batch in the folder with this `mark`. Nothing has moved if this fails,
+/// and nothing will.
+priv fn Library.begin(l: Library, move mark: str, transfers: Vec<Transfer>) -> (u64, Batch) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let batch = Batch { stage: .Going, folder: l.folder()?, mark, entries: [], left: [] }
     for t in transfers {
         try {
             batch.entries.push(Entry { home: t.from.clone(), clutter: t.to.clone(), file: l.ready(t)? })
@@ -477,7 +528,7 @@ priv fn Library.begin(l: Library, transfers: Vec<Transfer>) -> (u64, Batch) need
             outcome => batch.left.push(Handled { path: t.from.clone(), outcome }),
         }
     }
-    let number = l.next_number()?
+    let number = l.new_number()?
     try {
         l.save(number, batch)?
     } catch {
@@ -494,17 +545,17 @@ priv fn Library.carry_out(l: Library, number: u64, move batch: Batch, resumes: b
     let known: Map<str, bool> = Map.new<str, bool>()
     let clutter = [e.clutter.clone() for e in batch.entries]
     let is_undo = batch.stage is .Returning
-    let problems: Vec<Option<Outcome>> = []
+    let tried: Vec<Tried> = []
     for e in batch.entries {
-        problems.push(if !is_undo { l.rename(e.home, e.clutter, mut known) }
-            else if l.see(e.clutter, e) is .Nothing { if resumes { .None } else { .Some(.Missing) } }
-            else { l.rename(e.clutter, e.home, mut known) })
+        tried.push(if !is_undo { l.rename(e.home, e.clutter, .Some(e.clone()), mut known) }
+            else if l.see(e.clutter, e) is .Nothing { if resumes { .Unknown } else { .Failed(.Missing) } }
+            else { l.rename(e.clutter, e.home, .None, mut known) })
     }
     let touched: Vec<Entry> = []
-    for i in 0..problems.len() { if problems[i] is .None { touched.push(batch.entries[i].clone()) } }
+    for i in 0..tried.len() { if !(tried[i] is .Failed { .. }) { touched.push(batch.entries[i].clone()) } }
     let handled = try {
         l.make_last(touched, is_undo)?
-        l.conclude(number, move batch, problems)?
+        l.conclude(number, move batch, tried)?
     } catch {
         std.sys.IoError { path, .. } => fail .Halfway(path),
     }
@@ -518,7 +569,13 @@ pub fn Library.apply(l: Library, transfers: Vec<Transfer>) -> Vec<Handled> needs
     defer std.sys.Fs.close_quiet(move lock)
     let _ = l.recover_taken()?
     if transfers.is_empty() { return [] }
-    let (number, batch) = l.begin(transfers)?
+    let mark = try {
+        spleen.system.Names.mark(l.root)?
+    } catch {
+        std.sys.IoError { kind: .Other { code }, .. } if code == std.os.ENOTSUP => return [Handled { path: t.from.clone(), outcome: .Unsupported } for t in transfers],
+        e => fail e,
+    }
+    let (number, batch) = l.begin(move mark, transfers)?
     l.carry_out(number, move batch, false)?
 }
 
@@ -535,22 +592,26 @@ pub fn Library.away(l: Library) -> Vec<str> needs { std.sys.Fs } fails { std.sys
     move out
 }
 
-/// The newest batch, if any.
-pub fn Library.newest(l: Library) -> Option<Undoable> needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+/// Whether there is any batch, readable or not.
+pub fn Library.has_records(l: Library) -> bool needs { std.sys.Fs } { (try l.numbers()) is .Ok(numbers) && !numbers.is_empty() }
+
+/// Whether there are batches, but none about this folder.
+pub fn Library.is_about_another(l: Library) -> bool needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
+    l.current()? is .Some((_, _, is_here)) && !is_here
+}
+
+/// The batch that an undo is about, if any. If it is about another folder, the undo says so.
+pub fn Library.newest(l: Library) -> Option<Undoable> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     if look(l.records)? is .None { return .None }
-    let existing = l.numbers()?
-    if existing.is_empty() { return .None }
-    let batch = existing[existing.len() - 1]
-    .Some(Undoable { batch, files: l.load(batch)?.entries.len() })
+    let .Some((batch, found, _)) = l.current()? else { return .None }
+    .Some(Undoable { batch, files: found.entries.len() })
 }
 
 /// The newest batch, marked as on its way back, and whether it was before. It must be `expected`, if that is given.
-priv fn Library.turn_back(l: Library, expected: Option<u64>) -> (u64, Batch, bool) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
-    let existing = l.numbers()?
-    if existing.is_empty() { fail .NothingToUndo }
-    let number = existing[existing.len() - 1]
+priv fn Library.turn_back(l: Library, expected: Option<u64>) -> (u64, Batch, bool) needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
+    let .Some((number, batch, is_here)) = l.current()? else { fail .NothingToUndo }
     if expected is .Some(other) && other != number { fail .NothingToUndo }
-    let batch = l.load(number)?
+    if !is_here { fail .OtherFolder }
     let was_returning = batch.stage is .Returning
     if !was_returning {
         l.sync_all([e.clutter.clone() for e in batch.entries])?
@@ -574,17 +635,17 @@ pub fn Library.undo(l: Library, expected: Option<u64> = .None) -> Vec<Handled> n
 
 /// Records approved files as one batch for somebody else to move, and returns from where to where, as far as they
 /// can go. `recover` or `settle` must follow, whatever comes of it.
-pub fn Library.hand_over(l: Library, transfers: Vec<Transfer>) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+pub fn Library.hand_over(l: Library, transfers: Vec<Transfer>) -> Vec<(str, str)> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     let lock = l.take()?
     defer std.sys.Fs.close_quiet(move lock)
     let _ = l.recover_taken()?
     if transfers.is_empty() { return [] }
-    let (_, batch) = l.begin(transfers)?
+    let (_, batch) = l.begin(spleen.system.Names.mark(l.root)?, transfers)?
     [(e.home.clone(), e.clutter.clone()) for e in batch.entries]
 }
 
 /// Asks for the files of batch `number` back in the same way.
-pub fn Library.hand_back(l: Library, number: u64) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+pub fn Library.hand_back(l: Library, number: u64) -> Vec<(str, str)> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     let lock = l.take()?
     defer std.sys.Fs.close_quiet(move lock)
     let _ = l.recover_taken()?
@@ -597,15 +658,27 @@ pub fn Library.hand_back(l: Library, number: u64) -> Vec<(str, str)> needs { std
     move out
 }
 
+/// Takes note that whoever moves the current batch gave a file the place `real`, because `meant` was taken by then.
+pub fn Library.landed(l: Library, meant: str, real: str) needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
+    let lock = l.take()?
+    defer std.sys.Fs.close_quiet(move lock)
+    let .Some((number, batch, is_here)) = l.current()? else { return }
+    if !is_here || !is_inside(real) { return }
+    for i in 0..batch.entries.len() {
+        if batch.entries[i].home == real || batch.entries[i].clutter == real { continue }
+        if batch.stage is .Going && batch.entries[i].clutter == meant { batch.entries[i].clutter = real.clone() }
+        if batch.stage is .Returning && batch.entries[i].home == meant { batch.entries[i].home = real.clone() }
+    }
+    l.save(number, batch)?
+}
+
 /// Looks what became of the batch that was handed over.
 pub fn Library.settle(l: Library) -> Vec<Handled> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     let lock = l.take()?
     defer std.sys.Fs.close_quiet(move lock)
-    let existing = l.numbers()?
-    if existing.is_empty() { return [] }
-    let number = existing[existing.len() - 1]
-    let batch = l.load(number)?
+    let .Some((number, batch, is_here)) = l.current()? else { return [] }
     if batch.stage is .Gone { return [] }
+    if !is_here { fail .OtherFolder }
     let clutter = [e.clutter.clone() for e in batch.entries]
     // An undo ends the record, so it has to be certain.
     if batch.stage is .Returning { l.make_last(batch.entries, true)? } else { let _ = try l.make_last(batch.entries, false) }

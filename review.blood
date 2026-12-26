@@ -160,7 +160,7 @@ priv fn private(move r: http.Response) -> http.Response {
 }
 
 priv fn show(folder: str, earlier: spleen.drops.Drops, view: std.sync.Mutex<View>) -> Shown
-needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
+needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
     let current: Vec<spleen.suggest.Suggestion> = []
     let hidden: u64 = 0
     for s in move spleen.scan.suggestions(folder)? {
@@ -287,6 +287,7 @@ priv fn work(
         Refusal.Outdated | spleen.moves.Problem.NothingToUndo => http.Response.text(409, "The folder changed since this page was loaded, so nothing was done. Please look again."),
         spleen.moves.Problem.Busy => http.Response.text(409, "Another Spleen is moving files in this folder. Please try again."),
         spleen.moves.Problem.Damaged { record } => http.Response.text(500, "This record of an unfinished move is damaged: $record"),
+        spleen.moves.Problem.OtherFolder => http.Response.text(409, "These photos were moved in another folder that was here then: a different disk, or a copy from a backup took its place. Nothing was touched, and Undo works again once that folder is back."),
         spleen.moves.Problem.Halfway { path } => http.Response.text(500, "The disk failed halfway, so some photos may have moved and others not: $path. Undo puts back what moved."),
         std.sys.IoError { kind, path, .. } => http.Response.text(500, "$kind: $path"),
         spleen.scan.Problem.NeverScanned => http.Response.text(409, "Scan this folder again first."),

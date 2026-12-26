@@ -47,6 +47,10 @@ pub struct Names {
     only_online: u64
 }
 
+/// Where in its place a library keeps the records of its moves, and where those are whose Clutter is further up.
+const OWN_MOVES: str = "moves-2"
+const MOVES_TO_TOP: str = "moves-to-top-2"
+
 /// A folder to choose, and how many photos Spleen can read in it.
 @derive(Eq, Show)
 pub struct Folder {
@@ -69,9 +73,12 @@ priv fn home_for(variable: str, fallback: str) -> str needs { std.sys.Env } fail
 priv fn places(folder: str) -> (str, str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
     let root = std.sys.Fs.resolve(folder)?
     if !(std.sys.Fs.stat(root)?.kind is .Dir) { fail .NotAFolder }
-    let name = std.enc.hex_str(std.crypto.sha256(root)[0..8])
-    (root, std.path.join(home_for("XDG_STATE_HOME", ".local/state")?, name))
+    let state = std.path.join(home_for("XDG_STATE_HOME", ".local/state")?, name_for(root))
+    (root, state)
 }
+
+/// The name of the place for the folder with the real path `root`.
+priv fn name_for(root: str) -> str { std.enc.hex_str(std.crypto.sha256(root)[0..8]) }
 
 priv fn has_extension(name: str, among: [str]) -> bool {
     let .Some(extension) = std.path.extension_view(name) else { return false }
@@ -125,9 +132,26 @@ priv fn walk(root: str) -> Names needs { std.sys.Fs } {
     move out
 }
 
+/// The folders in the folder `root` that photos were moved out of and can go back to, also if they are gone.
+/// The Clutter is in `root` itself, as `libraries` has it. "" stands for `root` as a whole.
+priv fn emptied(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = []
+    let state = (try home_for("XDG_STATE_HOME", ".local/state")).ok() ?? ""
+    if (spleen.moves.Library { root: root.clone(), records: std.path.join(std.path.join(state, name_for(root)), OWN_MOVES) }).has_records() { out.push("") }
+    for entry in (try std.sys.Fs.list(state)).ok() ?? [] {
+        let l = spleen.moves.Library { root: root.clone(), records: std.path.join(std.path.join(state, entry.name), MOVES_TO_TOP) }
+        // The place doesn't say which folder it is for, but the photos do.
+        let homes = (try l.away()).ok() ?? []
+        if homes.is_empty() { continue }
+        let name = homes[0][0..homes[0].find("/") ?? 0].clone()
+        if !name.is_empty() && name_for(std.path.join(root, name)) == entry.name { out.push(name) }
+    }
+    move out
+}
+
 /// The folders in `storage` that a person can choose from: each of `tops` as a whole, then the folders
-/// in it that hold photos, by name. One that is all there is to its top stands for both.
-pub fn folders(storage: str, tops: [str]) -> Vec<Folder> needs { std.sys.Fs } {
+/// in it that hold photos or did before Spleen moved them, by name. One that is all there is to its top stands for both.
+pub fn folders(storage: str, tops: [str]) -> Vec<Folder> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Folder> = []
     for top in tops {
         let photos = walk(std.path.join(storage, top)).photos
@@ -138,11 +162,16 @@ pub fn folders(storage: str, tops: [str]) -> Vec<Folder> needs { std.sys.Fs } {
                 inside.insert(name.clone(), (inside.get_cloned(name) ?? 0) + 1)
             }
         }
+        let with_photos = inside.keys().len()
+        let has_moves = false
+        for name in emptied((try std.sys.Fs.resolve(std.path.join(storage, top))).ok() ?? "") {
+            if name.is_empty() { has_moves = true } else if inside.get_cloned("$top/$name") is .None { inside.insert("$top/$name", 0) }
+        }
         let names = inside.keys()
         names.sort()
         let parts = [Folder { path: name.clone(), photos: inside.get_cloned(name) ?? 0 } for name in names]
-        let is_one = parts.len() == 1 && parts[0].photos == photos.len()
-        if photos.len() > 0 && !is_one { out.push(Folder { path: top.clone(), photos: photos.len() }) }
+        let is_one = with_photos == 1 && parts.any({ part => part.photos == photos.len() })
+        if has_moves || photos.len() > 0 && !is_one { out.push(Folder { path: top.clone(), photos: photos.len() }) }
         out.append_move(move parts)
     }
     move out
@@ -196,7 +225,7 @@ needs { std.sys.Fs } {
 }
 
 /// Reads all photos of the library in `folder` that are new or have changed. `top` is as for `libraries`.
-pub fn run(folder: str, top: str = "") -> Report needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience }
+pub fn run(folder: str, top: str = "") -> Report needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience }
 fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights, Stopped } {
     let (root, state) = places(folder)?
     let all = libraries(folder, top)?
@@ -299,12 +328,15 @@ needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience } fail
 /// The library in `folder`, for moving its files.
 pub fn library(folder: str) -> spleen.moves.Library needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
     let (root, state) = places(folder)?
-    spleen.moves.Library { root, records: std.path.join(state, "moves-2") }
+    spleen.moves.Library { root, records: std.path.join(state, OWN_MOVES) }
 }
 
 /// Says what became of a move that was interrupted, if there was one.
-pub fn recover(l: spleen.moves.Library) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, spleen.moves.Problem } {
+pub fn recover(l: spleen.moves.Library) needs { std.sys.Fs, spleen.system.Names, std.sys.Stdio } fails { std.sys.IoError, spleen.moves.Problem } {
     let handled = l.recover()?
+    if l.is_about_another()? {
+        std.sys.Stdio.eprintln("The last moves were in another folder that was at this path then. Undo works again once that folder is back.")
+    }
     if handled.is_empty() { return }
     let moved = [h.path.clone() for h in handled if h.outcome.is_there()]
     std.sys.Stdio.eprintln("The last move was interrupted: ${moved.len()} of ${handled.len()} photos are in ${spleen.moves.CLUTTER}. Undo puts them back.")
@@ -324,7 +356,7 @@ pub fn libraries(folder: str, top: str) -> Vec<spleen.moves.Library> needs { std
     if !own.root.starts_with("$root/") { return [own] }
     let within = own.root[root.len() + 1..own.root.len()].clone()
     let (_, state) = places(folder)?
-    [spleen.moves.Library { root, within, records: std.path.join(state, "moves-to-top-2") }, own]
+    [spleen.moves.Library { root, within, records: std.path.join(state, MOVES_TO_TOP) }, own]
 }
 
 /// The photos that are in `folder` now.
