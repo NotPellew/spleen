@@ -74,6 +74,8 @@ priv fn places(folder: str) -> (str, str) needs { std.sys.Fs, std.sys.Env } fail
     let root = std.sys.Fs.resolve(folder)?
     if !(std.sys.Fs.stat(root)?.kind is .Dir) { fail .NotAFolder }
     let state = std.path.join(home_for("XDG_STATE_HOME", ".local/state")?, name_for(root))
+    // Only a drive ends like this. Blood's `join` would add a slash to the backslash, and Windows takes no long paths then.
+    if std.os.target() is .Windows && root.ends_with("\\") { root = "${root[0..root.len() - 1]}/" }
     (root, state)
 }
 
@@ -224,8 +226,21 @@ needs { std.sys.Fs } {
     })
 }
 
-/// Reads all photos of the library in `folder` that are new or have changed. `top` is as for `libraries`.
-pub fn run(folder: str, top: str = "") -> Report needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience }
+/// The image model's file. One in `beside`, the folder with the program, goes before the one in the person's own data
+/// folder, so that a program and its model that were unpacked together stay together.
+pub fn model_file(beside: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    if !beside.is_empty() {
+        let own = std.path.join(beside, MODEL_FILE)
+        if (try std.sys.Fs.exists(own)).ok() ?? false { return own }
+    }
+    let path = std.path.join(home_for("XDG_DATA_HOME", ".local/share")?, MODEL_FILE)
+    if !((try std.sys.Fs.exists(path)).ok() ?? false) { fail .NoModel(path) }
+    path
+}
+
+/// Reads all photos of the library in `folder` that are new or have changed. `top` is as for `libraries`, and
+/// `beside` as for `model_file`.
+pub fn run(folder: str, top: str = "", beside: str = "") -> Report needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience }
 fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights, Stopped } {
     let (root, state) = places(folder)?
     let all = libraries(folder, top)?
@@ -248,7 +263,7 @@ fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights
         photos.push(move seen)
     }
     if !fresh.is_empty() {
-        for (i, facts) in move read_all(root, state, photos, fresh)? { photos[i].facts = facts }
+        for (i, facts) in move read_all(root, state, model_file(beside)?, photos, fresh)? { photos[i].facts = facts }
     }
     let text = std.bytes.Bytes.new()
     let present: Set<str> = Set.new<str>()
@@ -293,16 +308,14 @@ priv fn work_through(
         seen.facts = facts_of(root, seen.path, model, mut work)
         std.sys.Fs.write_all(memory, line_for(seen))?
         out.push((i, move seen.facts))
-        if (turn + 1) % 250 == 0 { std.sys.Stdio.eprintln("${turn + 1} of ${fresh.len()} photos") }
+        if (turn + 1) % 100 == 0 { std.sys.Stdio.eprintln("${turn + 1} of ${fresh.len()} photos") }
     }
 }
 
 /// The facts of `photos` at the places in `fresh`. Each result is written down at once, so
 /// that an interrupted scan can go on where it stopped.
-priv fn read_all(root: str, state: str, photos: Vec<spleen.suggest.Seen>, fresh: Vec<u64>) -> Vec<(u64, Option<spleen.suggest.Facts>)>
-needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience } fails { std.sys.IoError, Problem, spleen.vision.BadWeights, Stopped } {
-    let model_path = std.path.join(home_for("XDG_DATA_HOME", ".local/share")?, MODEL_FILE)
-    if !std.sys.Fs.exists(model_path)? { fail .NoModel(model_path) }
+priv fn read_all(root: str, state: str, model_path: str, photos: Vec<spleen.suggest.Seen>, fresh: Vec<u64>) -> Vec<(u64, Option<spleen.suggest.Facts>)>
+needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, Patience } fails { std.sys.IoError, spleen.vision.BadWeights, Stopped } {
     let weights = std.sys.Fs.read(model_path)?
     let model = spleen.vision.Model.from_bytes(weights, spleen.matrix.fastest())?
     let memory = std.sys.Fs.open(memory_file(state), .Append)?

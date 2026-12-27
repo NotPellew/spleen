@@ -1,0 +1,41 @@
+namespace spleen
+
+/// Chooses the folders in `answers` one after the other. "" stands for a dialog that was cancelled.
+layer Answers(move answers: Vec<str>): spleen.dialog.Dialog {
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn choose() -> Option<str> fails { spleen.dialog.Failed } {
+        let answer = answers[next.fetch_add(1, .Relaxed)].clone()
+        if answer.is_empty() { .None } else { .Some(answer) }
+    }
+}
+
+test "after a double-click, every problem stays on the screen with what to do about it" {
+    provide { std.sys.Host, std.os.Libc } {
+        provide {
+            std.sys.MemFs, spleen.moves.SimNames, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/a"), ("LOCALAPPDATA", "/home/a")])?)
+            std.sys.Stdio.Capture, std.tasks.PoolTasks, spleen.scan.Endless, Answers(["", "/gone", "/photos of Jörg"])
+        } {
+            std.sys.Fs.make_dir_all("/photos of Jörg")?
+            std.sys.Fs.make_dir_all("/program")?
+            // Without anything typed, the window's input ends, and so does Spleen.
+            assert guide("/program") == 1
+            let .Err(.NoModel { path }) = (try spleen.scan.model_file("/program")) else { assert false }
+            std.sys.write_text("/program/kinds-1.spleen", "the model")?
+            assert guide("/program") == 1
+            std.sys.Stdio.Capture.feed_text("\n")
+            assert guide("/program") == 1
+            let shown = std.sys.Stdio.Capture.stderr_text()?
+            let from: u64 = 0
+            for expected in [
+                "kinds-1.spleen is missing", "Press Enter", "No folder was chosen", "Press Enter", "/gone", "Press Enter"
+                "Looking through /photos of Jörg", "nothing to tidy", "Press Enter"
+            ] {
+                from += shown[from..shown.len()].find(expected)? + expected.len()
+            }
+            // The model beside the program goes before one that was there already.
+            std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+            std.sys.write_text(path, "an older one")?
+            assert spleen.scan.model_file("/program")? == "/program/kinds-1.spleen" && spleen.scan.model_file("/elsewhere")? == path
+        }
+    }
+}

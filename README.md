@@ -39,16 +39,18 @@ Download `spleen.apk` on the phone and open it. Android asks whether your browse
 ### Linux
 
 1. Download `spleen` and make it executable: `chmod +x spleen`
-2. Put `kinds-1.spleen`, the image model, in `~/.local/share/spleen/`.
+2. Put `kinds-1.spleen`, the image model, beside it or in `~/.local/share/spleen/`. If both have one, the one beside it counts.
 3. Run `./spleen scan ~/Pictures`, then `./spleen review ~/Pictures`. The review opens in your browser.
 
 ### Windows 10 or 11
 
-1. Put `spleen.exe` in a folder of your choice, and `kinds-1.spleen`, the image model, in `%LOCALAPPDATA%\spleen`. Paste that into Explorer's address bar, and create the folder if it is missing.
-2. Right-click in the folder with `spleen.exe` and choose *Open in Terminal*.
-3. Run `.\spleen scan "$HOME\Pictures"`, then `.\spleen review "$HOME\Pictures"`. The review opens in your browser.
+1. Download the zip file, right-click it and choose *Extract All*. Keep `spleen.exe` and `kinds-1.spleen`, the image model, together in one folder.
+2. Double-click `spleen.exe` and choose the folder with your photos. A window shows how far Spleen is.
+3. The review opens in your browser. Press *Finish* there when you are done, or close Spleen's window.
 
-`spleen.exe` is not signed, so Windows may warn that it protected your PC. *More info* and *Run anyway* start it. It needs an Intel Haswell, AMD Zen or newer processor. A double-click only makes a window flash up, because Spleen needs a command.
+If something goes wrong, the window stays open and says what to do. To undo a move later, double-click again and choose the same folder. In a terminal, Spleen takes commands: `.\spleen --help` lists them. The model can also be in `%LOCALAPPDATA%\spleen`, but one beside `spleen.exe` goes first.
+
+`spleen.exe` is not signed, so Windows may warn that it protected your PC. *More info* and *Run anyway* start it. It needs an Intel Haswell, AMD Zen or newer processor.
 
 ## Good to know
 
@@ -92,6 +94,7 @@ Needs Blood 0.0.23, Clang 16 or newer, and `uv` for the developer tools. On Wind
 
 | Path | Contents |
 |---|---|
+| `main.blood` | The commands, and what a double-click on Windows does |
 | `matrix.blood` | Fast matrix multiplication |
 | `vision.blood`, `judge.blood` | The image model, and a command to try it |
 | `scan.blood` | Looks through a folder and remembers what it saw |
@@ -99,7 +102,7 @@ Needs Blood 0.0.23, Clang 16 or newer, and `uv` for the developer tools. On Wind
 | `picture.blood`, `exif.blood` | Turns a photo's bytes into what Spleen compares |
 | `review.blood`, `page.blood` | The private review page: its server, and its HTML, CSS and JavaScript |
 | `moves.blood` | Moves files, survives crashes, undoes moves. `moves_model_tests.blood` proves the steps |
-| `system.blood` | The few Linux and Windows functions that Blood's library lacks |
+| `system.blood`, `dialog.blood` | The few Linux and Windows functions that Blood's library lacks, and Windows' dialog for choosing a folder |
 | `phone/` | The phone app's screen |
 | `android/` | What connects that screen and the engine above with Android |
 | `tools/train/` | Teaches the image model what CLIP ViT-B/16 knows about photos, screenshots, papers and memes |

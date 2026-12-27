@@ -16,6 +16,8 @@ const REPARSE_POINT: u32 = 0x400
 /// OFFLINE, RECALL_ON_OPEN and RECALL_ON_DATA_ACCESS: reading the file would fetch it first.
 const ELSEWHERE: u32 = 0x0044_1000
 
+const LONGEST_PATH: u64 = 32_768
+
 /// WIN32_FIND_DATAW. `tag` says what a reparse point is.
 @derive(Copy)
 @repr(C)
@@ -40,6 +42,9 @@ pub shareable extern service Kernel {
     fn find_close(search: u64) -> i32 = "FindClose";
     fn remove_folder(@ptr path: [u16]) -> i32 = "RemoveDirectoryW";
     fn last_error() -> u32 = "GetLastError";
+    fn console_programs(@ptr mut ids: [u32], most: u32) -> u32 = "GetConsoleProcessList";
+    fn console_window() -> u64 = "GetConsoleWindow";
+    fn program(module: u64, @ptr mut path: [u16], most: u32) -> u32 = "GetModuleFileNameW";
 }
 
 @target(os: "linux")
@@ -156,6 +161,26 @@ priv fn is_here(path: str) -> bool needs { Kernel } fails { std.sys.IoError } {
     if search == INVALID_HANDLE { fail std.sys.io_of(std.sys.win32_error_to_errno(Kernel.last_error()), path) }
     let _ = Kernel.find_close(search)
     !(kind_of(found) is .Other)
+}
+
+/// Whether the program was started in a new window of its own, as by a double-click, and a person sits in front of it.
+pub fn has_own_window() -> bool needs { Kernel, std.sys.Stdio } {
+    if !(std.os.target() is .Windows) { return false }
+    let ids: [u32; 2] = [0; 2]
+    // A terminal's shell uses the same console.
+    Kernel.console_programs(mut ids, 2) == 1 && Kernel.console_window() != 0
+        && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) && std.sys.Stdio.is_tty(2)
+}
+
+/// The folder that this program's file is in.
+pub fn program_folder() -> Option<str> needs { Kernel, std.sys.Fs } {
+    let file = if std.os.target() is .Windows {
+        let path: Vec<u16> = Vec.filled(LONGEST_PATH, 0)
+        let length = Kernel.program(0, mut path, LONGEST_PATH.to_u32())
+        (try std.sys.utf16_slice_to_utf8(path[0..length.to_u64()])).ok()?
+    } else { (try std.sys.Fs.read_link("/proc/self/exe")).ok()? }
+    // On Windows, plain `parent` doesn't see that a backslash ends a folder's name.
+    (try std.path.parent_in(if std.os.target() is .Windows { .Windows } else { .Posix }, file)).ok()
 }
 
 /// Changes the disk calls that don't do what `moves.blood` and `scan.blood` rely on.

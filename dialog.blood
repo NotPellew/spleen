@@ -1,0 +1,99 @@
+/// Windows' dialog for choosing a folder. Blood has it in its package `ui.desktop`, but Blood 0.0.23 refuses to build
+/// that on Windows. The dialog is an object: an address, where a table with the addresses of its functions is found.
+namespace spleen.dialog
+
+@derive(Copy)
+pub struct Failed {}
+
+pub service Dialog {
+    /// The folder that the person chose, or nothing if they cancelled.
+    fn choose() -> Option<str> fails { Failed };
+}
+
+@target(os: "windows")
+pub extern service Shell {
+    fn start(reserved: u64, how: u32) -> i32 = "CoInitializeEx";
+    fn stop() = "CoUninitialize";
+    fn create(@ptr class: [u32], outer: u64, place: u32, @ptr kind: [u32], mut made: u64) -> i32 = "CoCreateInstance";
+    fn known_folder(@ptr which: [u32], flags: u32, user: u64, @ptr kind: [u32], mut item: u64) -> i32 = "SHGetKnownFolderItem";
+    fn free(text: u64) = "CoTaskMemFree";
+    fn copy(@ptr mut to: [u64], from: u64, bytes: u64) = "RtlMoveMemory";
+    fn copy_text(@ptr mut to: [u16], from: u64, most: i32) -> u64 = "lstrcpynW";
+    /// Without it, Windows enlarges the dialog like a picture on sharp screens.
+    fn draw_sharply() -> i32 = "SetProcessDPIAware";
+    @indirect fn call(function: u64, object: u64) -> i32;
+    @indirect fn call_with(function: u64, object: u64, value: u64) -> i32;
+    @indirect fn call_with_text(function: u64, object: u64, @ptr text: [u16]) -> i32;
+    @indirect fn get(function: u64, object: u64, mut result: u64) -> i32;
+    @indirect fn get_name(function: u64, object: u64, form: u32, mut result: u64) -> i32;
+}
+
+const FILE_OPEN_DIALOG: [u32; 4] = [0xDC1C_5A9C, 0x4DDE_E88A, 0xF860_A1A5, 0xF7AE_202A]
+const AS_FILE_OPEN_DIALOG: [u32; 4] = [0xD57C_7288, 0x4768_D4AD, 0x969D_02BE, 0x60D9_3295]
+const AS_SHELL_ITEM: [u32; 4] = [0x4382_6D1E, 0x42EE_E718, 0xE2A1_55BC, 0xFE7B_C361]
+const PICTURES: [u32; 4] = [0x33E2_8130, 0x4676_4E1E, 0x3998_5A83, 0xBBC3_3B5C]
+
+// Places in the tables of IFileOpenDialog and IShellItem.
+const RELEASE: u64 = 2
+const SHOW: u64 = 3
+const GET_DISPLAY_NAME: u64 = 5
+const SET_OPTIONS: u64 = 9
+const SET_FOLDER: u64 = 12
+const SET_TITLE: u64 = 17
+const GET_RESULT: u64 = 20
+
+const ONE_THREAD: u32 = 0x2
+const IN_THIS_PROGRAM: u32 = 0x1
+/// PICKFOLDERS, FORCEFILESYSTEM, PATHMUSTEXIST and NOCHANGEDIR.
+const ONLY_REAL_FOLDERS: u64 = 0x868
+const AS_PATH: u32 = 0x8005_8000
+/// 0x800704C7, ERROR_CANCELLED as a result of such a function.
+const CANCELLED: i32 = -2_147_023_673
+const LONGEST_PATH: u64 = 32_768
+
+/// The address of the function at `place` in the table of `object`.
+priv fn function(object: u64, place: u64) -> u64 needs { Shell } {
+    let found: [u64; 1] = [0]
+    Shell.copy(mut found, object, 8)
+    let table = found[0]
+    Shell.copy(mut found, table + place * 8, 8)
+    found[0]
+}
+
+priv fn release(object: u64) needs { Shell } { let _ = Shell.call(function(object, RELEASE), object) }
+
+priv fn check(result: i32) fails { Failed } {
+    if result < 0 { fail Failed {} }
+}
+
+pub layer OfWindows: Dialog needs { Shell } {
+    fn choose() -> Option<str> fails { Failed } {
+        if !(std.os.target() is .Windows) { fail Failed {} }
+        let _ = Shell.draw_sharply()
+        check(Shell.start(0, ONE_THREAD))?
+        defer Shell.stop()
+        let dialog: u64 = 0
+        check(Shell.create(FILE_OPEN_DIALOG, 0, IN_THIS_PROGRAM, AS_FILE_OPEN_DIALOG, mut dialog))?
+        defer release(dialog)
+        check(Shell.call_with(function(dialog, SET_OPTIONS), dialog, ONLY_REAL_FOLDERS))?
+        check(Shell.call_with_text(function(dialog, SET_TITLE), dialog, std.sys.utf8_to_utf16_nul("Spleen: choose the folder with your photos")))?
+        let pictures: u64 = 0
+        // Without it, the dialog starts somewhere else.
+        if Shell.known_folder(PICTURES, 0, 0, AS_SHELL_ITEM, mut pictures) >= 0 {
+            let _ = Shell.call_with(function(dialog, SET_FOLDER), dialog, pictures)
+            release(pictures)
+        }
+        let shown = Shell.call_with(function(dialog, SHOW), dialog, 0)
+        if shown == CANCELLED { return .None }
+        check(shown)?
+        let folder: u64 = 0
+        check(Shell.get(function(dialog, GET_RESULT), dialog, mut folder))?
+        defer release(folder)
+        let name: u64 = 0
+        check(Shell.get_name(function(folder, GET_DISPLAY_NAME), folder, AS_PATH, mut name))?
+        let path: Vec<u16> = Vec.filled(LONGEST_PATH, 0)
+        let _ = Shell.copy_text(mut path, name, LONGEST_PATH.to_i32())
+        Shell.free(name)
+        .Some((try std.sys.utf16_slice_to_utf8(path)).ok() ?? fail Failed {})
+    }
+}

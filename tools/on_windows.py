@@ -1,10 +1,11 @@
-"""What the check scripts need on Windows: a browser stand-in, Ctrl+C, and files that behave as in a OneDrive folder."""
+"""What the check scripts need on Windows: a browser stand-in, Ctrl+C, a double-click, and files that behave as in a OneDrive folder."""
 import contextlib
 import ctypes
 import getpass
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from ctypes import wintypes
 from pathlib import Path
@@ -107,3 +108,67 @@ def press_ctrl_c(process: subprocess.Popen) -> None:
     code = (f"import ctypes, sys; k = ctypes.windll.kernel32; k.FreeConsole(); "
             f"sys.exit(not (k.AttachConsole({process.pid}) and k.SetConsoleCtrlHandler(None, True) and k.GenerateConsoleCtrlEvent(0, 0)))")
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def is_out_of_sight() -> bool:
+    """Whether nobody can see the windows that this script opens, as in a job run by a service."""
+    flags, size = (wintypes.DWORD * 3)(), wintypes.DWORD()
+    user = ctypes.WinDLL("user32")
+    user.GetProcessWindowStation.restype = wintypes.HANDLE
+    user.GetUserObjectInformationW(wintypes.HANDLE(user.GetProcessWindowStation()), 1, flags, ctypes.sizeof(flags), ctypes.byref(size))
+    return not flags[2] & 1
+
+
+def _inside(process: subprocess.Popen, code: str) -> str:
+    """Runs `code` in the console of `process`, with `k` for kernel32 and `u` for user32."""
+    start = (f"import ctypes, sys; from ctypes import wintypes; k, u = ctypes.WinDLL('kernel32'), ctypes.WinDLL('user32'); k.FreeConsole(); "
+             f"k.AttachConsole({process.pid}) or sys.exit(1); k.CreateFileW.restype = k.GetConsoleWindow.restype = wintypes.HANDLE\n")
+    return subprocess.run([sys.executable, "-X", "utf8", "-c", start + code], check=True, capture_output=True, encoding="utf-8").stdout
+
+
+def wait_for_text(process: subprocess.Popen, wanted: str) -> None:
+    """Waits until the last lines in the window of `process` contain `wanted`, however the window breaks them."""
+    code = ("out = wintypes.HANDLE(k.CreateFileW('CONOUT$', 0xC0000000, 3, None, 3, 0, None)); text = ctypes.create_unicode_buffer(120 * 200)\n"
+            "k.ReadConsoleOutputCharacterW(out, text, 120 * 200, wintypes.DWORD(0), ctypes.byref(wintypes.DWORD())); print(' '.join(text.value.split()))")
+    end = time.monotonic() + 20
+    while wanted.replace(" ", "") not in (shown := _inside(process, code).replace(" ", ""))[-500:]:
+        assert time.monotonic() < end, f"the window never said {wanted!r}: {shown}"
+        time.sleep(0.2)
+
+
+def press_enter(process: subprocess.Popen) -> None:
+    _inside(process, "u.PostMessageW(wintypes.HANDLE(k.GetConsoleWindow()), 0x102, 13, 0)")
+
+
+def close_window(process: subprocess.Popen) -> None:
+    """Presses the X of the window of `process`."""
+    _inside(process, "window = wintypes.HANDLE(k.GetConsoleWindow()); k.FreeConsole(); u.PostMessageW(window, 0x10, 0, 0)")
+
+
+def choose_folder(process: subprocess.Popen, folder: Path | None) -> None:
+    """Answers Windows' own dialog for choosing a folder, which `process` shows. None cancels it."""
+    user = ctypes.WinDLL("user32")
+    visit = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def find(parent: int | None, kind: str, number: int) -> int | None:
+        found, owner, name = [], wintypes.DWORD(), ctypes.create_unicode_buffer(64)
+
+        def look(window: int, _: int) -> bool:
+            user.GetWindowThreadProcessId(wintypes.HWND(window), ctypes.byref(owner))
+            user.GetClassNameW(wintypes.HWND(window), name, 64)
+            if (owner.value, name.value, user.GetDlgCtrlID(wintypes.HWND(window))) == (process.pid, kind, number):
+                found.append(window)
+            return True
+
+        user.EnumChildWindows(wintypes.HWND(parent), visit(look), 0)
+        return found[0] if found else None
+
+    end = time.monotonic() + 20
+    while not ((dialog := find(None, "#32770", 0)) and (name := find(dialog, "Edit", 1152))):
+        assert time.monotonic() < end and process.poll() is None, "no dialog"
+        time.sleep(0.05)
+    # It takes no answer before it has shown its first folder.
+    time.sleep(1)
+    if folder is not None:
+        user.SendMessageW(wintypes.HWND(name), 0xC, 0, ctypes.c_wchar_p(str(folder)))
+    user.PostMessageW(wintypes.HWND(find(dialog, "Button", 2 if folder is None else 1)), 0xF5, 0, 0)

@@ -46,6 +46,8 @@ else:
     state = base / "state/spleen"
     environment |= {"XDG_DATA_HOME": str(base / "data"), "XDG_STATE_HOME": str(base / "state")}
 faults: list[str] = []
+# Whether windows can be opened without disturbing anybody.
+unseen = windows and on_windows.is_out_of_sight()
 
 
 # Pictures that are still on their way when Spleen ends would count as faults.
@@ -61,18 +63,24 @@ def run(*arguments: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run([spleen, *arguments, library], env=environment, capture_output=True, encoding="utf-8")
 
 
-def tree() -> dict[str, tuple[int, int, bytes]]:
+def tree(library: Path = library) -> dict[str, tuple[int, int, bytes]]:
     """What undo has to restore: every name with its file's identity, time and contents."""
     return {path.relative_to(library).as_posix(): (path.stat().st_ino, path.stat().st_mtime_ns, path.read_bytes()) for path in library.rglob("*") if path.is_file()}
 
 
-def start() -> tuple[subprocess.Popen[bytes], str]:
+def start(window: bool = False) -> tuple[subprocess.Popen[bytes], str]:
+    """`window` is for Windows, and gives Spleen a window that can be closed."""
     (base / "link").unlink(missing_ok=True)
-    process = subprocess.Popen([spleen, "review", library], env=environment, cwd=base / "bin", creationflags=subprocess.CREATE_NO_WINDOW if windows else 0)
+    flags = (subprocess.CREATE_NEW_CONSOLE if window else subprocess.CREATE_NO_WINDOW) if windows else 0
+    process = subprocess.Popen([spleen, "review", library], env=environment, cwd=base / "bin", creationflags=flags)
+    return process, link_from(process)
+
+
+def link_from(process: subprocess.Popen[bytes]) -> str:
     while True:
         # Windows denies access for a moment after the file got its name.
         with contextlib.suppress(FileNotFoundError, PermissionError):
-            return process, (base / "link").read_text()
+            return (base / "link").read_text()
         assert process.poll() is None, "review ended early"
         time.sleep(0.02)
 
@@ -279,15 +287,21 @@ with sync_playwright() as playwright:
             line["facts"]["sha"] = str(number)
             file.write(json.dumps(line, separators=(",", ":")) + "\n")
     before, count = tree(), count - 1 + 1500
-    halfway = 0
+    halfway = closed = 0
     chance = random.Random(1)
     for attempt in range(40):
-        process, link = start()
+        # Every fourth time on Windows, somebody closes the window. Then Spleen may still finish the move.
+        closes = unseen and attempt % 4 == 0
+        process, link = start(closes)
         sender = order_all(link, page)
         while not (library / "Clutter").exists() and sender.poll() is None:
             time.sleep(0.001)
         time.sleep(chance.uniform(0, 0.25))
-        process.kill()
+        if closes:
+            on_windows.close_window(process)
+            closed += 1
+        else:
+            process.kill()
         process.wait()
         sender.wait()
         found = tree()
@@ -304,7 +318,7 @@ with sync_playwright() as playwright:
         if moved:
             check(run("undo").returncode == 0, f"attempt {attempt}: undo left something")
         check(tree() == before, f"attempt {attempt}: undo did not restore the folder")
-    print(f"ended 40 times while moving, {halfway} of them halfway through a batch")
+    print(f"ended 40 times while moving, {closed} of them by closing the window, {halfway} halfway through a batch")
     check(halfway > 0, "never ended halfway, so this proved nothing")
 
     if windows:
@@ -318,6 +332,54 @@ with sync_playwright() as playwright:
         check(page.request.get(picture).status == 404, "the page read a photo that is marked as online-only")
         interrupt(process, signal.SIGINT)
         process.wait(10)
+
+    if unseen:
+        # A double-click, with everything beside the program and nothing set up. The dialog is Windows' own.
+        program, chosen, empty = base / "Spleen für alle", base / "Fotos von Jörg & Änne", base / "leer"
+        for folder in (program, chosen / deep.relative_to(library), empty):
+            folder.mkdir(parents=True)
+        shutil.copy(spleen, program / "spleen.exe")
+        for number, photo in enumerate(photos[:4]):
+            shutil.copy(photo, chosen / f"{number}{photo.suffix}")
+            shutil.copy(photo, chosen / deep.relative_to(library) / f"{number} kopiert{photo.suffix}")
+        whole = tree(chosen)
+
+        def double_click() -> subprocess.Popen[bytes]:
+            (base / "link").unlink(missing_ok=True)
+            return subprocess.Popen([program / "spleen.exe"], env={**environment, "LOCALAPPDATA": str(base / "fresh")}, cwd=base / "bin", creationflags=subprocess.CREATE_NEW_CONSOLE)
+
+        first = double_click()
+        on_windows.wait_for_text(first, "close this window to end Spleen.")
+        shutil.copy(cache / "kinds-1.spleen", program)
+        for folder, answer in ((None, "No folder was chosen."), (empty, "There is nothing to tidy in this folder.")):
+            on_windows.press_enter(first)
+            on_windows.choose_folder(first, folder)
+            on_windows.wait_for_text(first, answer)
+        on_windows.press_enter(first)
+        on_windows.choose_folder(first, chosen)
+        page.goto(link_from(first))
+        # A second one for the same folder meanwhile has its own page, and no photo moves twice.
+        second = double_click()
+        on_windows.choose_folder(second, chosen)
+        other = browser.new_page()
+        other.goto(link_from(second))
+        for shown in (page, other):
+            until(shown, "document.querySelectorAll('.frame[aria-pressed=true]').length === 4")
+        page.click("#move")
+        until(page, "document.querySelector('#status').textContent.startsWith('Moved 4')")
+        tidied = tree(chosen)
+        other.click("#move")
+        until(other, "document.querySelector('#status').textContent !== ''")
+        print(f"the second page says: {other.inner_text('#status')}")
+        check(tree(chosen) == tidied, "two pages for one folder moved a photo twice")
+        page.click("#undo")
+        until(page, "document.querySelector('#status').textContent.startsWith('Put back 4')")
+        until(page, LOADED)
+        page.click("#finish")
+        check(first.wait(10) == 0, "Finish did not close the window")
+        on_windows.close_window(second)
+        second.wait(10)
+        check(tree(chosen) == whole, "a double-click did not leave the folder as it was after undo")
     browser.close()
 
 if windows:

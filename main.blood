@@ -113,7 +113,9 @@ priv fn explain_scan(p: spleen.scan.Problem, folder: str) -> str {
     match p {
         .NotAFolder => "$folder is not a folder",
         .NoHome => if std.os.target() is .Windows { "LOCALAPPDATA is not set" } else { "HOME is not set" },
-        .NoModel { path } => "the image model is missing: $path",
+        .NoModel { path } => if std.os.target() is .Windows {
+            "the image model kinds-1.spleen is missing. If you started Spleen inside the zip file, unzip all of it first. Otherwise put the model beside spleen.exe, or here: ${path.replace("/", "\\")}"
+        } else { "the image model kinds-1.spleen is missing. Put it beside spleen, or here: $path" },
         .NeverScanned => "scan it first: spleen scan $folder",
     }
 }
@@ -138,9 +140,9 @@ fn complain(message: str) -> u8 needs { std.sys.Stdio } {
 
 fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
 
-fn scan(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
+fn scan(o: Order, beside: str) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
     try {
-        let report = spleen.scan.run(o.folder)?
+        let report = spleen.scan.run(o.folder, "", beside)?
         let drops = spleen.scan.drops(o.folder)?
         let result = ScanResult {
             photos: report.photos, read: report.read, unreadable: report.unreadable.clone(), unsupported: report.unsupported
@@ -298,6 +300,57 @@ fn undo(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, st
     }
 }
 
+/// Whether the review page would have anything to offer: photos to move, or a move to take back.
+fn has_work(folder: str) -> bool needs { std.sys.Fs, spleen.system.Names, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
+    let drops = spleen.scan.drops(folder)?
+    for s in spleen.scan.suggestions(folder)? {
+        if !drops.has(s) { return true }
+    }
+    spleen.scan.library(folder)?.newest()? is .Some(_)
+}
+
+/// Asks for a folder, looks through it and opens the review. Whether all of that worked and the person finished; if
+/// not, the window says why.
+fn tidy(beside: str) -> bool needs { spleen.dialog.Dialog, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
+    if (try spleen.scan.model_file(beside)) is .Err(problem) {
+        let _ = complain(explain_scan(problem, ""))
+        return false
+    }
+    std.sys.Stdio.eprintln("Please choose the folder with your photos in the other window.")
+    let folder = match (try spleen.dialog.Dialog.choose()) {
+        .Ok(.Some(folder)) => folder,
+        .Ok(.None) => {
+            std.sys.Stdio.eprintln("No folder was chosen.")
+            return false
+        },
+        .Err(_) => {
+            let _ = complain("Windows did not show its window for choosing a folder")
+            return false
+        },
+    }
+    std.sys.Stdio.eprintln("\nLooking through ${plain(folder)}\nThe first time, 1,000 photos take about 30 seconds. Nothing is moved yet.")
+    let order = Order { command: "", folder, photos: [], json: false, dropped: false }
+    if scan(order, beside) != 0 { return false }
+    // If this fails, the review will, too, and say why.
+    if !((try has_work(order.folder)).ok() ?? true) {
+        std.sys.Stdio.eprintln("\nThere is nothing to tidy in this folder. If your photos are somewhere else, choose that folder.")
+        return false
+    }
+    std.sys.Stdio.eprintln("\nNext, look at the suggestions in your browser. Photos move only when you press Move there, and you can undo it.\nTo end Spleen, press Finish there or close this window.")
+    review(order) == 0
+}
+
+/// What a double-click does. Every problem stays on the screen until the person presses Enter or closes the window.
+fn guide(beside: str) -> u8 needs { spleen.dialog.Dialog, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
+    std.sys.Stdio.eprintln("Spleen finds screenshots, papers and copies among your photos.\n")
+    let typed = std.bytes.Bytes.new()
+    loop {
+        if tidy(beside) { return 0 }
+        std.sys.Stdio.eprintln("\nPress Enter to try again, or close this window to end Spleen.")
+        if ((try std.sys.Stdio.read_in(mut typed)).ok() ?? 0) == 0 { return 1 }
+    }
+}
+
 /// Developer command, left out of the usage text: see `tools/train/compare.py`.
 fn judge(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     try {
@@ -339,13 +392,20 @@ fn asks_for_help(args: Vec<str>) -> bool {
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, spleen.system.Kernel, spleen.system.Renaming, spleen.system.RealNames, spleen.system.Files } {
         let args = std.os.args()
+        let beside = spleen.system.program_folder() ?? ""
+        if args.is_empty() && spleen.system.has_own_window() {
+            // For the dialog's functions, which are called by their addresses. Nothing else here needs it.
+            return provide { std.Unsafe } {
+                provide { spleen.dialog.Shell } { provide { spleen.dialog.OfWindows, std.tasks.PoolTasks, spleen.scan.Endless } { guide(beside) } }
+            }
+        }
         if asks_for_help(args) {
             return if (try say(HELP)) is .Ok(_) { 0 } else { 1 }
         }
         if args.len() >= 3 && args[0] == "judge" { return judge(args.slice(1, args.len())) }
         if understand(args) is .Some(o) {
             match (o.command, o.photos.is_empty()) {
-                ("scan", true) => return provide { std.tasks.PoolTasks, spleen.scan.Endless } { scan(o) },
+                ("scan", true) => return provide { std.tasks.PoolTasks, spleen.scan.Endless } { scan(o, beside) },
                 ("list", true) => return list(o),
                 ("drop", false) => return drop(o, true),
                 ("undrop", false) => return drop(o, false),

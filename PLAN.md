@@ -44,6 +44,7 @@ The per-photo model times above cover only the main matrix multiplications. The 
 | JPEG, PNG, WebP decoding and resizing | `image` |
 | Review page server | `http`, on 127.0.0.1 only, without TLS |
 | Command line | We write it: six commands and two flags |
+| Windows' dialog for choosing a folder | We call Windows in `dialog.blood`. Blood's `ui.desktop` has one, but Blood 0.0.23 refuses to build it on Windows |
 | Files, tasks, JSON | `std` |
 | Tests with a fake file system | `std.sys.MemFs`, `std.sys.SimFs` |
 | EXIF (date, camera, rotation) | We write a small reader; `image` ignores EXIF |
@@ -59,6 +60,10 @@ Steps 1 to 6 used the picture half of CLIP ViT-B/16. A small model that learned 
 4. **Move:** approved files go to `DIR/Clutter/<type>/`, keeping their subfolders.
 5. **Undo:** one click, or `spleen undo DIR`, puts a whole batch back.
 6. **Agent:** uses the same commands as you: `scan`, `list`, `drop` and `undrop` for suggestions, `review` to open the page on your screen, and `undo`. `--json` prints results for programs, and `--help` explains everything an agent needs. No MCP server: any agent with a shell can use Spleen without setup, and nothing sits in its context until it's needed.
+
+**A double-click on Windows** does steps 1 and 3 in one go. Spleen asks for a folder, scans it and opens the review, and stops at every problem until the person presses Enter. It does so only without arguments, in a console window that no other program uses and with nothing redirected, so terminals, scripts and agents never meet a dialog. The dialog only picks the folder; moves still need the page. Closing the window works like Ctrl+C: a move that is running gets a few seconds to finish. If it needs longer, that is the crash that the journal is for. Two Spleens for one folder each have their own page, and what one has moved, the other leaves alone and says so.
+
+**The image model** is looked for beside the program first, then in the person's data folder. That way, a program and a model that were unpacked together stay together, whatever an earlier version left behind.
 
 ## The small model
 
@@ -127,7 +132,7 @@ Each step ends with a check that has to pass before the next one starts.
 | Risk | What we do |
 |---|---|
 | Blood is pre-alpha, its repo is 11 days old, and it breaks compatibility freely | Pin one version, now 0.0.23. Upgrade only on purpose, with the full checks |
-| Its ownership checker accepts some unsafe programs | No `Unsafe` in Spleen, and no C code except a small bridge to Java in the Android app. `system.blood` calls two Linux and nine Windows functions directly. File safety rests on the journal and tests, not on the compiler |
+| Its ownership checker accepts some unsafe programs | No C code except a small bridge to Java in the Android app, and `Unsafe` only for the folder dialog. `system.blood` calls two Linux and thirteen Windows functions directly. The dialog, in `dialog.blood`, is called by the addresses of its functions, which no compiler checks. It runs only after a double-click, before the scan, and hands over nothing but a path. File safety rests on the journal and tests, not on the compiler |
 | Other compiler bugs | Report them upstream (they take issues, not outside pull requests). Keep the Python test as a second opinion on results |
 | Few people know Blood | Accepted: it's part of the point |
 | `image` refuses valid files: PNGs with leftover data after their end, and by default anything over 32 megapixels | Both handled in `picture.blood`. Every file that cannot be read is reported and tried again in the next scan |
