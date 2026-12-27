@@ -20,6 +20,7 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.bloodlang.ui.BloodView;
 import org.json.JSONArray;
@@ -28,12 +29,11 @@ import org.json.JSONObject;
 
 /** The window around Blood's screen, and the things that only Android's own classes can do: ask for access and move photos. */
 public final class Main extends Activity {
-    private static final String PERMISSION = Manifest.permission.READ_MEDIA_IMAGES;
     private static final int ACCESS_ANSWER = 1, MOVE_ANSWER = 2;
 
     private record Message(int code, byte[] data) {}
 
-    private record Errand(String photo, String from, String to) {}
+    private record Errand(String photo, long inode, String from, String to) {}
 
     private final File storage = Environment.getExternalStorageDirectory();
     private BloodView view;
@@ -55,7 +55,7 @@ public final class Main extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        boolean access = checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED;
+        boolean access = Photos.seesAll(this) || Photos.seesSome(this);
         if (access == hadAccess && access) return;
         hadAccess = access;
         say(Engine.ACCESS, flag(access));
@@ -97,11 +97,11 @@ public final class Main extends Activity {
 
     void askAccess() {
         askedAt = SystemClock.elapsedRealtime();
-        requestPermissions(new String[] {PERMISSION}, ACCESS_ANSWER);
+        requestPermissions(new String[] {Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED}, ACCESS_ANSWER);
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
-        boolean refused = results.length > 0 && results[0] != PackageManager.PERMISSION_GRANTED;
+        boolean refused = results.length > 0 && Arrays.stream(results).allMatch(one -> one != PackageManager.PERMISSION_GRANTED);
         // After two refusals Android says no by itself, faster than any person. Only its settings are left then.
         if (request == ACCESS_ANSWER && refused && SystemClock.elapsedRealtime() - askedAt < 400) {
             startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null)));
@@ -120,7 +120,7 @@ public final class Main extends Activity {
                 JSONArray list = order.getJSONArray("errands");
                 for (int i = 0; i < list.length(); i++) {
                     JSONObject one = list.getJSONObject(i);
-                    found.add(new Errand(one.getString("photo"), base + "/" + one.getString("from"), base + "/" + one.getString("to")));
+                    found.add(new Errand(one.getString("photo"), one.getLong("inode"), base + "/" + one.getString("from"), base + "/" + one.getString("to")));
                 }
                 if (found.isEmpty()) {
                     settle(folder);
@@ -169,10 +169,11 @@ public final class Main extends Activity {
         Engine.work(Engine.LOOK, 0, name);
     }
 
-    /** Moves one photo. False if it is certain that it is still where it was. */
+    /** Moves one photo. False if it should still be where it was. Blood makes sure of that. */
     private boolean move(Errand e, String folder) {
         File target = new File(storage, e.to);
-        if (target.exists()) return false;
+        // The person took a while to answer.
+        if (target.exists() || !e.from.equals(Photos.place(this, e.photo)) || !Photos.isFile(new File(storage, e.from), e.inode)) return false;
         ContentValues place = new ContentValues();
         place.put(MediaStore.MediaColumns.RELATIVE_PATH, new File(e.to).getParent() + "/");
         place.put(MediaStore.MediaColumns.DISPLAY_NAME, target.getName());

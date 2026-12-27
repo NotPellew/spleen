@@ -332,6 +332,38 @@ with sync_playwright() as playwright:
         check(page.request.get(picture).status == 404, "the page read a photo that is marked as online-only")
         interrupt(process, signal.SIGINT)
         process.wait(10)
+        on_windows.mark(library / data["offers"][0]["path"], on_windows.NORMAL)
+        on_windows.mark(library / "phone/Screenshot_1.png", on_windows.NORMAL)
+
+    # What Clutter is for: people delete what is in it, first some of it and later all.
+    def move_all() -> None:
+        process, link = start()
+        order_all(link, page).stdout.read()
+        interrupt(process, signal.SIGINT)
+        process.wait(10)
+
+    before = tree()
+    move_all()
+    moved = tree()
+    deleted = {name: file for name, file in moved.items() if name.startswith("Clutter/Copies/")}
+    rest = len(before.keys() - moved.keys()) - len(deleted)
+    shutil.rmtree(library / "Clutter/Copies")
+    check(run("scan").returncode == 0, "cannot scan after the copies were deleted")
+    process, link = start()
+    page.goto(link)
+    until(page, f"document.querySelector('#undo').textContent === 'Undo: put {rest} photos back'")
+    page.click("#undo")
+    until(page, "document.querySelector('#status').textContent.startsWith('Put back')")
+    check(page.inner_text("#status").startswith(f"Put back {rest} photos. No longer in Clutter: {len(deleted)} photos."), f"unexpected status {page.inner_text('#status')}")
+    check(sorted(tree().values()) == sorted(file for name, file in before.items() if file not in deleted.values()), "undo did not bring back what was left")
+    until(page, LOADED)
+    interrupt(process, signal.SIGINT)
+    process.wait(10)
+    move_all()
+    shutil.rmtree(library / "Clutter")
+    undone = run("undo")
+    check(undone.returncode == 0 and f"{rest} files are not in Clutter any more" in undone.stdout, f"unexpected answer to an undo without Clutter: {undone.stdout}")
+    check(run("undo").returncode == 1 and run("scan").returncode == 0, "cannot go on after Clutter was deleted")
 
     if unseen:
         # A double-click, with everything beside the program and nothing set up. The dialog is Windows' own.
@@ -384,6 +416,5 @@ with sync_playwright() as playwright:
 
 if windows:
     on_windows.stop_sync(library)
-    on_windows.mark(library / "phone/Screenshot_1.png", on_windows.NORMAL)
 print("\n".join(faults + complaints) or "ok")
 sys.exit(bool(faults or complaints))

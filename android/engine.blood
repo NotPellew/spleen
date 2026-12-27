@@ -41,7 +41,7 @@ const LIST: u32 = 118
 const LANDED: u32 = 119
 
 /// Questions to Java about Android's list of photos: the number of the one at a path, and the path of the one with a
-/// number. The answer to the second is empty if the photo is not on the list any more.
+/// number. The answer to the second is empty if there is none with this number.
 const NUMBER: u32 = 1
 const PATH: u32 = 2
 
@@ -76,9 +76,8 @@ layer NoMoves: spleen.system.Names needs { std.sys.Fs, std.os.Libc, Photos } {
     fn find(number: str) -> spleen.system.Whereabouts {
         let .Some(listed) = ask(PATH, number) else { return .Unknown }
         if listed.is_empty() { return .Gone }
-        // Spelled like the folder of a library. The list may be behind, so the photo has to be there.
-        let .Some(path) = (try std.sys.Fs.resolve(listed)).ok() else { return .Unknown }
-        .At(path)
+        // Spelled like the folder of a library, if there is something.
+        .At((try std.sys.Fs.resolve(listed)).ok() ?? listed)
     }
 }
 

@@ -1,7 +1,7 @@
 /// The protocol of `moves.blood` as three models, of which `verify` visits every reachable state. In the first, one photo
 /// moves. Between any two steps of Spleen, another program may change either place, Spleen may be killed, or the power
 /// may fail, and another library may take the place of this one. In the second, a phone's system moves the photo and may
-/// choose another name. The third has several batches. The decisions are the real ones, `went`, `came_back` and `told`.
+/// choose another name, while its list of photos can be behind. The third has several batches. The decisions are the real ones, `went`, `came_back` and `told`.
 /// `moves_tests.blood` ties the rest to the real code.
 ///
 /// What the model takes for granted is what the system promises: a rename happens as a whole and never replaces
@@ -292,24 +292,25 @@ enum Phase { Rest, Asking, Telling, Looking }
 @derive(Copy, Eq, Hash, Show)
 struct Phone {
     photo: Spot
-    /// It was edited in place, so only its number tells that it is the photo.
-    edited: bool
-    /// Another file is at the photo's old place, or at the planned one.
+    /// Where the system's list has the photo. It can be behind, or `hidden` from Spleen.
+    listed: Spot
+    hidden: bool
+    /// The list was made anew, so that the number in the record is not on it.
+    anew: bool
+    /// Another file or a folder is at the photo's old place, or at the planned one.
     other_home: bool
     other_planned: bool
     record: Noted
     /// The place in Clutter that the record has.
     known: Spot
     phase: Phase
-    /// Whether the photo that was asked for is this one.
+    /// Whether Spleen asked for this photo.
     asked: bool
-    /// The system answers when it is asked where a photo is.
-    talks: bool
     /// The system brought the photo to Clutter for Spleen, and it is still there.
     ours: bool
-    /// Spleen asked for a file that is not the photo.
+    /// The system moved something else for Spleen.
     took_other: bool
-    /// The photo is known to be at home, but the record still has it.
+    /// The record keeps a photo that is at home, or one that an undo found to be gone.
     lingers: bool
 }
 
@@ -318,8 +319,8 @@ enum Happening {
     Approve
     Undo
     Restart
-    /// The system does what it was asked to, perhaps with another name.
-    Carry { renames: bool }
+    /// The system does what it was asked to, perhaps with another name or without a change to its list.
+    Carry { renames: bool, lists: bool }
     /// Nothing is moved: the person says no, or a file has the name.
     Stay
     Tell
@@ -327,68 +328,82 @@ enum Happening {
     Kill
     OtherComes { at_home: bool }
     OtherGoes { at_home: bool }
-    /// The person or another app does something to the photo.
-    Take { to: Spot }
-    Edit
-    Quiet
+    /// The person or another app does something to the photo, and the list may not have it.
+    Take { to: Spot, lists: bool }
+    CatchUp
+    Hide
+    MakeAnew
 }
 
 @derive(Copy, Eq, Show)
-enum Slip { None, NoNumber, AsksForAnything, ForgetsInSilence }
+enum Slip { None, AsksForAnything, ChecksOnce, TrustsList, ForgetsInSilence, NeverForgets }
 
 @derive(Copy)
 struct Handing { slip: Slip }
 
-fn Phone.see(p: Phone, spot: Spot) -> Seen {
-    if p.photo == spot { return if p.edited { .Other } else { .Same } }
+/// `Library.trace`
+fn Phone.trace(p: Phone, spot: Spot) -> Seen {
+    if p.photo == spot { return .Same }
     if spot == .Home && p.other_home || spot == .Planned && p.other_planned { .Other } else { .Nothing }
 }
 
 /// `Library.ask`: corrects the place in the record.
 fn Phone.ask(mut p: Phone) -> Word {
-    if !p.talks { return .Silent }
-    match p.photo {
-        .Home => .AtHome,
-        .Planned | .Renamed => {
-            p.known = p.photo
-            .InClutter
-        },
-        .Away => .Elsewhere,
-        .Deleted => .Gone,
-    }
+    if p.hidden { return .Silent }
+    if p.anew || p.listed == .Deleted { return .Gone }
+    if p.photo != p.listed { return if p.listed == p.known && p.trace(p.listed) is .Nothing { .Gone } else { .Silent } }
+    if p.listed == .Away || p.listed == .Home { return .Elsewhere }
+    p.known = p.listed
+    .InClutter
 }
 
 /// `Library.judge` and what follows from it.
 fn Handing.conclude(m: Handing, p: Phone) -> Phone {
     let s = p
     let is_undo = p.record is .Returning
-    let (home, clutter) = (p.see(.Home), p.see(p.known))
-    let stays = if m.slip is .NoNumber || is_clear(home, clutter) {
-        (if is_undo { came_back(home, clutter, .Unknown) } else { went(home, clutter, .Unknown) }).stays
-    } else {
-        let word = s.ask()
-        !(m.slip is .ForgetsInSilence && word is .Silent) && told(word, is_undo, s.see(.Home), s.see(s.known)).stays
-    }
+    let is_found = p.trace(.Home) is .Same || p.trace(p.known) is .Same
+    let word = if is_found { Word.Silent } else { s.ask() }
+    if m.slip is .ForgetsInSilence && !is_found && word is .Silent { word = .Gone }
+    if m.slip is .NeverForgets && word is .Gone { word = .Silent }
+    let stays = told(word, is_undo, s.trace(.Home), s.trace(s.known)).stays
     s.record = if stays { .Gone } else { .Nothing }
-    s.lingers = stays && p.talks && p.photo == .Home
+    let is_gone = is_undo && p.photo == .Deleted && !p.hidden && (p.anew || p.listed == .Deleted || p.listed == p.known) && p.trace(p.known) is .Nothing
+    s.lingers = stays && (p.photo == .Home || is_gone)
     s.phase = .Rest
+    s
+}
+
+/// `Main.move`: a last look at the source, and the move in the same step.
+fn Handing.carry(m: Handing, p: Phone, renames: bool, lists: bool) -> Phone {
+    let s = p
+    s.phase = .Telling
+    let is_undo = p.record is .Returning
+    let source = if is_undo { p.known } else { Spot.Home }
+    if !p.asked || p.hidden || p.anew || p.listed != source { return s }
+    if p.photo != source {
+        if m.slip is .ChecksOnce && p.trace(source) is .Other { s.took_other = true }
+        return s
+    }
+    s.photo = if is_undo { if p.other_home { .Away } else { .Home } } else if renames || p.other_planned { .Renamed } else { .Planned }
+    s.ours = !is_undo
+    if lists { s.listed = s.photo }
     s
 }
 
 impl verify.Model<Phone, Happening> for Handing {
     fn init(m: Self, mut out: Vec<Phone>) {
-        out.push(Phone { photo: .Home, edited: false, other_home: false, other_planned: false, record: .Nothing, known: .Planned, phase: .Rest, asked: false, talks: true, ours: false, took_other: false, lingers: false })
+        out.push(Phone { photo: .Home, listed: .Home, hidden: false, anew: false, other_home: false, other_planned: false, record: .Nothing, known: .Planned, phase: .Rest, asked: false, ours: false, took_other: false, lingers: false })
     }
 
     fn actions(m: Self, p: Phone, mut out: Vec<Happening>) {
         match p.phase {
             .Rest => {
-                if p.record is .Nothing && p.photo == .Home && !p.edited && !p.other_planned { out.push(.Approve) }
+                if p.record is .Nothing && p.photo == .Home && !p.hidden && !p.other_planned { out.push(.Approve) }
                 if p.record is .Going { out.push(.Restart) }
                 if p.record is .Gone | .Returning { out.push(.Undo) }
             },
             .Asking => {
-                for renames in [true, false] { out.push(.Carry { renames }) }
+                for renames in [true, false] { for lists in [true, false] { out.push(.Carry { renames, lists }) } }
                 out.push(.Stay)
             },
             .Telling => out.push(.Tell),
@@ -400,19 +415,24 @@ impl verify.Model<Phone, Happening> for Handing {
             else if p.photo != (if at_home { Spot.Home } else { .Planned }) { out.push(.OtherComes { at_home }) }
         }
         if p.photo != .Deleted {
-            for to in [Spot.Away, .Deleted] { if p.photo != to { out.push(.Take { to }) } }
-            if !p.edited { out.push(.Edit) }
+            for to in [Spot.Away, .Deleted] { if p.photo != to { for lists in [true, false] { out.push(.Take { to, lists }) } } }
         }
-        out.push(.Quiet)
+        if p.listed != p.photo { out.push(.CatchUp) }
+        out.push(.Hide)
+        // While the record has the wrong place in Clutter, that would leave no trace of the photo. An accepted limit.
+        if !(p.ours && p.known != p.photo) { out.push(.MakeAnew) }
     }
 
     fn step(m: Self, p: Phone, h: Happening) -> Option<Phone> {
         let s = p
         s.lingers = false
         match h {
+            // Asking for the photo's number makes the system look at it.
             .Approve => {
                 s.record = .Going
                 s.known = .Planned
+                s.listed = .Home
+                s.anew = false
                 s.asked = true
                 s.phase = .Asking
             },
@@ -420,63 +440,59 @@ impl verify.Model<Phone, Happening> for Handing {
             // `Library.hand_back`
             .Undo => {
                 s.record = .Returning
-                let clutter = p.see(p.known)
-                let is_free = p.see(.Home) is .Nothing
-                s.asked = is_free && (clutter is .Same || s.ask() is .InClutter)
-                if m.slip is .AsksForAnything && is_free && !s.asked && clutter is .Other { s.took_other = true }
+                let is_there = p.trace(p.known) is .Same || s.ask() is .InClutter
+                s.asked = p.trace(.Home) is .Nothing && is_there && !p.hidden
+                if s.asked {
+                    s.listed = p.photo
+                    s.anew = false
+                }
+                if m.slip is .AsksForAnything && !is_there && p.trace(p.known) is .Other { s.took_other = true }
                 s.phase = .Asking
             },
-            .Carry { renames } => {
-                s.phase = .Telling
-                // It goes by the photo's number. A photo that is gone can't move.
-                if p.asked && p.photo != .Deleted {
-                    if p.record is .Going {
-                        s.photo = if renames || p.other_planned { .Renamed } else { .Planned }
-                        s.ours = true
-                    } else {
-                        // If the old name was taken meanwhile, the photo comes to stand beside it.
-                        s.photo = if p.other_home { .Away } else { .Home }
-                        s.ours = false
-                    }
-                }
-            },
+            .Carry { renames, lists } => s = m.carry(p, renames, lists),
             .Stay => s.phase = .Telling,
-            // `Library.landed`
+            // `Library.landed`. Without a move, Java names the old place.
             .Tell => {
                 s.phase = .Looking
-                if p.talks && p.asked && p.record is .Going {
-                    if p.photo == .Home {
+                if p.record is .Going {
+                    let named = if p.hidden || p.anew { Spot.Home } else { p.listed }
+                    if named == .Home && (p.photo == .Home || m.slip is .TrustsList) {
                         s.record = .Nothing
                         s.phase = .Rest
-                    } else if p.photo == .Planned || p.photo == .Renamed { s.known = p.photo }
+                    } else if named == p.photo && (named == .Planned || named == .Renamed) { s.known = named }
                 }
             },
             .Look => s = m.conclude(p),
             .Kill => s.phase = .Rest,
             .OtherComes { at_home } => if at_home { s.other_home = true } else { s.other_planned = true },
             .OtherGoes { at_home } => if at_home { s.other_home = false } else { s.other_planned = false },
-            .Take { to } => {
+            .Take { to, lists } => {
                 s.photo = to
                 s.ours = false
+                if lists { s.listed = to }
             },
-            .Edit => s.edited = true,
-            .Quiet => s.talks = !p.talks,
+            .CatchUp => s.listed = p.photo,
+            .Hide => s.hidden = !p.hidden,
+            .MakeAnew => {
+                s.anew = true
+                s.listed = p.photo
+            },
         }
         .Some(s)
     }
 
     fn check(m: Self, p: Phone, mut broken: Vec<verify.FailureId>) {
-        if p.took_other { broken.push(verify.FailureId.invariant("other", .Custom("Spleen asked for somebody else's file"))) }
+        if p.took_other { broken.push(verify.FailureId.invariant("other", .Custom("the system moved somebody else's file"))) }
         if p.ours && p.record is .Nothing { broken.push(verify.FailureId.invariant("undo", .Custom("undo does not know what the system moved"))) }
-        if p.lingers { broken.push(verify.FailureId.invariant("record", .Custom("the record keeps a photo that is known to be at home"))) }
+        if p.lingers { broken.push(verify.FailureId.invariant("record", .Custom("the record keeps a photo that is known to be gone or at home"))) }
     }
 }
 
-test "in every reachable state, Spleen knows what a phone's system moved and asks for nothing else" {
+test "in every reachable state, Spleen knows what a phone's system moved, asks for nothing else and forgets what is gone" {
     let sound = verify.spec<Handing, Phone, Happening>(Handing { slip: .None }).try_explore(.{}).verdict
     if sound is .Violated { id, witness: .Trace { steps, .. }, .. } { std.test.fail_msg("${id.text()} after $steps") }
     sound.assert_proved()
-    for slip in [Slip.NoNumber, .AsksForAnything, .ForgetsInSilence] {
+    for slip in [Slip.AsksForAnything, .ChecksOnce, .TrustsList, .ForgetsInSilence, .NeverForgets] {
         verify.breaks("$slip", verify.spec<Handing, Phone, Happening>(Handing { slip }).try_explore(.{}).verdict, .{}).assert_caught()
     }
 }

@@ -71,9 +71,9 @@ const EXFAT: i64 = 0x2011_BAB0
 @derive(Eq, Show)
 pub enum Whereabouts {
     At { path: str }
-    /// It is not on the list any more.
+    /// It is not on the list, which has all photos. Or the list was made anew since, and doesn't know its number.
     Gone
-    /// The list can't be asked, or was made anew.
+    /// The list can't be asked, or may leave out photos.
     Unknown
 }
 

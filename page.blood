@@ -189,7 +189,7 @@ async function load() {
   total();
   at('hidden').textContent = shown.hidden ? count(shown.hidden) + ' not shown, because the suggestion was dropped before. To see which: spleen list --dropped' : '';
   at('undo').hidden = !shown.undo;
-  if (shown.undo) at('undo').textContent = 'Undo: put ' + count(shown.undo.files) + ' back';
+  if (shown.undo) at('undo').textContent = shown.undo.files ? 'Undo: put ' + count(shown.undo.files) + ' back' : 'Undo: nothing of the last move is left in Clutter';
   return shown.offers.length ? '' : 'No suggestions left.';
 }
 
@@ -202,9 +202,13 @@ async function step(work) {
   at('undo').disabled = at('finish').disabled = false;
 }
 
-const report = (verb, { moved, left, unsure }) =>
-  verb + ' ' + count(moved) + '.' + left.map(({ path, why }) => String.fromCharCode(10) + 'Left alone: ' + path + ', ' + reasons[why]).join('') +
+const report = (verb, { moved, left, unsure }) => {
+  // People delete what is in Clutter, so that can be many.
+  const gone = verb === 'Put back' ? left.filter(({ why }) => why === 'Missing') : [];
+  left = left.filter(one => !gone.includes(one));
+  return verb + ' ' + count(moved) + '.' + (gone.length ? ' No longer in Clutter: ' + count(gone.length) + '.' : '') + left.map(({ path, why }) => String.fromCharCode(10) + 'Left alone: ' + path + ', ' + reasons[why]).join('') +
   unsure.map(path => String.fromCharCode(10) + 'Edited or replaced meanwhile: ' + path).join('');
+};
 at('move').onclick = () => step(async () => report('Moved', await ask('move', { view: shown.view, photos: chosen().map(offer => offer.id),
   better: [...going].map(path => shown.offers.find(offer => offer.copy_of === path).id) })));
 at('undo').onclick = () => step(async () => report('Put back', await ask('undo', { batch: shown.undo.batch })));

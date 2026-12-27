@@ -275,7 +275,7 @@ fn undo(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, st
         if o.json { say(std.json.encode(result))? } else {
             for l in result.left {
                 let why = match l.why {
-                    .Missing => "not in ${spleen.moves.CLUTTER} any more",
+                    .Missing => continue,
                     .Taken => "its old name is taken",
                     .Unsupported => "this disk cannot move files safely",
                     .Moved | .Unsure | .Changed | .Refused => "could not be moved",
@@ -283,9 +283,12 @@ fn undo(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, st
                 say("$why: ${plain(l.path)}")?
             }
             for path in result.unsure { say("not the file that Spleen moved, because it was edited or replaced since: ${plain(path)}")? }
+            // People delete what is in Clutter, so that can be many.
+            let gone = [l.path.clone() for l in result.left if l.why is .Missing].len()
+            if gone > 0 { say("$gone files are not in ${spleen.moves.CLUTTER} any more")? }
             say("${result.put_back} of ${handled.len()} files are back")?
         }
-        if result.left.is_empty() { 0 } else { 1 }
+        if result.left.any({ l => !(l.why is .Missing) }) { 1 } else { 0 }
     } catch {
         std.sys.IoError { kind, path, .. } => complain("$kind: $path"),
         spleen.scan.Problem.NotAFolder => complain(explain_scan(.NotAFolder, o.folder)),

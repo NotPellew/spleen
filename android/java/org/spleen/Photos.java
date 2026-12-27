@@ -9,6 +9,10 @@ import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.Log;
 import java.io.File;
 import java.util.concurrent.CountDownLatch;
@@ -48,22 +52,39 @@ final class Photos {
         }
     }
 
-    /** Where the photo is in the phone's storage, "" if it is not on the list, or null if Android can't say. */
+    /**
+     * Where the list has the photo in the phone's storage, or null if Android can't say. "" if the list has no photo with
+     * this number, or was made anew since. The list can be behind, so the photo may be somewhere else.
+     */
     static String place(Context app, String number) {
         try {
-            if (!number.endsWith("@" + version(app))) return null;
+            // Without access to all photos, a missing one says nothing.
+            String missing = seesAll(app) ? "" : null;
+            if (!number.endsWith("@" + version(app))) return missing;
             try (Cursor c = app.getContentResolver().query(uri(number), new String[] {MediaStore.Images.Media.DATA}, null, null, null)) {
                 if (c == null) return null;
-                if (c.moveToFirst()) {
-                    String storage = Environment.getExternalStorageDirectory().getPath() + "/", path = c.getString(0);
-                    return path.startsWith(storage) ? path.substring(storage.length()) : null;
-                }
+                if (!c.moveToFirst()) return missing;
+                String storage = Environment.getExternalStorageDirectory().getPath() + "/", path = c.getString(0);
+                return path.startsWith(storage) ? path.substring(storage.length()) : null;
             }
-            // Without access to all photos, a missing one says nothing.
-            return app.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ? "" : null;
         } catch (RuntimeException refused) {
             Log.w("Spleen", "Android does not say where a photo is", refused);
             return null;
+        }
+    }
+
+    static boolean seesAll(Context app) { return app.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED; }
+
+    /** Whether the person chose some photos for Spleen. The answer about all photos is no then, because the manifest asks for both. */
+    static boolean seesSome(Context app) { return app.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED; }
+
+    /** Whether there is a regular file with this number at {@code file}. */
+    static boolean isFile(File file, long inode) {
+        try {
+            StructStat found = Os.lstat(file.getPath());
+            return OsConstants.S_ISREG(found.st_mode) && found.st_ino == inode;
+        } catch (ErrnoException nothing) {
+            return false;
         }
     }
 

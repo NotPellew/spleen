@@ -21,6 +21,8 @@ layer SimNames: spleen.system.Names needs { std.sys.Fs } {
         while (try open.pop()).ok() is .Some(folder) {
             for entry in (try std.sys.Fs.list(folder)).ok() ?? [] {
                 let path = std.path.join(folder, entry.name)
+                // What is in the trash is not on the list.
+                if entry.name.starts_with(".trashed-") { continue }
                 if entry.kind is .Dir { open.push(path) }
                 else if (try std.sys.Fs.lstat(path)).ok() is .Some(st) && "${st.inode}" == number { return .At(path) }
             }
@@ -29,9 +31,9 @@ layer SimNames: spleen.system.Names needs { std.sys.Fs } {
     }
 }
 
-/// A phone's system that doesn't say anything about photos at the moment.
-layer Speechless: spleen.system.Names needs { spleen.system.Names } {
-    fn find(_number: str) -> spleen.system.Whereabouts { .Unknown }
+/// A phone's system whose list of photos says this about all of them.
+layer Lists(answer: spleen.system.Whereabouts): spleen.system.Names needs { spleen.system.Names } {
+    fn find(_number: str) -> spleen.system.Whereabouts { answer.clone() }
     ..
 }
 
@@ -963,14 +965,17 @@ test "a photo that got another name because its own was taken is found again, bo
         let meant = going[0].to.clone()
         put("${l.root}/$meant", "came first")?
         std.sys.Fs.rename("${l.root}/a.jpg", "${l.root}/Clutter/Copies/a (3).jpg")?
+        // The list can be behind the disk.
+        l.landed([Landed { photo: going[0].photo.clone(), real: "a.jpg" }])?
         l.landed([Landed { photo: going[0].photo.clone(), real: "Clutter/Copies/a (3).jpg" }])?
+        l.landed([Landed { photo: going[0].photo.clone(), real: meant.clone() }])?
         l.landed([Landed { photo: going[1].photo.clone(), real: "../outside.jpg" }])?
         // The system says so too if it did not move a photo at all.
         l.landed([Landed { photo: going[1].photo.clone(), real: "trip/c.jpg" }])?
         assert outcomes(l.settle()?) == [.Refused, .Moved]
 
         let back = l.hand_back(1)?
-        assert back == [Errand { photo: going[0].photo.clone(), from: "Clutter/Copies/a (3).jpg", to: "a.jpg" }]
+        assert back == [Errand { photo: going[0].photo.clone(), inode: going[0].inode, from: "Clutter/Copies/a (3).jpg", to: "a.jpg" }]
         put("${l.root}/a.jpg", "newcomer")?
         std.sys.Fs.rename("${l.root}/Clutter/Copies/a (3).jpg", "${l.root}/a (1).jpg")?
         l.landed([Landed { photo: back[0].photo.clone(), real: "a (1).jpg" }])?
@@ -991,14 +996,15 @@ test "a photo that the system gave another name is found by its number, even if 
         std.sys.Fs.make_dir_all("${l.root}/Clutter/Copies/trip")?
         std.sys.Fs.rename("${l.root}/trip/photo~1.jpg", "${l.root}/Clutter/Copies/trip/photo.jpg")?
         // As long as the system says nothing, the record stays, whatever is asked for.
-        provide { Speechless } {
-            assert outcomes(l.recover()?) == [.Missing]
-            for _ in 0..2u64 {
+        for answer in [spleen.system.Whereabouts.Unknown, .At("${l.root}/trip/photo~1.jpg")] {
+            provide { Lists(answer) } {
+                let _ = l.recover()?
                 assert l.hand_back(1)?.is_empty()
-                assert outcomes(l.settle()?) == [.Missing]
+                assert outcomes(l.settle()?) == [.Refused]
             }
         }
-        let back = l.hand_back(1)?
+        // The disk can have another number by then.
+        let back = provide { Restarted } { l.hand_back(1)? }
         assert back.len() == 1 && back[0].from == "Clutter/Copies/trip/photo.jpg" && back[0].to == "trip/photo~1.jpg"
         std.sys.Fs.rename("${l.root}/${back[0].from}", "${l.root}/trip/photo (1).jpg")?
         let handled = l.settle()?
@@ -1018,7 +1024,7 @@ test "a file that came to a photo's place in Clutter while the person was asked 
             let place = "${l.root}/${going[0].to}"
             put(place, "unrelated")?
             if is_told {
-                provide { Speechless } {
+                provide { Lists(.Unknown) } {
                     l.landed([Landed { photo: going[0].photo.clone(), real: "trip/c.jpg" }])?
                     assert outcomes(l.settle()?) == [.Taken]
                 }
@@ -1029,13 +1035,69 @@ test "a file that came to a photo's place in Clutter while the person was asked 
             // Whether the photo was deleted in Clutter and replaced there is not known, so that entry stays.
             assert (l.newest()? is .Some(_)) == (!is_told && is_deleted)
             if l.newest()? is .Some(_) {
-                assert l.hand_back(1)?.is_empty()
-                assert outcomes(l.settle()?) == [.Refused]
+                // Also if it is a folder by now, and if the list still has the photo there.
+                for (is_folder, answer) in [(false, spleen.system.Whereabouts.Gone), (false, .At(place.clone())), (true, .At(place.clone())), (true, .Gone)] {
+                    if is_folder && !std.sys.Fs.exists("$place/x.jpg")? {
+                        std.sys.Fs.remove(place)?
+                        put("$place/x.jpg", "unrelated")?
+                    }
+                    provide { Lists(answer) } {
+                        assert l.hand_back(1)?.is_empty()
+                        assert outcomes(l.settle()?) == [.Refused]
+                    }
+                }
+                std.sys.Fs.remove("$place/x.jpg")?
                 std.sys.Fs.remove(place)?
                 assert l.hand_back(1)?.is_empty()
                 assert outcomes(l.settle()?) == [.Missing]
                 assert l.newest()? is .None
             } else { assert std.sys.Fs.read_text(place)? == "unrelated" }
+        }
+    }
+}
+
+/// Undoes the newest batch, on a PC or a phone.
+fn undo_newest(l: Library, is_phone: bool) -> Vec<Outcome> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
+    let .Some(newest) = l.newest()? else { fail .NothingToUndo }
+    if !is_phone { return outcomes(l.undo(.Some(newest.batch))?) }
+    system_moves(l, l.hand_back(newest.batch)?, "")?
+    outcomes(l.settle()?)
+}
+
+test "after people deleted some or all of what is in Clutter, undo brings back the rest and everything goes on" {
+    for is_phone in [false, true] {
+        // Everything goes with its folders, or without them, or only one photo. A phone's list may be new by then.
+        for (gone, is_list_new) in [("Clutter", false), ("Clutter/Copies/trip", false), ("Clutter/Copies/trip/c.jpg", false), ("Clutter/Copies/trip/c.jpg", true)] {
+            provide { std.sim.SimDisk, std.sys.SimFs, SimNames } {
+                let l = library()
+                set_up(l)?
+                let batches: Vec<Vec<str>> = [["a.jpg"], ["trip/day 1/b.jpg", "trip/c.jpg"]]
+                for places in batches {
+                    let planned = plan_all(l, places)?
+                    if is_phone {
+                        system_moves(l, l.hand_over(planned)?, "")?
+                        let _ = l.settle()?
+                    } else { let _ = l.apply(planned)? }
+                }
+                // As in a phone's trash.
+                if gone.ends_with(".jpg") { std.sys.Fs.rename("${l.root}/$gone", "${l.root}/Clutter/Copies/trip/.trashed-1-c.jpg")? } else { std.sys.Fs.remove_tree("${l.root}/$gone")? }
+                // Something new comes to an old name.
+                put("${l.root}/trip/c.jpg", "new")?
+                let rest: u64 = if gone.ends_with(".jpg") { 1 } else { 0 }
+                assert l.newest()? == .Some(Undoable { batch: 2, files: rest })
+                assert l.away()?.contains("trip/c.jpg") == false
+                let second = if is_list_new { provide { Lists(.Gone) } { undo_newest(l, is_phone)? } } else { undo_newest(l, is_phone)? }
+                assert second == [if rest == 1 { .Moved } else { .Missing }, .Missing]
+                assert std.sys.Fs.exists("${l.root}/trip/day 1/b.jpg")? == (rest == 1)
+
+                // The next move works, and then the oldest batch can still be undone.
+                let planned = plan_all(l, ["trip/c.jpg"])?
+                assert outcomes(l.apply(planned)?) == [.Moved] && outcomes(l.undo()?) == [.Moved]
+                assert l.newest()? is .Some(first) && first.batch == 1
+                assert undo_newest(l, is_phone)? == [if gone == "Clutter" { .Missing } else { .Moved }]
+                assert l.newest()? is .None
+                assert std.sys.Fs.read_text("${l.root}/trip/c.jpg")? == "new" && std.sys.Fs.exists("${l.root}/a.jpg")? == (gone != "Clutter")
+            }
         }
     }
 }
