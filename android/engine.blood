@@ -182,6 +182,8 @@ priv fn show(move wish: spleen.phone.Wish) needs { std.sys.Fs, std.sys.Env, Phon
 priv fn perform(job: u32, number: u64, chosen: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience, spleen.system.Names, Phone }
 fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem, spleen.vision.BadWeights, std.json.Bad } {
     let folder = full(chosen)
+    // Some apps remove an album once it is empty. Undo needs it again.
+    if (job == SCAN || job == LOOK) && !std.sys.Fs.exists(folder)? { std.sys.Fs.make_dir_all(folder)? }
     match job {
         START => {
             let last = (try std.sys.Fs.read_text(choice())).ok() ?? ""
@@ -190,8 +192,6 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
         },
         LIST => send(FOLDERS, std.hot.box_new_shared<Vec<spleen.scan.Folder>>(spleen.scan.folders(full(""), TOPS)), ""),
         SCAN => {
-            // Some apps remove an album once it is empty. Undo needs it again.
-            if !std.sys.Fs.exists(folder)? { std.sys.Fs.make_dir_all(folder)? }
             std.sys.Fs.write_atomic(choice(), chosen)?
             let _ = try { spleen.scan.run(folder, full(spleen.phone.top_of(chosen)))? } catch {
                 spleen.scan.Stopped {} => return,
