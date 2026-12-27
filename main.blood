@@ -172,7 +172,7 @@ fn list(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
         let found: Vec<Listed> = []
         for s in spleen.scan.suggestions(o.folder)? {
             if drops.has(s) != o.dropped { continue }
-            let copy_of: Option<str> = match s.better { .Some(better) => .Some(better.path.clone()), .None => .None }
+            let copy_of: Option<str> = match s.better { .Some(better) => .Some(better.file.path.clone()), .None => .None }
             found.push(Listed { path: s.file.path.clone(), kind: s.kind, reason: s.reason, score: s.score, copy_of })
         }
         if o.json { say(std.json.encode(found))? } else {

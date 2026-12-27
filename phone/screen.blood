@@ -350,10 +350,10 @@ pub fn Model.update(mut m: Model, move news: Looked) {
                 offers.push(move offer)
                 continue
             }
-            let place = places.get_cloned(better.path) ?? groups.len()
+            let place = places.get_cloned(better.file.path) ?? groups.len()
             if place == groups.len() {
-                groups.push([Offer { file: better.clone(), kind, suggestion: .None, stays: m.decided.get_cloned(better.path) ?? true }])
-                places.insert(better.path.clone(), place)
+                groups.push([Offer { file: better.file.clone(), kind, suggestion: .None, stays: m.decided.get_cloned(better.file.path) ?? true }])
+                places.insert(better.file.path.clone(), place)
             }
             groups[place].push(move offer)
         }
@@ -905,9 +905,9 @@ impl ui.App<Msg> for Model {
             },
             .Close => m.open = .None,
             .Move => {
-                let files: Vec<(spleen.moves.Kind, spleen.moves.Stamp, Option<spleen.moves.Stamp>)> = []
+                let files: Vec<(spleen.moves.Kind, spleen.moves.Stamp, Option<spleen.moves.Better>)> = []
                 for o in m.offers { if !o.stays && files.len() < MOST_MOVES {
-                    let better: Option<spleen.moves.Stamp> = if o.suggestion is .Some(s) { s.better.clone() } else { .None }
+                    let better: Option<spleen.moves.Better> = if o.suggestion is .Some(s) { s.better.clone() } else { .None }
                     files.push((o.kind, o.file.clone(), better))
                 } }
                 m.busy = true

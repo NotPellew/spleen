@@ -1,9 +1,9 @@
 /// What the page and the phone app say after a deletion, in both languages.
 namespace spleen.trash
 
-/// How long photos are in the trash.
+/// How long photos are in the trash. Windows and some desktops can be set to empty it by themselves after a while.
 @derive(Copy)
-pub enum Keeps { UntilEmptied, ThirtyDays }
+pub enum Keeps { AsSystemLikes, ThirtyDays }
 
 /// "1 copy", "3 copies".
 priv fn copies(l: spleen.language.Language, n: u64) -> str { if n == 1 { l.say("1 copy", "1 Kopie") } else { l.say("${l.number(n)} copies", "${l.number(n)} Kopien") } }
@@ -33,7 +33,7 @@ pub fn describe(d: spleen.moves.Deleted, l: spleen.language.Language, keeps: Kee
     if d.gone == 0 { lines.push(l.say("Nothing was deleted.", "Es wurde nichts gelöscht.")) } else {
         lines.push(l.say("${l.photos(d.gone)} ${if one { "is" } else { "are" }} in the trash.", "${l.photos(d.gone)} ${if one { "liegt" } else { "liegen" }} im Papierkorb."))
         lines.push(match keeps {
-            .UntilEmptied => l.say("${if one { "It stays" } else { "They stay" }} there until you empty it.", "Dort ${if one { "bleibt es" } else { "bleiben sie" }}, bis du ihn leerst."),
+            .AsSystemLikes => l.say("You can get ${if one { "it" } else { "them" }} back from there as long as your system keeps ${if one { "it" } else { "them" }}.", "Dort kannst du ${if one { "es" } else { "sie" }} zurückholen, solange dein System ${if one { "es" } else { "sie" }} aufhebt."),
             .ThirtyDays => l.say("Android deletes ${if one { "it" } else { "them" }} for good after 30 days.", "Nach 30 Tagen löscht Android ${if one { "es" } else { "sie" }} endgültig."),
         })
     }

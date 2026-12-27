@@ -53,7 +53,7 @@ pub struct Suggestion {
     /// How well a photo looks the part, from 0 to 100, if that is the reason.
     score: Option<u64>
     /// For a copy, the better version that stays.
-    better: Option<spleen.moves.Stamp>
+    better: Option<spleen.moves.Better>
 }
 
 priv struct Candidate {
@@ -93,8 +93,8 @@ priv fn own_kind(c: Candidate) -> Option<(spleen.moves.Kind, Reason)> {
     .None
 }
 
-priv fn copy(c: Candidate, reason: Reason, better: spleen.moves.Stamp) -> Suggestion {
-    Suggestion { file: c.file.clone(), sha: c.facts.sha.clone(), kind: .Copy, reason, score: .None, better: .Some(better.clone()) }
+priv fn copy(c: Candidate, reason: Reason, better: Candidate) -> Suggestion {
+    Suggestion { file: c.file.clone(), sha: c.facts.sha.clone(), kind: .Copy, reason, score: .None, better: .Some(spleen.moves.Better { file: better.file.clone(), sha: better.facts.sha.clone() }) }
 }
 
 /// Suggestions in the order of their paths. A copy's better version always stays, so screenshots and
@@ -118,7 +118,7 @@ pub fn suggestions(move photos: Vec<Seen>) -> Vec<Suggestion> {
             continue
         }
         if stays_with.get_cloned(c.facts.sha) is .Some(original) {
-            out.push(copy(c, .SameFile, ranked[original].file))
+            out.push(copy(c, .SameFile, ranked[original]))
             continue
         }
         if has_detail(c.facts.print) {
@@ -130,7 +130,7 @@ pub fn suggestions(move photos: Vec<Seen>) -> Vec<Suggestion> {
                 }
             }
             if twin is .Some(k) {
-                out.push(copy(c, .SamePicture, ranked[k].file))
+                out.push(copy(c, .SamePicture, ranked[k]))
                 continue
             }
             kept.push(i)

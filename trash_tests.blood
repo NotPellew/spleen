@@ -4,7 +4,7 @@ namespace spleen.trash
 layer Full: Trash {
     fn check(_folder: str, _bytes: u64) fails { Refusal } { fail .NoRoom }
     fn expect(_path: str) -> str fails { Refusal } { fail .NoRoom }
-    fn take(_path: str, _target: str) fails { Refusal } { fail .NoRoom }
+    fn take(_path: str, _target: str) -> str fails { Refusal } { fail .NoRoom }
     fn forget(_target: str) {}
     fn flush(_folder: str) {}
 }

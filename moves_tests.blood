@@ -367,13 +367,13 @@ enum Replacement { None, File, Folder }
 
 /// Another program that acts right before step number `at`: it takes the file at `place` elsewhere and puts its own
 /// there, or a whole folder. From step `end` on, Spleen has been killed. A folder that comes in the instant between
-/// Spleen's last look and the rename would move, which is an accepted limit.
-layer Outsider(at: u64, end: u64, place: str, replaces: Replacement): Intruder needs { std.sys.Fs } {
+/// Spleen's last look and the rename would move to Clutter, which is an accepted limit there, so only a deletion `takes_folders`.
+layer Outsider(at: u64, end: u64, place: str, replaces: Replacement, takes_folders: bool): Intruder needs { std.sys.Fs } {
     let steps: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
     fn act(is_rename: bool) fails { std.sys.IoError } {
         let step = steps.fetch_add(1, .Relaxed) + 1
-        if step == at && !(is_rename && replaces is .Folder) {
+        if step == at && (takes_folders || !(is_rename && replaces is .Folder)) {
             let _ = try std.sys.Fs.rename(place, "/photos/taken away.jpg")
             match replaces {
                 .None => (),
@@ -468,7 +468,7 @@ fn withstands(undoing: bool) -> u64 needs { std.sim.Disk, std.sys.Fs, spleen.sys
                     if undoing { let _ = l.apply(plan_all(l, ["trip/c.jpg"])?)? }
                     let planned = if undoing { [] } else { plan_all(l, ["trip/c.jpg"])? }
                     let before = contents(l)?
-                    let was_killed = provide { Outsider(at, end, "${l.root}/$place", replaces) } {
+                    let was_killed = provide { Outsider(at, end, "${l.root}/$place", replaces, false) } {
                         provide { WatchedNames, WatchedFs } {
                             let done: Option<Vec<Handled>> = if undoing { try l.undo() } else { try l.apply(planned) }
                             done is .None

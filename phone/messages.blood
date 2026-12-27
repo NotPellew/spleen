@@ -56,7 +56,7 @@ pub struct Decision {
 }
 
 /// Each file with the better version that it is a copy of, if any.
-pub struct Approved { files: Vec<(spleen.moves.Kind, spleen.moves.Stamp, Option<spleen.moves.Stamp>)> }
+pub struct Approved { files: Vec<(spleen.moves.Kind, spleen.moves.Stamp, Option<spleen.moves.Better>)> }
 
 pub struct Settled {
     handled: Vec<spleen.moves.Handled>

@@ -15,7 +15,7 @@ fn seen(paths: Vec<str>, dropped: str) -> Looked {
 
 fn copy_of(path: str, better: str) -> Found {
     let s = suggested(path, .Copy)
-    s.better = .Some(spleen.moves.Stamp { path: better.clone(), inode: 1, bytes: 1, modified_ns: 1 })
+    s.better = .Some(spleen.moves.Better { file: spleen.moves.Stamp { path: better.clone(), inode: 1, bytes: 1, modified_ns: 1 }, sha: "" })
     Found { suggestion: s, dropped: false }
 }
 

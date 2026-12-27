@@ -22,9 +22,9 @@ pub service Trash {
     /// Gets ready for one file, and returns the path that it will have there, if that is known. This can take a while, so
     /// the last look at the file comes after it.
     fn expect(path: str) -> str fails { Refusal };
-    /// Puts the file there in one step.
-    fn take(path: str, target: str) fails { Refusal };
-    /// Takes back what `expect` did, because the file stays.
+    /// Puts whatever is at `path` there in one step. Returns where that is now, or "" if the system doesn't say.
+    fn take(path: str, target: str) -> str fails { Refusal };
+    /// Drops what the trash knows about the file for `target`, because the file isn't there, or not any more.
     fn forget(target: str);
     /// Makes sure that files from `folder` are still there after a power cut.
     fn flush(folder: str);
@@ -33,7 +33,8 @@ pub service Trash {
 @target(os: "windows")
 pub shareable extern service Bin {
     /// 0 if the file is in the recycle bin now, 1 if it would have been deleted for good, and 2 if it could not be moved.
-    fn recycle(@ptr path: [u16]) -> i32 = "spleen_recycle";
+    /// Writes to `there` where it is now.
+    fn recycle(@ptr path: [u16], @ptr mut there: [u16], room: u32) -> i32 = "spleen_recycle";
     /// How many bytes the recycle bin for `folder` has and may have. 1 if there is none, and 2 if Windows doesn't say.
     fn room(@ptr folder: [u16], mut used: u64, mut most: u64) -> i32 = "spleen_bin_room";
 }
@@ -47,6 +48,7 @@ priv struct Place {
 const STICKY: u16 = 0o1000
 /// The bytes that a name may have so that its note can be called NAME.trashinfo.
 const LONGEST_NAME: u64 = 245
+const LONGEST_PATH: u64 = 32_768
 
 priv fn disk_of(path: str) -> Option<u64> needs { std.sys.Fs } { .Some((try std.sys.Fs.stat(path)).ok()?.dev) }
 
@@ -150,8 +152,9 @@ pub layer InFolders: Trash needs { std.sys.Fs, std.sys.Env, std.sys.Clock, splee
         let .Some(place) = find(std.path.parent(path) ?? "/") else { fail .NoTrash }
         (try announce(place, path)).ok() ?? fail .NotAllowed
     }
-    fn take(path: str, target: str) fails { Refusal } {
+    fn take(path: str, target: str) -> str fails { Refusal } {
         if (try spleen.system.Names.rename(path, target)) is .Err(_) { fail .NotAllowed }
+        target.clone()
     }
     fn forget(target: str) {
         let trash = std.path.parent(std.path.parent(target) ?? "") ?? ""
@@ -164,7 +167,7 @@ pub layer InFolders: Trash needs { std.sys.Fs, std.sys.Env, std.sys.Clock, splee
 }
 
 /// Windows' recycle bin there, and the trash below everywhere else.
-pub layer OfSystem: Trash needs { Trash, Bin } {
+pub layer OfSystem: Trash needs { std.sys.Fs, Trash, Bin } {
     fn check(folder: str, bytes: u64) fails { Refusal } {
         if !(std.os.target() is .Windows) { return Trash.check(folder, bytes)? }
         let (used, most) = (0u64, 0u64)
@@ -177,11 +180,21 @@ pub layer OfSystem: Trash needs { Trash, Bin } {
         if used + bytes > most - most / 10 { fail .NoRoom }
     }
     fn expect(path: str) -> str fails { Refusal } { if std.os.target() is .Windows { "" } else { Trash.expect(path)? } }
-    fn forget(target: str) { if !(std.os.target() is .Windows) { Trash.forget(target) } }
-    fn take(path: str, target: str) fails { Refusal } {
+    fn forget(target: str) {
+        if !(std.os.target() is .Windows) { return Trash.forget(target) }
+        // Windows keeps the file as $R… and its note as $I….
+        let (folder, name) = (std.path.parent(target) ?? "", std.path.file_name(target) ?? "")
+        if name.starts_with("$$R") { let _ = try std.sys.Fs.remove(std.path.join(folder, "$$I${name[2..name.len()]}")) }
+    }
+    fn take(path: str, target: str) -> str fails { Refusal } {
         if !(std.os.target() is .Windows) { return Trash.take(path, target)? }
-        match Bin.recycle(std.sys.utf8_to_utf16_nul(path.replace("/", "\\"))) {
-            0 => (),
+        let there: Vec<u16> = Vec.filled(LONGEST_PATH, 0)
+        match Bin.recycle(std.sys.utf8_to_utf16_nul(path.replace("/", "\\")), mut there, LONGEST_PATH.to_u32()) {
+            0 => {
+                let end: u64 = 0
+                while end < there.len() && there[end] != 0 { end += 1 }
+                (try std.sys.utf16_slice_to_utf8(there[0..end])).ok() ?? ""
+            },
             1 => fail .NoTrash,
             _ => fail .NotAllowed,
         }

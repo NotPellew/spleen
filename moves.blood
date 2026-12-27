@@ -55,6 +55,13 @@ pub fn Stamp.is(s: Stamp, st: std.sys.Stat) -> bool {
     st.kind is .File && st.inode == s.inode && st.len == s.bytes && st.modified.ns == s.modified_ns
 }
 
+/// The file that a copy was suggested because of, with the SHA-256 of its contents.
+@derive(Eq, Show)
+pub struct Better {
+    file: Stamp
+    sha: str
+}
+
 /// One file going from one place to another. Both are inside the library and relative to it, which
 /// `Library.plan` makes sure of. `file` is the file as approved.
 @derive(Eq, Show)
@@ -63,7 +70,7 @@ pub struct Transfer {
     priv to: str
     priv file: Stamp
     /// The better version, if this is only a copy of it.
-    priv better: Option<Stamp>
+    priv better: Option<Better>
     priv photo: str = ""
 }
 
@@ -311,7 +318,7 @@ fn Library.see(l: Library, place: str, e: Entry) -> Seen needs { std.sys.Fs } {
     }
 }
 
-priv fn Library.sync(l: Library, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn Library.sync(l: Library, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(l.at(folder)))?
 }
 
@@ -417,9 +424,16 @@ fn Library.load(l: Library, number: u64) -> Batch needs { std.sys.Fs } fails { s
         std.Malformed { .. } => fail .Damaged(path),
         std.json.Bad { .. } => fail .Damaged(path),
     }
-    for e in batch.entries {
+    for i in 0..batch.entries.len() {
+        let e = batch.entries[i].clone()
         if !is_inside(e.home) || !is_inside(e.clutter) { fail .Damaged(path) }
         if e.ground is .CopyOf { home, .. } && !is_inside(home) { fail .Damaged(path) }
+        // Before 2026-12-27, only the place where a photo went told what it was. That has to be settled now, because
+        // the place in the record changes when somebody moves the photo within Clutter.
+        if e.ground is .Unknown {
+            let is_known = [Kind.Screenshot, .Paper].any({ kind => folder_of(e.clutter) == folder_for(kind, e.home) })
+            batch.entries[i].ground = if is_known { .Itself } else { .Unnoted }
+        }
     }
     move batch
 }
@@ -496,10 +510,10 @@ priv fn Library.judge(l: Library, mut e: Entry, is_undo: bool) -> Verdict needs 
 fn Batch.renumber(mut b: Batch, folder: Number) {
     for i in 0..b.entries.len() {
         if b.entries[i].file.number.disk == b.folder.disk { b.entries[i].file.number.disk = folder.disk }
-        if b.entries[i].ground is .CopyOf { home, file } && file.number.disk == b.folder.disk {
+        if b.entries[i].ground is .CopyOf { home, file, sha } && file.number.disk == b.folder.disk {
             let better = file
             better.number.disk = folder.disk
-            b.entries[i].ground = .CopyOf { home: home.clone(), file: better }
+            b.entries[i].ground = .CopyOf { home: home.clone(), file: better, sha: sha.clone() }
         }
     }
     b.folder = folder
@@ -614,6 +628,12 @@ pub fn Library.recover(l: Library) -> Vec<Handled> needs { std.sys.Fs, spleen.sy
 /// The most bytes that a disk takes for a name. Windows counts characters instead, which are never more.
 const LONGEST_NAME: u64 = 255
 
+/// The folder in Clutter for a photo that was at `home`.
+priv fn folder_for(kind: Kind, home: str) -> str {
+    let folder = folder_of(home)
+    if folder.is_empty() { "$CLUTTER/${kind.folder()}" } else { "$CLUTTER/${kind.folder()}/$folder" }
+}
+
 /// Places in Clutter that no other photo may go to: those that a record names, even if nothing is there any more, and
 /// those planned since. Undo takes whatever is at its place, so two photos must never have the same one.
 pub struct Reserved { priv places: Set<str> }
@@ -632,14 +652,14 @@ pub fn Library.reserved(l: Library) -> Reserved needs { std.sys.Fs } fails { std
 /// Where `file` goes, which may be a copy of `better`: the same path under the folder for `kind`, with a number added if that name exists
 /// or is `reserved`, in place of its last letters if it would get too long. Whether the file is still what `file` says is checked when it is moved.
 /// Fails `NotFound` if the path does not lead into the library.
-pub fn Library.plan(l: Library, kind: Kind, file: Stamp, better: Option<Stamp>, mut reserved: Reserved) -> Transfer needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
+pub fn Library.plan(l: Library, kind: Kind, file: Stamp, better: Option<Better>, mut reserved: Reserved) -> Transfer needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
     let from = below(l.within, file.path)
     if !is_inside(from) || !is_inside(file.path) { fail NotFound {} }
-    if better is .Some(other) && !is_inside(other.path) { fail NotFound {} }
+    if better is .Some(other) && !is_inside(other.file.path) { fail NotFound {} }
     let name = std.path.file_name(from)?
     let extension = std.path.extension(name) ?? ""
     let stem = if extension.is_empty() { name.clone() } else { name[0..name.len() - extension.len() - 1].clone() }
-    let folder = if from == name { "$CLUTTER/${kind.folder()}" } else { "$CLUTTER/${kind.folder()}/${folder_of(from)}" }
+    let folder = folder_for(kind, from)
     let to = below(folder, name)
     let copy: u64 = 2
     while reserved.places.contains(as_reserved(to)) || look(l.at(to))? is .Some(_) {
@@ -680,11 +700,11 @@ fn Library.ready(l: Library, t: Transfer, reserved: Reserved) -> Identity needs 
 /// Why the photo of `t` may be deleted one day. Its better version has to be there now.
 priv fn Library.ground(l: Library, t: Transfer) -> Ground needs { std.sys.Fs } fails { std.sys.IoError, Outcome } {
     let .Some(better) = t.better else { return .Itself }
-    let home = below(l.within, better.path)
+    let home = below(l.within, better.file.path)
     let .Some(st) = look(l.at(home))? else { fail Outcome.Changed }
-    if !better.is(st) { fail Outcome.Changed }
+    if !better.file.is(st) { fail Outcome.Changed }
     let .Some(file) = identity(st) else { fail Outcome.Unsupported }
-    .CopyOf { home, file }
+    .CopyOf { home, file, sha: better.sha.clone() }
 }
 
 /// Records what is ready of `transfers` as a new batch in the folder with this `mark`, along with those `left` already.
@@ -887,7 +907,9 @@ pub fn Library.landed(l: Library, news: Vec<Landed>) needs { std.sys.Fs, spleen.
     for e in move std.mem.take(mut batch.entries) {
         if places.get_cloned(e.photo) is .Some(real) && l.trace(real, e) is .Same {
             if batch.stage is .Returning { if real != e.clutter { e.home = real } }
-            else if real != e.home { e.clutter = real }
+            else if real.starts_with("$CLUTTER/") { e.clutter = real }
+            // Another app took it out of Clutter again at once. `settle` finds it there.
+            else if real != e.home { }
             else {
                 batch.left.push(Handled { path: e.home.clone(), outcome: if l.trace(e.clutter, e) is .Nothing { .Refused } else { .Taken } })
                 continue

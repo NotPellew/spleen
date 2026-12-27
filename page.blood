@@ -222,17 +222,20 @@ at('move').onclick = () => step(async () => report(words.moved, await ask('move'
   better: [...going].map(path => shown.offers.find(offer => offer.copy_of === path).id) })));
 at('undo').onclick = () => step(async () => report(words.put_back, await ask('undo', { batch: shown.undo.batch })));
 at('open').onclick = async () => { try { await ask('show', null); } catch (problem) { at('status').textContent = problem.message; } };
+// What the question is about. A look at the folder that ends while it is open changes only the page behind it.
+let asked;
 at('delete').onclick = () => {
-  at('question').textContent = fill(words.sure, { photos: count(shown.deletable.files) });
+  asked = shown.deletable;
+  at('question').textContent = fill(words.sure, { photos: count(asked.files) });
   at('yes').textContent = at('delete').textContent;
   at('sure').returnValue = '';
   at('sure').showModal();
 };
 at('sure').onclose = () => {
-  // The order is about the very photos that were counted. If they are others by now, nothing goes.
+  // The order is about the very photos that the question counted. If they are others by now, nothing goes.
   if (at('sure').returnValue !== 'yes') return;
-  at('status').textContent = fill(words.deleting, { photos: count(shown.deletable.files) });
-  step(async () => (await ask('delete', { id: shown.deletable.id })).said);
+  at('status').textContent = fill(words.deleting, { photos: count(asked.files) });
+  step(async () => (await ask('delete', { id: asked.id })).said);
 };
 // The person may come back from the file manager, where they deleted something.
 window.onfocus = async () => {

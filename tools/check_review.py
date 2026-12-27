@@ -438,6 +438,8 @@ with sync_playwright() as playwright:
     check(len(copies) == 6 and len(tree(library)) == 18, "unexpected suggestions")
     kept = sorted(name for name in tree(library) if not name.startswith("Clutter/"))
     (library / "Clutter/mine.txt").write_text("not from Spleen")
+    # Somebody else's folder that Spleen can't read. On Windows, that takes more than a mode.
+    (library / "Clutter/private").mkdir(mode=0o777 if windows else 0)
     (library / kept[0]).unlink()
     process, link = start()
     page.goto(link)
@@ -449,9 +451,18 @@ with sync_playwright() as playwright:
     check(page.inner_text("#question") == "Put 11 photos in the trash?" and page.evaluate("document.activeElement.textContent") == "Cancel", "the page does not ask")
     page.keyboard.press("Enter")
     check(tree(library) == before and not in_trash(), "Cancel deleted something")
-    # Something changes while the page asks, so the number would be wrong.
+    # Something changes while the page asks, so the number would be wrong. A look at the folder that began before the
+    # question ends while it is open.
+    held = []
+    page.route("**/data", lambda route: route.continue_() if held else held.append(route))
+    page.evaluate("void window.onfocus()")
+    page.wait_for_timeout(500)
     page.click("#delete")
     (library / kept[1]).unlink()
+    held[0].continue_()
+    until(page, "document.querySelector('#delete').textContent === 'Delete all 10'")
+    check(page.inner_text("#question") == "Put 11 photos in the trash?" and page.inner_text("#yes") == "Delete all 11", "the question changed while it was open")
+    page.unroute("**/data")
     before = tree(library)
     page.click("#yes")
     until(page, "document.querySelector('#status').textContent.startsWith('The folder changed')")
@@ -460,7 +471,7 @@ with sync_playwright() as playwright:
     page.click("#delete")
     page.click("#yes")
     until(page, "document.querySelector('#status').textContent.includes('are in the trash')")
-    said = ("10 photos are in the trash. They stay there until you empty it. 2 copies stayed because the better version is gone or has changed. "
+    said = ("10 photos are in the trash. You can get them back from there as long as your system keeps them. 2 copies stayed because the better version is gone or has changed. "
             "1 other file stayed because Spleen did not bring it there or it has changed since.")
     check(page.inner_text("#status").startswith(said), f"unexpected status {page.inner_text('#status')}")
     if pictures:
@@ -479,6 +490,7 @@ with sync_playwright() as playwright:
     interrupt(process, signal.SIGINT)
     process.wait(10)
     take_back()
+    (library / "Clutter/private").rmdir()
     shutil.rmtree(library)
 
     # Ended at random moments while deleting.

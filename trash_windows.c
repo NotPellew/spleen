@@ -15,6 +15,8 @@
 typedef struct {
     IFileOperationProgressSink sink;
     BOOL for_good, recycled;
+    WCHAR *there;
+    uint32_t room;
 } Watch;
 
 static HRESULT STDMETHODCALLTYPE query(IFileOperationProgressSink *self, REFIID kind, void **out) {
@@ -43,7 +45,12 @@ static HRESULT STDMETHODCALLTYPE pre_delete(IFileOperationProgressSink *self, DW
 }
 static HRESULT STDMETHODCALLTYPE post_delete(IFileOperationProgressSink *self, DWORD flags, IShellItem *item, HRESULT result, IShellItem *in_bin) {
     (void)flags, (void)item;
-    if (SUCCEEDED(result) && in_bin) ((Watch *)self)->recycled = TRUE;
+    Watch *watch = (Watch *)self;
+    if (FAILED(result) || !in_bin) return S_OK;
+    watch->recycled = TRUE;
+    LPWSTR there = NULL;
+    if (SUCCEEDED(IShellItem_GetDisplayName(in_bin, SIGDN_FILESYSPATH, &there)) && (uint32_t)lstrlenW(there) < watch->room) lstrcpyW(watch->there, there);
+    CoTaskMemFree(there);
     return S_OK;
 }
 
@@ -52,13 +59,15 @@ static IFileOperationProgressSinkVtbl functions = {
     pre_delete, post_delete, pre_new, post_new, progress, nothing, nothing, nothing,
 };
 
-int32_t spleen_recycle(const uint16_t *path) {
+// Writes to `there`, which has room for `room` characters, where the file is now.
+int32_t spleen_recycle(const uint16_t *path, uint16_t *there, uint32_t room) {
+    there[0] = 0;
     // Reading a file that only a cloud service has would download it.
     DWORD attributes = GetFileAttributesW((LPCWSTR)path);
     if (attributes == INVALID_FILE_ATTRIBUTES || attributes & (FILE_ATTRIBUTE_DIRECTORY | 0x441000)) return 2;
     HRESULT started = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     if (FAILED(started)) return 2;
-    Watch watch = {{&functions}, FALSE, FALSE};
+    Watch watch = {{&functions}, FALSE, FALSE, (WCHAR *)there, room};
     IFileOperation *work = NULL;
     IShellItem *item = NULL;
     HRESULT r = CoCreateInstance(&CLSID_FileOperation, NULL, CLSCTX_ALL, &IID_IFileOperation, (void **)&work);

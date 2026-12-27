@@ -23,7 +23,7 @@ Your spleen filters your blood. This one filters your photos, and it is written 
 ## Your photos are safe
 
 - **Nothing is deleted unless you press Delete.** Until then, clutter only moves to the folder `Clutter`, and undo puts the last move back.
-- **Delete means the trash.** You are asked once more, with the number of photos. They go to the trash of your system, never away for good. Only photos go that Spleen itself moved to `Clutter` and that haven't changed since. A copy goes only while its better version is still there. Whatever stays, Spleen says how many and why. It can't take anything out of the trash again, but you can.
+- **Delete means the trash.** You are asked once more, with the number of photos. They go to the trash of your system, where you can get them back until it is emptied. Some systems do that by themselves after a while. Spleen never deletes for good. Only photos go that Spleen itself moved to `Clutter` and that haven't changed since. A copy goes only while its better version is still there. Whatever stays, Spleen says how many and why. It can't take your photos out of the trash again, but you can.
 - **Nothing is overwritten.** Each photo moves in a single step that fails if something has the name already. Where a disk can't promise that, Spleen refuses to move anything.
 - **Nothing is uploaded.** There is no account. The image model has 16 MB and runs on your device.
 - **Crashes are planned for.** The tests kill Spleen at 40 random moments while it works, and [a model of every step](PLAN.md) is checked for all possible orders of events.

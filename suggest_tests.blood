@@ -9,7 +9,7 @@ fn seen(path: str, sha: str, area: u64, print: spleen.picture.Print, camera: boo
 fn photo(path: str, sha: str, area: u64, print: spleen.picture.Print) -> Seen { seen(path, sha, area, print, true, spleen.vision.Shares { photo: 1.0 }) }
 
 fn lines(move photos: Vec<Seen>) -> Vec<str> {
-    [match s.better { .Some(better) => "${s.file.path}: copy of ${better.path}", .None => "${s.file.path}: ${s.kind.folder()}" } for s in suggestions(move photos)]
+    [match s.better { .Some(better) => "${s.file.path}: copy of ${better.file.path}", .None => "${s.file.path}: ${s.kind.folder()}" } for s in suggestions(move photos)]
 }
 
 test "of several versions the largest stays, whatever the order" {

@@ -111,12 +111,14 @@ priv struct News {
     photos: Vec<spleen.moves.Landed>
 }
 
-/// Photos to delete, by Android's numbers for them, out of `asked` that the person wants to be rid of.
+/// Photos to delete, by Android's numbers for them, and how many Android has no number for, or whose better version
+/// has other contents now.
 @derive(std.Json)
 priv struct Discard {
     folder: str
-    asked: u64
     photos: Vec<str>
+    unlisted: u64
+    altered: u64
 }
 
 @derive(std.Json)
@@ -273,9 +275,9 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
         DELETE => {
             let .Some(id) = std.hot.try_box_into_inner<str>(number) else { return }
             let clutter = clutter_of(chosen)?
-            if clutter.numbers(id, spleen.phone.MOST_MOVES) is .Some(photos) {
-                let asked = clutter.deletable(spleen.phone.MOST_MOVES).files
-                Phone.tell(DISCARD, std.json.encode(Discard { folder: chosen.clone(), asked, photos }))
+            if clutter.choose(id, spleen.phone.MOST_MOVES) is .Some(chosen_ones) {
+                let (unlisted, altered) = (chosen_ones.unlisted, chosen_ones.altered)
+                Phone.tell(DISCARD, std.json.encode(Discard { folder: chosen.clone(), photos: move chosen_ones.photos, unlisted, altered }))
             } else {
                 complain(.OtherClutter)
                 send(LOOK, 0, chosen)
@@ -289,7 +291,8 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
                 let gone = [true for photo in news.order.photos if spleen.system.Names.find(photo) is .Trashed].len()
                 result = clutter_of(news.order.folder)?.staying()
                 result.gone = gone
-                result.refused = news.order.asked - std.num.min<u64>(news.order.asked, gone)
+                result.refused = news.order.photos.len() - gone + news.order.unlisted
+                result.lonely += news.order.altered
             }
             send(REPORTED, std.hot.box_new_shared<spleen.moves.Deleted>(result), "")
         },

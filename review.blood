@@ -193,7 +193,7 @@ needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, 
     let library = spleen.scan.library(folder)?
     let shown: Vec<ShownOffer> = []
     for i in 0..current.len() {
-        let copy_of: Option<str> = match current[i].better { .Some(better) => .Some(better.path.clone()), .None => .None }
+        let copy_of: Option<str> = match current[i].better { .Some(better) => .Some(better.file.path.clone()), .None => .None }
         shown.push(ShownOffer { id: i, kind: current[i].kind, path: current[i].file.path.clone(), copy_of, stays: drops.has(current[i]) })
     }
     let number = view.with { mut v =>
@@ -211,7 +211,7 @@ priv fn asked_for(view: std.sync.Mutex<View>, number: str, id: str, wants_better
     let place = (try std.num.parse_u64(id)).ok()?
     view.with { mut v =>
         if v.number != wanted || place >= v.offers.len() { .None }
-        else if wants_better { v.offers[place].better.clone() }
+        else if wants_better { if v.offers[place].better is .Some(better) { .Some(better.file.clone()) } else { .None } }
         else { .Some(v.offers[place].file.clone()) }
     }
 }
@@ -252,11 +252,11 @@ needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, 
     let transfers: Vec<spleen.moves.Transfer> = []
     let left: Vec<Left> = []
     // Each file once, with its better version and the offer it was shown for.
-    let files: Vec<(spleen.moves.Stamp, Option<spleen.moves.Stamp>, spleen.suggest.Suggestion)> = [(offer.file.clone(), offer.better.clone(), offer.clone()) for offer in chosen]
+    let files: Vec<(spleen.moves.Stamp, Option<spleen.moves.Better>, spleen.suggest.Suggestion)> = [(offer.file.clone(), offer.better.clone(), offer.clone()) for offer in chosen]
     let taken: Set<str> = Set.new<str>()
     for offer in ordered(view, order.view, order.better)? {
         let .Some(better) = offer.better else { fail .Outdated }
-        if taken.insert(better.path.clone()) { files.push((better.clone(), .None, offer.clone())) }
+        if taken.insert(better.file.path.clone()) { files.push((better.file.clone(), .None, offer.clone())) }
     }
     for (file, better, offer) in files {
         if !current.contains(offer) {
@@ -310,7 +310,7 @@ priv fn work(
             DELETE => {
                 let .Some(result) = spleen.scan.library(folder)?.delete(req.json<DeleteOrder>()?.id)? else { fail Refusal.Outdated }
                 let _ = deleted.fetch_add(result.gone, .AcqRel)
-                http.Response.json(200, Answer { said: spleen.trash.describe(result, language, .UntilEmptied) })
+                http.Response.json(200, Answer { said: spleen.trash.describe(result, language, .AsSystemLikes) })
             },
             // Whatever the page sends, only this one folder is ever opened.
             SHOW => {
