@@ -300,7 +300,7 @@ priv fn Library.make_deleted_last(l: Library, some: [Resident]) needs { std.sys.
 /// The system's numbers for photos that it shall delete itself, and why others of those that were asked for stay.
 pub struct Chosen {
     photos: Vec<str>
-    /// Photos that the system has no number for.
+    /// Photos in Clutter that the system has no number for.
     unlisted: u64 = 0
     /// Copies whose better version has other contents now.
     altered: u64 = 0
@@ -313,10 +313,10 @@ pub fn Contents.choose(c: Contents, id: str, most: u64) -> Option<Chosen> needs 
     let read: Map<str, bool> = Map.new<str, bool>()
     let free = c.free(most)
     // Places in `free`, with the numbers there.
-    let listed: Vec<(u64, str)> = []
+    let listed: Vec<(u64, Option<str>)> = []
     for i in 0..free.len() {
         match c.ask(free[i], mut read) {
-            .Goes => if spleen.system.Names.number(c.library.at(free[i].entry.clutter)) is .Some(photo) { listed.push((i, photo)) } else { out.unlisted += 1 },
+            .Goes => listed.push((i, spleen.system.Names.number(c.library.at(free[i].entry.clutter)))),
             .Altered => out.altered += 1,
             .Stays => (),
         }
@@ -324,12 +324,14 @@ pub fn Contents.choose(c: Contents, id: str, most: u64) -> Option<Chosen> needs 
     // That took a while, so everything is read again.
     let again: Map<str, bool> = Map.new<str, bool>()
     let answers = [c.ask(free[i], mut again) for (i, _) in listed]
+    // A number may be the one of a file that was at the photo's place for a moment. Then it leads elsewhere now.
+    let leads_back = [photo is .Some(n) && spleen.system.Names.find(n) is .At(path) && path == c.library.at(free[i].entry.clutter) for (i, photo) in listed]
+    // Only the disk is asked from here on, because the system's answers take long enough for a photo to leave.
     for n in 0..listed.len() {
-        let (i, photo) = (listed[n].0, listed[n].1.clone())
         match answers[n] {
-            // A number may be the one of a file that was at the photo's place for a moment. Then it leads elsewhere now.
-            .Goes => if !(spleen.system.Names.find(photo) is .At(path) && path == c.library.at(free[i].entry.clutter)) { out.unlisted += 1 }
-                else if c.ask(free[i], mut again) is .Goes { out.photos.push(photo) },
+            .Goes => if c.ask(free[listed[n].0], mut again) is .Goes {
+                if leads_back[n] && listed[n].1 is .Some(photo) { out.photos.push(photo.clone()) } else { out.unlisted += 1 }
+            },
             .Altered => out.altered += 1,
             .Stays => (),
         }

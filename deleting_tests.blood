@@ -294,12 +294,21 @@ enum Meddling {
     Alters
     /// Puts its own file in the photo's place. After so many questions, the photo is back.
     Replaces { until: u64 }
+    /// Takes the photo to another folder while Spleen asks where the number of the next one leads.
+    Leaves
 }
 
 /// It begins with the first question, which is about `/photos/Clutter/Copies/copy.jpg`.
 layer Meddles(what: Meddling): spleen.system.Names needs { spleen.system.Names, std.sys.Fs } {
     let calls: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let followed: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
+    fn find(number: str) -> spleen.system.Whereabouts {
+        if followed.fetch_add(1, .Relaxed) == 1 && what is .Leaves {
+            let _ = try { std.sys.Fs.rename("/photos/Clutter/Copies/copy.jpg", "/photos/family.jpg")? }
+        }
+        spleen.system.Names.find(number)
+    }
     fn number(path: str) -> Option<str> {
         let call = calls.fetch_add(1, .Relaxed) + 1
         let _ = try { if call == 1 { match what {
@@ -309,6 +318,7 @@ layer Meddles(what: Meddling): spleen.system.Names needs { spleen.system.Names, 
                 std.sys.Fs.rename(path, "/aside.jpg")?
                 put(path, "foreign")?
             },
+            .Leaves => (),
         } } }
         let answer = spleen.system.Names.number(path)
         if what is .Replaces { until } && call == until {
@@ -323,7 +333,7 @@ layer Meddles(what: Meddling): spleen.system.Names needs { spleen.system.Names, 
 }
 
 test "the system gets only the numbers of photos that still can go when all numbers are there" {
-    for what in [Meddling.Removes, .Alters, .Replaces { until: 1 }, .Replaces { until: 2 }, .Replaces { until: 3 }, .Replaces { until: 9 }] {
+    for what in [Meddling.Removes, .Alters, .Replaces { until: 1 }, .Replaces { until: 2 }, .Replaces { until: 3 }, .Replaces { until: 9 }, .Leaves] {
         provide { std.sim.SimDisk, std.sys.SimFs, SimNames } {
             let l = library()
             for place in ["best.jpg", "copy.jpg", "other.jpg"] { put("${l.root}/$place", place)? }
@@ -334,6 +344,8 @@ test "the system gets only the numbers of photos that still can go when all numb
             let other = spleen.system.Names.number("${l.root}/Clutter/Copies/other.jpg") ?? ""
             let chosen = provide { Meddles(what) } { found.choose(id, MOST) } ?? Chosen { photos: [] }
             if chosen.photos != [other] || chosen.altered != (if what is .Alters { 1 } else { 0 }) { std.test.fail_msg("$what: ${chosen.photos}, ${chosen.altered} altered") }
+            // Only what is in Clutter at every look can stay for want of a number.
+            if chosen.unlisted != (if what is .Replaces { until } && until < 3 { 1 } else { 0 }) { std.test.fail_msg("$what: ${chosen.unlisted} unlisted") }
         }
     }
 }
