@@ -41,9 +41,10 @@ const LIST: u32 = 118
 const LANDED: u32 = 119
 
 /// Questions to Java about Android's list of photos: the number of the one at a path, and the path of the one with a
-/// number. The answer to the second is empty if there is none with this number.
+/// number. The answer to the second is empty if there is none with this number, and `TRASH` if it is in Android's trash.
 const NUMBER: u32 = 1
 const PATH: u32 = 2
+const TRASH: str = "/trash"
 
 /// Where Android lets an app move photos.
 const TOPS: [str; 2] = ["DCIM", "Pictures"]
@@ -76,6 +77,7 @@ layer NoMoves: spleen.system.Names needs { std.sys.Fs, std.os.Libc, Photos } {
     fn find(number: str) -> spleen.system.Whereabouts {
         let .Some(listed) = ask(PATH, number) else { return .Unknown }
         if listed.is_empty() { return .Gone }
+        if listed == TRASH { return .Trashed }
         // Spelled like the folder of a library, if there is something.
         .At((try std.sys.Fs.resolve(listed)).ok() ?? listed)
     }
@@ -166,10 +168,9 @@ priv fn libraries(chosen: str) -> Vec<spleen.moves.Library> needs { std.sys.Fs, 
     spleen.scan.libraries(full(chosen), full(spleen.phone.top_of(chosen)))?
 }
 
-/// The library with the newest move out of the folder `chosen`.
+/// The library with the move out of the folder `chosen` that an undo is about.
 priv fn last_used(chosen: str) -> Option<spleen.moves.Library> needs { std.sys.Fs, spleen.system.Names, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
-    for l in libraries(chosen)? { if l.newest()? is .Some(_) { return .Some(l.clone()) } }
-    .None
+    spleen.moves.first_to_undo(libraries(chosen)?)?
 }
 
 priv fn carry(chosen: str, l: spleen.moves.Library, move errands: Vec<spleen.moves.Errand>) needs { Phone } {

@@ -41,6 +41,7 @@ usage: spleen COMMAND [--json] FOLDER [PHOTO...]
 
   undo FOLDER
       Puts the files of the last move back, also after a restart. Repeat it for earlier moves.
+      If none of the files can go back, the next undo is about the move before.
 
 With --json, commands print one JSON value. In list, each suggestion has:
   path      relative to FOLDER

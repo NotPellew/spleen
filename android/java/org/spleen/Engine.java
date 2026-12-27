@@ -102,7 +102,7 @@ final class Engine {
         String about = new String(data, StandardCharsets.UTF_8);
         String answer = question == NUMBER ? Photos.number(app, new File(about)) : Photos.place(app, about);
         if (answer == null) return null;
-        if (question != NUMBER && !answer.isEmpty()) answer = new File(Environment.getExternalStorageDirectory(), answer).getPath();
+        if (question != NUMBER && !answer.isEmpty() && !answer.equals(Photos.TRASH)) answer = new File(Environment.getExternalStorageDirectory(), answer).getPath();
         return answer.getBytes(StandardCharsets.UTF_8);
     }
 

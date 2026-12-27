@@ -283,7 +283,7 @@ test "in every reachable state, no file was lost and undo knows what Spleen move
 
 /// Where a photo is on a phone. `Planned` is the place in Clutter that Spleen chose, and `Renamed` one that the system did.
 @derive(Copy, Eq, Hash, Show)
-enum Spot { Home, Planned, Renamed, Away, Deleted }
+enum Spot { Home, Planned, Renamed, Away, Trash, Deleted }
 
 /// What happens next on the phone. The person decides while Spleen is `Asking`.
 @derive(Copy, Eq, Hash, Show)
@@ -308,7 +308,7 @@ struct Phone {
     asked: bool
     /// The system brought the photo to Clutter for Spleen, and it is still there.
     ours: bool
-    /// The system moved something else for Spleen.
+    /// The system moved something else for Spleen, or the photo out of the trash.
     took_other: bool
     /// The record keeps a photo that is at home, or one that an undo found to be gone.
     lingers: bool
@@ -336,7 +336,7 @@ enum Happening {
 }
 
 @derive(Copy, Eq, Show)
-enum Slip { None, AsksForAnything, ChecksOnce, TrustsList, ForgetsInSilence, NeverForgets }
+enum Slip { None, AsksForAnything, ChecksOnce, TrustsList, ForgetsInSilence, NeverForgets, EmptiesTrash, OverlooksTrash }
 
 @derive(Copy)
 struct Handing { slip: Slip }
@@ -348,9 +348,10 @@ fn Phone.trace(p: Phone, spot: Spot) -> Seen {
 }
 
 /// `Library.ask`: corrects the place in the record.
-fn Phone.ask(mut p: Phone) -> Word {
+fn Phone.ask(mut p: Phone, slip: Slip) -> Word {
     if p.hidden { return .Silent }
     if p.anew || p.listed == .Deleted { return .Gone }
+    if p.listed == .Trash && !(slip is .EmptiesTrash) { return if slip is .OverlooksTrash { .Silent } else { .Elsewhere } }
     if p.photo != p.listed { return if p.listed == p.known && p.trace(p.listed) is .Nothing { .Gone } else { .Silent } }
     if p.listed == .Away || p.listed == .Home { return .Elsewhere }
     p.known = p.listed
@@ -362,13 +363,14 @@ fn Handing.conclude(m: Handing, p: Phone) -> Phone {
     let s = p
     let is_undo = p.record is .Returning
     let is_found = p.trace(.Home) is .Same || p.trace(p.known) is .Same
-    let word = if is_found { Word.Silent } else { s.ask() }
+    let word = if is_found { Word.Silent } else { s.ask(m.slip) }
     if m.slip is .ForgetsInSilence && !is_found && word is .Silent { word = .Gone }
     if m.slip is .NeverForgets && word is .Gone { word = .Silent }
     let stays = told(word, is_undo, s.trace(.Home), s.trace(s.known)).stays
     s.record = if stays { .Gone } else { .Nothing }
     let is_gone = is_undo && p.photo == .Deleted && !p.hidden && (p.anew || p.listed == .Deleted || p.listed == p.known) && p.trace(p.known) is .Nothing
-    s.lingers = stays && (p.photo == .Home || is_gone)
+    let is_aside = is_undo && (p.photo == .Trash || p.photo == .Away) && p.listed == p.photo && !p.hidden && !p.anew
+    s.lingers = stays && (p.photo == .Home || is_gone || is_aside)
     s.phase = .Rest
     s
 }
@@ -384,6 +386,7 @@ fn Handing.carry(m: Handing, p: Phone, renames: bool, lists: bool) -> Phone {
         if m.slip is .ChecksOnce && p.trace(source) is .Other { s.took_other = true }
         return s
     }
+    if source == .Trash { s.took_other = true }
     s.photo = if is_undo { if p.other_home { .Away } else { .Home } } else if renames || p.other_planned { .Renamed } else { .Planned }
     s.ours = !is_undo
     if lists { s.listed = s.photo }
@@ -415,7 +418,12 @@ impl verify.Model<Phone, Happening> for Handing {
             else if p.photo != (if at_home { Spot.Home } else { .Planned }) { out.push(.OtherComes { at_home }) }
         }
         if p.photo != .Deleted {
-            for to in [Spot.Away, .Deleted] { if p.photo != to { for lists in [true, false] { out.push(.Take { to, lists }) } } }
+            for to in [Spot.Away, .Trash, .Deleted] {
+                if p.photo == to { continue }
+                out.push(.Take { to, lists: true })
+                // The trash is the list's own.
+                if to != .Trash { out.push(.Take { to, lists: false }) }
+            }
         }
         if p.listed != p.photo { out.push(.CatchUp) }
         out.push(.Hide)
@@ -440,7 +448,7 @@ impl verify.Model<Phone, Happening> for Handing {
             // `Library.hand_back`
             .Undo => {
                 s.record = .Returning
-                let is_there = p.trace(p.known) is .Same || s.ask() is .InClutter
+                let is_there = p.trace(p.known) is .Same || s.ask(m.slip) is .InClutter
                 s.asked = p.trace(.Home) is .Nothing && is_there && !p.hidden
                 if s.asked {
                     s.listed = p.photo
@@ -482,7 +490,7 @@ impl verify.Model<Phone, Happening> for Handing {
     }
 
     fn check(m: Self, p: Phone, mut broken: Vec<verify.FailureId>) {
-        if p.took_other { broken.push(verify.FailureId.invariant("other", .Custom("the system moved somebody else's file"))) }
+        if p.took_other { broken.push(verify.FailureId.invariant("other", .Custom("the system moved somebody else's file, or one in the trash"))) }
         if p.ours && p.record is .Nothing { broken.push(verify.FailureId.invariant("undo", .Custom("undo does not know what the system moved"))) }
         if p.lingers { broken.push(verify.FailureId.invariant("record", .Custom("the record keeps a photo that is known to be gone or at home"))) }
     }
@@ -492,83 +500,152 @@ test "in every reachable state, Spleen knows what a phone's system moved, asks f
     let sound = verify.spec<Handing, Phone, Happening>(Handing { slip: .None }).try_explore(.{}).verdict
     if sound is .Violated { id, witness: .Trace { steps, .. }, .. } { std.test.fail_msg("${id.text()} after $steps") }
     sound.assert_proved()
-    for slip in [Slip.AsksForAnything, .ChecksOnce, .TrustsList, .ForgetsInSilence, .NeverForgets] {
+    for slip in [Slip.AsksForAnything, .ChecksOnce, .TrustsList, .ForgetsInSilence, .NeverForgets, .EmptiesTrash, .OverlooksTrash] {
         verify.breaks("$slip", verify.spec<Handing, Phone, Happening>(Handing { slip }).try_explore(.{}).verdict, .{}).assert_caught()
     }
 }
 
-/// The numbers of several batches. A move or an undo is one step here, but a kill may leave an undo unfinished.
+/// One of several batches.
+@derive(Copy, Eq, Hash, Show)
+struct Lot {
+    /// 0 if there is no such batch, or not any more.
+    number: u8
+    /// Only the order matters, so these stay as low as possible.
+    turn: u8
+    /// An undo already brought some of its photos back.
+    is_partial: bool
+    /// The batches that must have had an undo before this one gets another, because its last one brought nothing back.
+    owed: [bool; 4]
+}
+
+/// A move or an undo is one step here, but a kill may leave an undo unfinished.
 @derive(Copy, Eq, Hash, Show)
 struct Shelf {
-    /// The number of each batch in the order they were made, or 0 if that has none any more. No more than four are made.
-    numbers: [u8; 4]
+    /// In the order they were made. No more than four are.
+    lots: [Lot; 4]
     made: u8
     last: u8
-    /// The newest batch if its undo was interrupted, counted from 1.
+    /// The batch whose undo was interrupted, counted from 1.
     interrupted: u8
     /// What an open review page would undo: the batch that it showed, counted from 1, and its number.
     shown: u8
     shown_number: u8
     /// An undo was about another batch than the one that was shown or interrupted.
     wrong: bool
+    /// An undo was about a batch whose last one brought nothing back, although others had none since.
+    blocked: bool
 }
 
+/// What an undo came to. `Some` and `Nothing` leave photos in Clutter that couldn't go back.
 @derive(Copy, Eq, Hash, Show)
-enum Visit { Make, MakeAndKill, Undo { killed: bool }, Show, UndoShown }
+enum Ending { Killed, All, Some, Nothing }
+
+@derive(Copy, Eq, Hash, Show)
+enum Visit { Make, MakeAndKill, Undo { ending: Ending }, Show, UndoShown { ending: Ending } }
+
+@derive(Copy, Eq, Show)
+enum Mixup { None, ReusesNumbers, GoesOn, NewestAlwaysFirst, KilledGoesLast }
 
 @derive(Copy)
-struct Shelves { reuses: bool, goes_on: bool }
+struct Shelves { mixup: Mixup }
 
-/// The newest batch that has a number, counted from 1, or 0.
-fn Shelf.newest(s: Shelf) -> u8 {
-    for i in 0..4u64 { if s.numbers[3 - i] != 0 { return (4 - i).to_u8() } }
-    0
+/// `Library.current`: the batch that an undo is about, counted from 1, or 0.
+fn Shelves.first(m: Shelves, s: Shelf) -> u8 {
+    let first: u8 = 0
+    for i in 0..4u64 {
+        let lot = s.lots[3 - i]
+        if lot.number == 0 { continue }
+        if first == 0 || lot.turn < s.lots[first.to_u64() - 1].turn && !(m.mixup is .NewestAlwaysFirst) { first = (4 - i).to_u8() }
+    }
+    first
+}
+
+/// Gives batch `at` the last turn, and closes the gaps between all turns.
+fn Shelf.put_last(mut s: Shelf, at: u64) {
+    s.lots[at].turn = 5
+    let next: u8 = 1
+    for turn in 1..6u8 {
+        let is_used = false
+        for i in 0..4u64 {
+            if s.lots[i].number != 0 && s.lots[i].turn == turn {
+                s.lots[i].turn = next
+                is_used = true
+            }
+        }
+        if is_used { next += 1 }
+    }
+}
+
+fn Shelves.undo(m: Shelves, s: Shelf, ending: Ending) -> Shelf {
+    let t = s
+    let first = m.first(s)
+    let at = first.to_u64() - 1
+    if s.interrupted > 0 && s.interrupted != first { t.wrong = true }
+    for i in 0..4u64 {
+        if s.lots[at].owed[i] && s.lots[i].number != 0 { t.blocked = true }
+        t.lots[at].owed[i] = false
+    }
+    t.interrupted = 0
+    match ending {
+        .Killed => {
+            t.interrupted = first
+            if m.mixup is .KilledGoesLast { t.put_last(at) }
+            return t
+        },
+        .All => t.lots[at] = Lot { number: 0, turn: 0, is_partial: false, owed: [false; 4] },
+        .Some => t.lots[at].is_partial = true,
+        .Nothing => {
+            t.put_last(at)
+            for i in 0..4u64 { t.lots[at].owed[i] = i != at && s.lots[i].number != 0 }
+        },
+    }
+    for i in 0..4u64 { t.lots[i].owed[at] = false }
+    if m.mixup is .GoesOn && s.interrupted > 0 && m.first(t) > 0 { t.wrong = true }
+    t
 }
 
 impl verify.Model<Shelf, Visit> for Shelves {
-    fn init(m: Self, mut out: Vec<Shelf>) { out.push(Shelf { numbers: [0; 4], made: 0, last: 0, interrupted: 0, shown: 0, shown_number: 0, wrong: false }) }
+    fn init(m: Self, mut out: Vec<Shelf>) {
+        let none = Lot { number: 0, turn: 0, is_partial: false, owed: [false; 4] }
+        out.push(Shelf { lots: [none; 4], made: 0, last: 0, interrupted: 0, shown: 0, shown_number: 0, wrong: false, blocked: false })
+    }
 
     fn actions(m: Self, s: Shelf, mut out: Vec<Visit>) {
         if s.made < 4 {
             out.push(.Make)
             out.push(.MakeAndKill)
         }
-        if s.newest() > 0 {
-            out.push(.Undo { killed: true })
-            out.push(.Undo { killed: false })
-            out.push(.Show)
+        let first = m.first(s)
+        if first == 0 { return }
+        out.push(.Show)
+        let lot = s.lots[first.to_u64() - 1]
+        for ending in [Ending.Killed, .All, .Some, .Nothing] {
+            if ending is .Some && lot.is_partial { continue }
+            out.push(.Undo { ending })
+            if lot.number == s.shown_number { out.push(.UndoShown { ending }) }
         }
-        if s.shown > 0 { out.push(.UndoShown) }
     }
 
     fn step(m: Self, s: Shelf, v: Visit) -> Option<Shelf> {
         let t = s
-        let newest = s.newest()
         match v {
             .Make | .MakeAndKill => {
-                let before = if newest == 0 { 0 } else { s.numbers[newest.to_u64() - 1] }
+                let highest: u8 = 0
+                for lot in s.lots { highest = std.num.max<u8>(highest, lot.number) }
                 // The number is written down before the batch, so a kill in between only skips it.
-                t.last = if m.reuses { before + 1 } else { s.last + 1 }
-                if v is .Make { t.numbers[s.made.to_u64()] = t.last }
+                t.last = if m.mixup is .ReusesNumbers { highest + 1 } else { s.last + 1 }
+                if v is .Make { t.lots[s.made.to_u64()].number = t.last }
                 t.made = s.made + 1
                 t.interrupted = 0
             },
-            .Undo { killed } => {
-                if s.interrupted > 0 && s.interrupted != newest { t.wrong = true }
-                if killed { t.interrupted = newest } else {
-                    t.numbers[newest.to_u64() - 1] = 0
-                    t.interrupted = 0
-                    if m.goes_on && s.interrupted > 0 && t.newest() > 0 { t.wrong = true }
-                }
-            },
+            .Undo { ending } => t = m.undo(s, ending),
             .Show => {
-                t.shown = newest
-                t.shown_number = s.numbers[newest.to_u64() - 1]
+                t.shown = m.first(s)
+                t.shown_number = s.lots[t.shown.to_u64() - 1].number
             },
-            .UndoShown => if newest > 0 && s.numbers[newest.to_u64() - 1] == s.shown_number {
-                if newest != s.shown { t.wrong = true }
-                t.numbers[newest.to_u64() - 1] = 0
-                t.interrupted = 0
+            .UndoShown { ending } => {
+                t = m.undo(s, ending)
+                if m.first(s) != s.shown { t.wrong = true }
             },
         }
         .Some(t)
@@ -576,12 +653,15 @@ impl verify.Model<Shelf, Visit> for Shelves {
 
     fn check(m: Self, s: Shelf, mut broken: Vec<verify.FailureId>) {
         if s.wrong { broken.push(verify.FailureId.invariant("batch", .Custom("the wrong batch was undone"))) }
+        if s.blocked { broken.push(verify.FailureId.invariant("order", .Custom("a batch that can't go back kept others waiting"))) }
     }
 }
 
-test "in every reachable state, an undo was about the batch that was shown or interrupted" {
-    verify.spec<Shelves, Shelf, Visit>(Shelves { reuses: false, goes_on: false }).try_explore(.{}).verdict.assert_proved()
-    for flawed in [Shelves { reuses: true, goes_on: false }, Shelves { reuses: false, goes_on: true }] {
-        verify.breaks("reuses ${flawed.reuses}", verify.spec<Shelves, Shelf, Visit>(flawed).try_explore(.{}).verdict, .{}).assert_caught()
+test "in every reachable state, an undo is about the batch that was shown or interrupted, and none keeps the others waiting" {
+    let sound = verify.spec<Shelves, Shelf, Visit>(Shelves { mixup: .None }).try_explore(.{}).verdict
+    if sound is .Violated { id, witness: .Trace { steps, .. }, .. } { std.test.fail_msg("${id.text()} after $steps") }
+    sound.assert_proved()
+    for mixup in [Mixup.ReusesNumbers, .GoesOn, .NewestAlwaysFirst, .KilledGoesLast] {
+        verify.breaks("$mixup", verify.spec<Shelves, Shelf, Visit>(Shelves { mixup }).try_explore(.{}).verdict, .{}).assert_caught()
     }
 }

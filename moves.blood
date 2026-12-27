@@ -13,6 +13,9 @@
 /// when `undo` is called again. A photo leaves the record only when it is sure that it didn't go, or when an undo has
 /// emptied its place in Clutter or finds it empty.
 ///
+/// An undo is about the newest batch. One that brings nothing back puts its batch behind all others, so that photos
+/// that can't go home, for whatever reason, never keep earlier batches from it.
+///
 /// A record is about one folder, not about a path. While another folder is there, nothing is undone or concluded.
 ///
 /// On a phone only the system may move photos. There, somebody else carries the batch out between the record and
@@ -138,7 +141,7 @@ priv struct Entry {
 }
 
 /// `folder` is the library itself, and `mark` tells it from any other folder at the same path. `left` are the
-/// photos that were not even tried.
+/// photos that were not even tried. An undo takes the batch with the lowest `turn` first, and the newest of those.
 @derive(std.Json)
 priv struct Batch {
     stage: Stage
@@ -146,6 +149,7 @@ priv struct Batch {
     mark: str = ""
     entries: Vec<Entry>
     left: Vec<Handled>
+    turn: u64 = 0
 }
 
 /// What is at a place, compared with the photo of an entry. Whatever cannot be looked at counts as `Other`.
@@ -353,7 +357,7 @@ priv fn Library.sync_all(l: Library, places: Vec<str>) needs { std.sys.Fs } fail
     for place in places { let _ = folders.insert(folder_of(place)) }
     for folder in folders.items_view() {
         try { l.sync(folder)? } catch {
-            std.sys.IoError { kind, .. } if kind is .NotFound => (),
+            std.sys.IoError { kind, .. } if kind is .NotFound | .NotDir => (),
             e => fail e,
         }
     }
@@ -431,14 +435,18 @@ priv fn Library.is_marked(l: Library, mark: str) -> bool needs { spleen.system.N
 /// Whether the folder at the library's path is the one that `batch` is about.
 priv fn Library.is_home_of(l: Library, batch: Batch) -> bool needs { spleen.system.Names } { l.is_marked(batch.mark) }
 
-/// Whether the photo of `e` is at `place`, going by its number. It may have been edited there.
+/// Whether the photo of `e` is at `path`, going by its number. It may have been edited there.
+priv fn Entry.trace(e: Entry, path: str) -> Seen needs { std.sys.Fs } fails { std.sys.IoError } {
+    match look(path)? {
+        .None => .Nothing,
+        .Some(st) => if identity(st) is .Some(found) && found.number == e.file.number { .Same } else { .Other },
+    }
+}
+
+/// The same for a place in the library.
 priv fn Library.trace(l: Library, place: str, e: Entry) -> Seen needs { std.sys.Fs } {
     try {
-        if !l.has_real_folders(place)? { return .Other }
-        match look(l.at(place))? {
-            .None => .Nothing,
-            .Some(st) => if identity(st) is .Some(found) && found.number == e.file.number { .Same } else { .Other },
-        }
+        if l.has_real_folders(place)? { e.trace(l.at(place))? } else { .Other }
     } catch {
         std.sys.IoError { .. } => .Other,
     }
@@ -446,13 +454,15 @@ priv fn Library.trace(l: Library, place: str, e: Entry) -> Seen needs { std.sys.
 
 /// Asks the system where the photo of `e` is if it is not where the record says, and corrects the record if that is
 /// another place in Clutter or beside its old one. The system's list can be behind, so only what is found there counts.
+/// What is in the trash is there because its person wants it gone, and stays there.
 priv fn Library.ask(l: Library, mut e: Entry, is_undo: bool) -> Word needs { std.sys.Fs, spleen.system.Names } {
     let path = match spleen.system.Names.find(e.photo) {
         .Unknown => return .Silent,
         .Gone => return .Gone,
+        .Trashed => return .Elsewhere,
         .At { path } => path,
     }
-    if !path.starts_with("${l.root}/") { return .Silent }
+    if !path.starts_with("${l.root}/") { return if (try e.trace(path)) is .Ok(.Same) { .Elsewhere } else { .Silent } }
     let place = path[l.root.len() + 1..path.len()].clone()
     if !is_inside(place) { return .Silent }
     if !(l.trace(place, e) is .Same) {
@@ -482,20 +492,34 @@ priv fn Batch.renumber(mut b: Batch, folder: Number) {
     b.folder = folder
 }
 
-/// The newest batch about this folder, or else the newest one of all. Says whether it is about this folder.
+/// The batch about this folder that an undo takes first, or else the newest one of all. Says whether it is about this folder.
 priv fn Library.current(l: Library) -> Option<(u64, Batch, bool)> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     let numbers = l.numbers()?
+    let first: Option<(u64, Batch, bool)> = .None
     for i in 0..numbers.len() {
         let number = numbers[numbers.len() - 1 - i]
         let batch = l.load(number)?
-        if l.is_home_of(batch) {
-            batch.renumber(l.folder()?)
-            return .Some((number, move batch, true))
-        }
+        if !l.is_home_of(batch) || first is .Some((_, best, _)) && best.turn <= batch.turn { continue }
+        batch.renumber(l.folder()?)
+        let is_untried = batch.turn == 0
+        first = .Some((number, move batch, true))
+        if is_untried { break }
     }
+    if first is .Some(_) { return move first }
     if numbers.is_empty() { return .None }
     let number = numbers[numbers.len() - 1]
     .Some((number, l.load(number)?, false))
+}
+
+/// The turn after that of all batches.
+priv fn Library.next_turn(l: Library) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let last: u64 = 0
+    // An unreadable record waits for its turn like the rest, and says so then.
+    for number in l.numbers()? {
+        let batch: Option<Batch> = try l.load(number)
+        if batch is .Some(found) { last = std.num.max<u64>(last, found.turn) }
+    }
+    last + 1
 }
 
 /// Looks what became of batch `number`, which is about this folder, and brings its record up to date. `tried` belongs
@@ -520,7 +544,8 @@ priv fn Library.conclude(l: Library, number: u64, move batch: Batch, tried: Vec<
         std.sys.Fs.remove(l.record_path(number))?
         std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(l.records))?
     } else {
-        l.save(number, Batch { stage: .Gone, folder: batch.folder, mark: batch.mark.clone(), entries: move rest, left: [] })?
+        let turn = if is_undo && !handled.any({ h => h.outcome.is_there() }) { l.next_turn()? } else { batch.turn }
+        l.save(number, Batch { stage: .Gone, folder: batch.folder, mark: batch.mark.clone(), entries: move rest, left: [], turn })?
     }
     move handled
 }
@@ -698,12 +723,26 @@ pub fn Library.away(l: Library) -> Vec<str> needs { std.sys.Fs } fails { std.sys
 /// Whether there is any batch, readable or not.
 pub fn Library.has_records(l: Library) -> bool needs { std.sys.Fs } { (try l.numbers()) is .Ok(numbers) && !numbers.is_empty() }
 
+/// The library whose batch an undo takes first, or the first one of those.
+pub fn first_to_undo(all: Vec<Library>) -> Option<Library> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
+    let first: Option<(Library, bool, u64)> = .None
+    for l in all {
+        if look(l.records)? is .None { continue }
+        let .Some((_, batch, is_here)) = l.current()? else { continue }
+        if first is .Some((_, best_here, best_turn)) && (best_here && !is_here || best_here == is_here && best_turn <= batch.turn) { continue }
+        first = .Some((l.clone(), is_here, batch.turn))
+    }
+    let (l, _, _) = (move first)?
+    .Some(move l)
+}
+
 /// Whether there are batches, but none about this folder.
 pub fn Library.is_about_another(l: Library) -> bool needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     l.current()? is .Some((_, _, is_here)) && !is_here
 }
 
-/// The batch that an undo is about, if any. If it is about another folder, the undo says so.
+/// The batch that an undo is about, if any: the newest one, or if undoing that brought nothing back, the one before. If
+/// it is about another folder, the undo says so.
 pub fn Library.newest(l: Library) -> Option<Undoable> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     if look(l.records)? is .None { return .None }
     let .Some((batch, found, _)) = l.current()? else { return .None }
@@ -712,14 +751,20 @@ pub fn Library.newest(l: Library) -> Option<Undoable> needs { std.sys.Fs, spleen
     .Some(Undoable { batch, files })
 }
 
-/// The newest batch, marked as on its way back, and whether it was before. It must be `expected`, if that is given.
+/// The current batch, marked as on its way back, and whether it was before. It must be `expected`, if that is given.
 priv fn Library.turn_back(l: Library, expected: Option<u64>) -> (u64, Batch, bool) needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     let .Some((number, batch, is_here)) = l.current()? else { fail .NothingToUndo }
     if expected is .Some(other) && other != number { fail .NothingToUndo }
     if !is_here { fail .OtherFolder }
     let was_returning = batch.stage is .Returning
     if !was_returning {
-        l.sync_all([e.clutter.clone() for e in batch.entries])?
+        try { l.sync_all([e.clutter.clone() for e in batch.entries])? } catch {
+            e => {
+                batch.turn = l.next_turn()?
+                l.save(number, batch)?
+                fail e
+            },
+        }
         // Otherwise those were folders of another library.
         if !l.is_home_of(batch) { fail .OtherFolder }
         batch.stage = .Returning
@@ -729,10 +774,10 @@ priv fn Library.turn_back(l: Library, expected: Option<u64>) -> (u64, Batch, boo
     (number, move batch, was_returning)
 }
 
-/// Puts the files of the newest batch back, including ones edited or replaced since, and says what happened to
-/// each. If a crash interrupted that batch, this only finishes it, so that it never undoes two at once. Files whose
-/// old name is taken stay where they are and can be tried again. With `expected`, it does nothing unless that is
-/// the newest batch.
+/// Puts the files of the batch that `newest` names back, including ones edited or replaced since, and says what happened
+/// to each. If a crash interrupted that batch, this only finishes it, so that it never undoes two at once. Files whose
+/// old name is taken stay where they are and can be tried again, but if none could go back, all other batches come
+/// first. With `expected`, it does nothing unless that is the batch.
 pub fn Library.undo(l: Library, expected: Option<u64> = .None) -> Vec<Handled> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     let lock = l.take()?
     defer std.sys.Fs.close_quiet(move lock)

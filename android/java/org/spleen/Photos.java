@@ -7,6 +7,7 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.system.ErrnoException;
@@ -24,6 +25,9 @@ import java.util.concurrent.TimeUnit;
  */
 final class Photos {
     private static final Uri ALL = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+
+    /** The place of a photo in Android's trash. */
+    static final String TRASH = "/trash";
 
     private Photos() {}
 
@@ -54,16 +58,20 @@ final class Photos {
 
     /**
      * Where the list has the photo in the phone's storage, or null if Android can't say. "" if the list has no photo with
-     * this number, or was made anew since. The list can be behind, so the photo may be somewhere else.
+     * this number, or was made anew since, and {@link #TRASH} if the person put it there. Android keeps that file under
+     * another name or in a folder of its own. The list can be behind, so the photo may be somewhere else.
      */
     static String place(Context app, String number) {
         try {
             // Without access to all photos, a missing one says nothing.
             String missing = seesAll(app) ? "" : null;
             if (!number.endsWith("@" + version(app))) return missing;
-            try (Cursor c = app.getContentResolver().query(uri(number), new String[] {MediaStore.Images.Media.DATA}, null, null, null)) {
+            Bundle also = new Bundle();
+            also.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
+            try (Cursor c = app.getContentResolver().query(uri(number), new String[] {MediaStore.Images.Media.DATA, MediaStore.Images.Media.IS_TRASHED}, also, null)) {
                 if (c == null) return null;
                 if (!c.moveToFirst()) return missing;
+                if (c.getInt(1) != 0) return TRASH;
                 String storage = Environment.getExternalStorageDirectory().getPath() + "/", path = c.getString(0);
                 return path.startsWith(storage) ? path.substring(storage.length()) : null;
             }
