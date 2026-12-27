@@ -225,7 +225,7 @@ needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, 
     let chosen = ordered(view, order.view, order.photos)?
     let current = spleen.scan.suggestions(folder)?
     let library = spleen.scan.library(folder)?
-    let reserved: Set<str> = Set.new<str>()
+    let reserved = library.reserved()?
     let transfers: Vec<spleen.moves.Transfer> = []
     let left: Vec<Left> = []
     // Each file once, with the offer it was shown for.

@@ -21,7 +21,9 @@
 /// On a phone only the system may move photos. There, somebody else carries the batch out between the record and
 /// the look. The system may choose other names, but it knows each photo by a number, which the record has from the
 /// start. The disk decides where a photo is, by the file's number. The system only helps to find it, because its
-/// list can be behind. As long as neither says what became of a photo, it stays in the record.
+/// list can be behind. But a disk gives the number of a deleted file to a new one, so that alone proves nothing: size
+/// and time, or the system's number, have to be right as well. As long as it is unclear what became of a photo, it
+/// stays in the record.
 namespace spleen.moves
 
 pub const CLUTTER: str = "Clutter"
@@ -201,8 +203,8 @@ priv fn came_back(home: Seen, clutter: Seen, tried: Tried) -> Verdict {
 @derive(Copy, Eq, Hash, Show)
 priv enum Word { InClutter, Elsewhere, Gone, Silent }
 
-/// What became of a photo on a phone. `home` and `clutter` compare file numbers only, because an edit in place leaves
-/// the number as it is. `word` counts if the photo is at neither place.
+/// What became of a photo on a phone. For `home` and `clutter`, a photo that was edited in place is still the `Same`.
+/// `word` counts if the photo is at neither place.
 priv fn told(word: Word, is_undo: bool, home: Seen, clutter: Seen) -> Verdict {
     match (home, clutter, word) {
         (_, .Same, _) if is_undo => Verdict { outcome: if home is .Nothing { .Refused } else { .Taken }, stays: true },
@@ -435,16 +437,16 @@ priv fn Library.is_marked(l: Library, mark: str) -> bool needs { spleen.system.N
 /// Whether the folder at the library's path is the one that `batch` is about.
 priv fn Library.is_home_of(l: Library, batch: Batch) -> bool needs { spleen.system.Names } { l.is_marked(batch.mark) }
 
-/// Whether the photo of `e` is at `path`, going by its number. It may have been edited there.
-priv fn Entry.trace(e: Entry, path: str) -> Seen needs { std.sys.Fs } fails { std.sys.IoError } {
-    match look(path)? {
-        .None => .Nothing,
-        .Some(st) => if identity(st) is .Some(found) && found.number == e.file.number { .Same } else { .Other },
-    }
+/// Whether the photo of `e` is at `path`. It may have been edited there, or be new to the system's list, but not both:
+/// then it looks like another file that got the number of the deleted photo, and counts as `Other`.
+priv fn Entry.trace(e: Entry, path: str) -> Seen needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
+    let .Some(st) = look(path)? else { return .Nothing }
+    let .Some(found) = identity(st) else { return .Other }
+    if found == e.file || found.number == e.file.number && spleen.system.Names.number(path) == .Some(e.photo.clone()) { .Same } else { .Other }
 }
 
 /// The same for a place in the library.
-priv fn Library.trace(l: Library, place: str, e: Entry) -> Seen needs { std.sys.Fs } {
+priv fn Library.trace(l: Library, place: str, e: Entry) -> Seen needs { std.sys.Fs, spleen.system.Names } {
     try {
         if l.has_real_folders(place)? { e.trace(l.at(place))? } else { .Other }
     } catch {
@@ -465,10 +467,7 @@ priv fn Library.ask(l: Library, mut e: Entry, is_undo: bool) -> Word needs { std
     if !path.starts_with("${l.root}/") { return if (try e.trace(path)) is .Ok(.Same) { .Elsewhere } else { .Silent } }
     let place = path[l.root.len() + 1..path.len()].clone()
     if !is_inside(place) { return .Silent }
-    if !(l.trace(place, e) is .Same) {
-        // The list knows no other place than the empty one.
-        return if place == e.clutter && l.trace(place, e) is .Nothing { .Gone } else { .Silent }
-    }
+    if !(l.trace(place, e) is .Same) { return .Silent }
     if place.starts_with("$CLUTTER/") {
         e.clutter = place
         return .InClutter
@@ -598,10 +597,25 @@ pub fn Library.recover(l: Library) -> Vec<Handled> needs { std.sys.Fs, spleen.sy
     l.recover_taken()?
 }
 
+/// Places in Clutter that no other photo may go to: those that a record names, even if nothing is there any more, and
+/// those planned since. Undo takes whatever is at its place, so two photos must never have the same one.
+pub struct Reserved { priv places: Set<str> }
+
+/// Some disks take names for the same if only their case differs.
+priv fn as_reserved(place: str) -> str { std.text.lower(place) }
+
+pub fn Library.reserved(l: Library) -> Reserved needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let places: Set<str> = Set.new<str>()
+    if look(l.records)? is .Some(_) {
+        for number in l.numbers()? { for e in l.load(number)?.entries { let _ = places.insert(as_reserved(e.clutter)) } }
+    }
+    Reserved { places }
+}
+
 /// Where `file` goes: the same path under the folder for `kind`, with a number added if that name exists
-/// or is in `reserved`. Whether the file is still what `file` says is checked when it is moved.
+/// or is `reserved`. Whether the file is still what `file` says is checked when it is moved.
 /// Fails `NotFound` if the path does not lead into the library.
-pub fn Library.plan(l: Library, kind: Kind, file: Stamp, mut reserved: Set<str>) -> Transfer needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
+pub fn Library.plan(l: Library, kind: Kind, file: Stamp, mut reserved: Reserved) -> Transfer needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
     let from = below(l.within, file.path)
     if !is_inside(from) || !is_inside(file.path) { fail NotFound {} }
     let name = std.path.file_name(from)?
@@ -610,11 +624,11 @@ pub fn Library.plan(l: Library, kind: Kind, file: Stamp, mut reserved: Set<str>)
     let folder = if from == name { "$CLUTTER/${kind.folder()}" } else { "$CLUTTER/${kind.folder()}/${folder_of(from)}" }
     let to = below(folder, name)
     let copy: u64 = 2
-    while reserved.contains(to) || look(l.at(to))? is .Some(_) {
+    while reserved.places.contains(as_reserved(to)) || look(l.at(to))? is .Some(_) {
         to = below(folder, if extension.is_empty() { "$stem ($copy)" } else { "$stem ($copy).$extension" })
         copy += 1
     }
-    let _ = reserved.insert(to.clone())
+    let _ = reserved.places.insert(as_reserved(to))
     Transfer { from: from.clone(), to, file: file.clone() }
 }
 
@@ -633,7 +647,8 @@ priv fn Library.new_number(l: Library) -> u64 needs { std.sys.Fs } fails { std.s
 }
 
 /// The approved file, if it can go now.
-fn Library.ready(l: Library, t: Transfer) -> Identity needs { std.sys.Fs } fails { std.sys.IoError, Outcome } {
+fn Library.ready(l: Library, t: Transfer, reserved: Reserved) -> Identity needs { std.sys.Fs } fails { std.sys.IoError, Outcome } {
+    if reserved.places.contains(as_reserved(t.to)) { fail Outcome.Taken }
     if !l.has_real_folders(t.from)? || !l.has_real_folders(t.to)? { fail Outcome.Refused }
     let .Some(st) = look(l.at(t.from))? else { fail Outcome.Missing }
     if !t.file.is(st) { fail Outcome.Changed }
@@ -646,9 +661,11 @@ fn Library.ready(l: Library, t: Transfer) -> Identity needs { std.sys.Fs } fails
 /// Nothing has moved if this fails, and nothing will.
 priv fn Library.begin(l: Library, move mark: str, transfers: Vec<Transfer>, move left: Vec<Handled>) -> (u64, Batch) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
     let batch = Batch { stage: .Going, folder: l.folder()?, mark, entries: [], left }
+    // Another Spleen may have moved something since the plan.
+    let reserved = l.reserved()?
     for t in transfers {
         try {
-            batch.entries.push(Entry { home: t.from.clone(), clutter: t.to.clone(), file: l.ready(t)?, photo: t.photo.clone() })
+            batch.entries.push(Entry { home: t.from.clone(), clutter: t.to.clone(), file: l.ready(t, reserved)?, photo: t.photo.clone() })
         } catch {
             std.sys.IoError { .. } => batch.left.push(Handled { path: t.from.clone(), outcome: .Refused }),
             outcome => batch.left.push(Handled { path: t.from.clone(), outcome }),
@@ -705,14 +722,17 @@ pub fn Library.apply(l: Library, transfers: Vec<Transfer>) -> Vec<Handled> needs
     l.carry_out(number, move batch, false)?
 }
 
-/// Where the files that an undo can still put back used to be, relative to `within`.
-pub fn Library.away(l: Library) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+/// Where the files that an undo may still put back used to be, relative to `within`.
+pub fn Library.away(l: Library) -> Vec<str> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     if look(l.records)? is .None { return [] }
     let out: Vec<str> = []
     for number in l.numbers()? {
-        for e in l.load(number)?.entries {
-            // People delete what is in Clutter.
-            if (try look(l.at(e.clutter))) is .Ok(.None) { continue }
+        let batch = l.load(number)?
+        batch.renumber(l.folder()?)
+        for i in 0..batch.entries.len() {
+            let e = batch.entries[i].clone()
+            // People delete what is in Clutter. But a phone's system may have given a photo another name there.
+            if (try look(l.at(e.clutter))) is .Ok(.None) && (e.photo.is_empty() || l.ask(mut e, true) is .Gone | .Elsewhere) { continue }
             if l.within.is_empty() { out.push(e.home.clone()) }
             else if e.home.starts_with("${l.within}/") { out.push(e.home[l.within.len() + 1..e.home.len()].clone()) }
         }

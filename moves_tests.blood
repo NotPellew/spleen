@@ -38,6 +38,19 @@ layer Lists(answer: spleen.system.Whereabouts): spleen.system.Names needs { sple
     ..
 }
 
+/// A phone's system that has this number for all photos. The disk's numbers are no help: it gave them to other files.
+layer Numbers(number: str): spleen.system.Names needs { spleen.system.Names } {
+    fn number(_path: str) -> Option<str> { .Some(number.clone()) }
+    ..
+}
+
+/// Changes the file at `path` without giving it another number.
+fn edit_in_place(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, ", edited")?
+}
+
 fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
     std.sys.write_text(path, text)?
@@ -61,8 +74,8 @@ fn tree(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } 
     move out
 }
 
-fn plan_all(l: Library, places: Vec<str>) -> Vec<Transfer> needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
-    let reserved: Set<str> = Set.new<str>()
+fn plan_all(l: Library, places: Vec<str>) -> Vec<Transfer> needs { std.sys.Fs } fails { std.sys.IoError, NotFound, Problem } {
+    let reserved = l.reserved()?
     let out: Vec<Transfer> = []
     for place in places {
         let st = std.sys.Fs.lstat("${l.root}/$place")?
@@ -672,7 +685,7 @@ test "while another folder is at the path, its files stay and the record waits" 
     }
 }
 
-test "a batch that is gone leaves its number to no other" {
+test "no batch gets the number of an earlier one, or a place in Clutter that one still names" {
     provide { std.sim.SimDisk, std.sys.SimFs, SimNames } {
         let l = library()
         set_up(l)?
@@ -685,6 +698,23 @@ test "a batch that is gone leaves its number to no other" {
             }
             assert outcomes(l.undo(.Some(number))?) == [.Moved]
         }
+
+        // The person takes a photo out of Clutter, and others with its name come along, one from another Spleen's plan.
+        let stale = plan_all(l, ["a.jpg"])?
+        move_all(l, ["a.jpg"], false)?
+        std.sys.Fs.rename("${l.root}/Clutter/Copies/a (2).jpg", "/aside.jpg")?
+        put("${l.root}/a.jpg", "second")?
+        put("${l.root}/A (2).jpg", "third")?
+        assert outcomes(l.apply(stale)?) == [.Taken]
+        let later = plan_all(l, ["a.jpg", "A (2).jpg"])?
+        assert [t.to.clone() for t in later] == ["Clutter/Copies/a (3).jpg", "Clutter/Copies/A (2) (2).jpg"]
+        assert outcomes(l.apply(later)?) == [.Moved, .Moved]
+        for name in ["a.jpg", "A (2).jpg"] { put("${l.root}/$name", "in the way")? }
+        assert outcomes(l.undo()?) == [.Taken, .Taken]
+        for name in ["a.jpg", "A (2).jpg"] { std.sys.Fs.remove("${l.root}/$name")? }
+        assert outcomes(l.undo()?) == [.Missing] && !std.sys.Fs.exists("${l.root}/a.jpg")?
+        assert outcomes(l.undo()?) == [.Moved, .Moved]
+        assert std.sys.Fs.read_text("${l.root}/a.jpg")? == "second"
     }
 }
 
@@ -823,7 +853,7 @@ test "undo returns edited files and keeps those whose old name is taken for anot
         // is edited or the disk gives no numbers.
         let moved = plan_all(l, ["trip/c.jpg"])?
         let target = "${l.root}/${moved[0].to}"
-        let interrupted = Batch { stage: .Going, folder: l.folder()?, mark: spleen.system.Names.mark(l.root)?, left: [], entries: [Entry { home: "trip/c.jpg", clutter: moved[0].to.clone(), file: l.ready(moved[0])? }] }
+        let interrupted = Batch { stage: .Going, folder: l.folder()?, mark: spleen.system.Names.mark(l.root)?, left: [], entries: [Entry { home: "trip/c.jpg", clutter: moved[0].to.clone(), file: l.ready(moved[0], l.reserved()?)? }] }
         std.sys.Fs.make_dir_all("${l.root}/Clutter/Copies/trip")?
         std.sys.Fs.rename("${l.root}/trip/c.jpg", target)?
         put("${l.records}/1.json", std.json.encode(interrupted))?
@@ -944,9 +974,7 @@ test "files that the system leaves alone are reported and stay out of the undo" 
         assert [e.from.clone() for e in ready] == ["a.jpg", "trip/c.jpg"]
         system_moves(l, ready, "trip/c.jpg")?
         // An app edits the photo where it is now, before Spleen looks.
-        let photo = std.sys.Fs.open("${l.root}/Clutter/Copies/a (2).jpg", .Append)?
-        defer std.sys.Fs.close_quiet(move photo)
-        std.sys.Fs.write_all(photo, ", edited")?
+        edit_in_place("${l.root}/Clutter/Copies/a (2).jpg")?
         assert outcomes(l.settle()?) == [.Changed, .Unsure, .Refused]
         assert l.newest()? is .Some(rest) && rest.files == 1
 
@@ -1000,7 +1028,7 @@ test "a photo that the system gave another name is found by its number, even if 
         std.sys.Fs.make_dir_all("${l.root}/Clutter/Copies/trip")?
         std.sys.Fs.rename("${l.root}/trip/photo~1.jpg", "${l.root}/Clutter/Copies/trip/photo.jpg")?
         // As long as the system says nothing, the record stays, whatever is asked for.
-        for answer in [spleen.system.Whereabouts.Unknown, .At("${l.root}/trip/photo~1.jpg")] {
+        for answer in [spleen.system.Whereabouts.Unknown, .At("${l.root}/trip/photo~1.jpg"), .At("${l.root}/Clutter/Copies/trip/photo~1.jpg")] {
             provide { Lists(answer) } {
                 let _ = l.recover()?
                 assert l.hand_back(1)?.is_empty()
@@ -1057,6 +1085,27 @@ test "a file that came to a photo's place in Clutter while the person was asked 
                 assert l.newest()? is .None
             } else { assert std.sys.Fs.read_text(place)? == "unrelated" }
         }
+    }
+    // It may even have the disk's number of the photo, but then the system has a new number for it.
+    provide { std.sys.MemFs, SimNames } {
+        let l = library()
+        set_up(l)?
+        let place = "${l.root}/Clutter/Copies/trip/c.jpg"
+        for is_same in [true, false] {
+            move_all(l, ["trip/c.jpg"], true)?
+            if !is_same { edit_in_place(place)? }
+            provide { Lists(.Gone), Numbers("new") } {
+                let number = newest_number(l)?
+                let back = l.hand_back(number)?
+                // The same photo can also be new to the system's list.
+                assert [e.photo.clone() for e in back] == (if is_same { ["new"] } else { [] })
+                system_moves(l, back, "")?
+                assert outcomes(l.settle()?) == [if is_same { .Moved } else { .Refused }]
+            }
+        }
+        assert std.sys.Fs.read_text(place)? == "three, edited"
+        // An edited photo keeps the system's number.
+        assert undo_newest(l, true)? == [.Unsure]
     }
 }
 

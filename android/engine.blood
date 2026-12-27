@@ -219,7 +219,7 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
         MOVE => {
             let .Some(approved) = std.hot.try_box_into_inner<spleen.phone.Approved>(number) else { return }
             let l = libraries(chosen)?[0].clone()
-            let reserved: Set<str> = Set.new<str>()
+            let reserved = l.reserved()?
             let transfers: Vec<spleen.moves.Transfer> = []
             for (kind, file) in approved.files { transfers.push(l.plan(kind, file, mut reserved)?) }
             carry(chosen, l, l.hand_over(transfers)?)

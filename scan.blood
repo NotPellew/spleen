@@ -136,7 +136,7 @@ priv fn walk(root: str) -> Names needs { std.sys.Fs } {
 
 /// The folders in the folder `root` that photos were moved out of and can go back to, also if they are gone.
 /// The Clutter is in `root` itself, as `libraries` has it. "" stands for `root` as a whole.
-priv fn emptied(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+priv fn emptied(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, spleen.system.Names } {
     let out: Vec<str> = []
     let state = (try home_for("XDG_STATE_HOME", ".local/state")).ok() ?? ""
     if (spleen.moves.Library { root: root.clone(), records: std.path.join(std.path.join(state, name_for(root)), OWN_MOVES) }).has_records() { out.push("") }
@@ -153,7 +153,7 @@ priv fn emptied(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
 
 /// The folders in `storage` that a person can choose from: each of `tops` as a whole, then the folders
 /// in it that hold photos or did before Spleen moved them, by name. One that is all there is to its top stands for both.
-pub fn folders(storage: str, tops: [str]) -> Vec<Folder> needs { std.sys.Fs, std.sys.Env } {
+pub fn folders(storage: str, tops: [str]) -> Vec<Folder> needs { std.sys.Fs, std.sys.Env, spleen.system.Names } {
     let out: Vec<Folder> = []
     for top in tops {
         let photos = walk(std.path.join(storage, top)).photos
