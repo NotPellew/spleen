@@ -2,9 +2,9 @@
 
 # Spleen, the photo tidier
 
-**Finds the screenshots, receipts and copies among your photos, and moves them out of the way at once.** It runs on your own device, never deletes anything, and has an undo button.
+**Gathers the screenshots, receipts and copies from among your photos in one folder, so that you can delete them all at once.** It runs on your own device, deletes nothing by itself, and has an undo button.
 
-By hand, you would open thousands of photos one by one. Spleen looks at all of them, sorts the clutter into three groups and marks it for you. You look it over, tap what should stay, and press one button.
+By hand, you would open thousands of photos one by one. Spleen looks at all of them, sorts the clutter into three groups and marks it for you. You look it over, tap what should stay, and press one button. Then everything you might want to delete is in one place, the folder `Clutter`. Empty it when you like, or keep it.
 
 Your spleen filters your blood. This one filters your photos, and it is written in [Blood](https://github.com/anomalyco/blood).
 
@@ -21,7 +21,7 @@ Your spleen filters your blood. This one filters your photos, and it is written 
 
 ## Your photos are safe
 
-- **Nothing is deleted.** Clutter moves to a folder named `Clutter`, and undo puts the last move back.
+- **You decide what gets deleted.** Spleen only moves clutter to the folder `Clutter`, and undo puts the last move back. Once you delete something there yourself, Spleen can't bring it back.
 - **Nothing is overwritten.** Each photo moves in a single step that fails if something has the name already. Where a disk can't promise that, Spleen refuses to move anything.
 - **Nothing is uploaded.** There is no account. The image model has 16 MB and runs on your device.
 - **Crashes are planned for.** The tests kill Spleen at 40 random moments while it works, and [a model of every step](PLAN.md) is checked for all possible orders of events.
