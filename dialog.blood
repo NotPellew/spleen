@@ -7,7 +7,7 @@ pub struct Failed {}
 
 pub service Dialog {
     /// The folder that the person chose, or nothing if they cancelled.
-    fn choose() -> Option<str> fails { Failed };
+    fn choose(title: str) -> Option<str> fails { Failed };
 }
 
 @target(os: "windows")
@@ -67,7 +67,7 @@ priv fn check(result: i32) fails { Failed } {
 }
 
 pub layer OfWindows: Dialog needs { Shell } {
-    fn choose() -> Option<str> fails { Failed } {
+    fn choose(title: str) -> Option<str> fails { Failed } {
         if !(std.os.target() is .Windows) { fail Failed {} }
         let _ = Shell.draw_sharply()
         check(Shell.start(0, ONE_THREAD))?
@@ -76,7 +76,7 @@ pub layer OfWindows: Dialog needs { Shell } {
         check(Shell.create(FILE_OPEN_DIALOG, 0, IN_THIS_PROGRAM, AS_FILE_OPEN_DIALOG, mut dialog))?
         defer release(dialog)
         check(Shell.call_with(function(dialog, SET_OPTIONS), dialog, ONLY_REAL_FOLDERS))?
-        check(Shell.call_with_text(function(dialog, SET_TITLE), dialog, std.sys.utf8_to_utf16_nul("Spleen: choose the folder with your photos")))?
+        check(Shell.call_with_text(function(dialog, SET_TITLE), dialog, std.sys.utf8_to_utf16_nul(title)))?
         let pictures: u64 = 0
         // Without it, the dialog starts somewhere else.
         if Shell.known_folder(PICTURES, 0, 0, AS_SHELL_ITEM, mut pictures) >= 0 {

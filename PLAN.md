@@ -63,6 +63,8 @@ Steps 1 to 6 used the picture half of CLIP ViT-B/16. A small model that learned 
 
 **A double-click on Windows** does steps 1 and 3 in one go. Spleen asks for a folder, scans it and opens the review, and stops at every problem until the person presses Enter. It does so only without arguments, in a console window that no other program uses and with nothing redirected, so terminals, scripts and agents don't meet a dialog. A script that opens a new console window without arguments does, but the dialog only asks for a folder. The dialog only picks the folder; moves still need the page. Closing the window works like Ctrl+C: a move that is running gets a few seconds to finish. If it needs longer, that is the crash that the journal is for. Two Spleens for one folder each have their own page, and what one has moved, the other leaves alone and says so.
 
+**Languages** (since 2026-12-27): the app follows Android's language or the one chosen for Spleen in its settings, the review page the browser's, and the folder dialog and its window Windows'. Any German is German, everything else English. Both versions of a text stand together in the code, so a missing one does not compile. Commands, their output, the log and the names of folders are English everywhere, so a move made in one language can be undone in the other.
+
 **The image model** is looked for beside the program first, then in the person's data folder. That way, a program and a model that were unpacked together stay together, whatever an earlier version left behind.
 
 ## The small model

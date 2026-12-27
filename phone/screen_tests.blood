@@ -45,7 +45,7 @@ test "what the person decided outlives the next look, and older refusals stay hi
     m.undo = .Some(spleen.moves.Undoable { batch: 1, files: 1 })
     tap(mut m, .Undo)
     m.report(Settled { handled: [spleen.moves.Handled { path: "shot 1", outcome: .Moved }, spleen.moves.Handled { path: "receipt", outcome: .Missing }] })
-    assert m.said == "Put 1 photo back. 1 photo no longer in Clutter."
+    assert m.status() == "Put 1 photo back. 1 photo no longer in Clutter."
 }
 
 test "every photo of a long list is drawn somewhere on the way down, and few at once" {

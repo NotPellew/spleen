@@ -1,0 +1,37 @@
+/// The two languages of what people see. Commands, their output, the records and the folders in Clutter stay English.
+/// The texts are in `phone/texts.blood`, `page_texts.blood` and `window_texts.blood`, one file for each place that shows them.
+namespace spleen.language
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Language { English, German }
+
+/// German for any kind of German, otherwise English. `tag` is as in "de-AT", or a list of such, of which the first counts.
+pub fn of_tag(tag: str) -> Language {
+    let end: u64 = 0
+    while end < tag.len() && std.text.is_ascii_alpha(tag.byte(end)) { end += 1 }
+    if std.text.eq_fold(tag[0..end], "de") { .German } else { .English }
+}
+
+/// The two versions of one text always stand together, so that none can be missing.
+pub fn Language.say(l: Language, english: str, german: str) -> str {
+    match l {
+        .English => english.clone(),
+        .German => german.clone(),
+    }
+}
+
+/// `n` with a separator after each three digits: 12,400 or 12.400.
+pub fn Language.number(l: Language, n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(l.say(",", ".")) }
+        out.push(digits[i..i + 1])
+    }
+    move out
+}
+
+/// "1 photo", "12,400 photos".
+pub fn Language.photos(l: Language, n: u64) -> str {
+    if n == 1 { l.say("1 photo", "1 Foto") } else { l.say("${l.number(n)} photos", "${l.number(n)} Fotos") }
+}

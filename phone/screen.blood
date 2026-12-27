@@ -9,9 +9,11 @@ const AHEAD: f32 = 260.0
 const MOST_BYTES: u64 = 15_500_000
 /// The most photos that Android lets an app ask for at once.
 const MOST_MOVES: u64 = 2000
-/// The heights of the bars above and below a large photo.
+/// The heights of the bars above and below a large photo, unless the letters need more.
 const HEAD: f32 = 60.0
 const FOOT: f32 = 130.0
+/// Where `Model.heights` has the bar below a large photo.
+const BELOW_PHOTO: u64 = 1_000_000
 
 @derive(Copy, Eq)
 pub enum Msg {
@@ -32,6 +34,10 @@ pub enum Msg {
 /// What Android lets the app see: no photos, only those the person chose, or all of them.
 @derive(Copy, Eq)
 pub enum Access { Unknown, Denied, Chosen, Given }
+
+/// What the bar says about the last thing that ended.
+@derive(Copy, Eq)
+priv enum Said { Nothing, Trouble { trouble: Trouble }, Report { report: Report } }
 
 /// A photo that the person decides about.
 pub struct Offer {
@@ -54,11 +60,33 @@ priv enum What {
     Hint
 }
 
+/// Which height `Model.heights` has for a row that holds text. Rows of photos have none, because theirs is known.
+priv fn What.key(w: What) -> Option<u64> {
+    match w {
+        .Title => .Some(0),
+        .Hint => .Some(1),
+        .Heading { kind, .. } => .Some(match kind { .Screenshot => 2, .Paper => 3, .Copy => 4 }),
+        .Place { folder } => .Some(5 + folder),
+        .Photos { .. } => .None,
+    }
+}
+
 @derive(Copy)
 priv struct Row {
     what: What
     top: f32
     height: f32
+}
+
+/// How a button looks. `side` is the room beside its label, and `least` its height with one line.
+@derive(Copy)
+priv struct Button {
+    size: f32
+    least: f32 = 48.0
+    side: f32 = 20.0
+    fill: ui.Color
+    pressed: ui.Color
+    ink: ui.Color
 }
 
 @derive(Copy)
@@ -73,6 +101,12 @@ pub struct Model {
     height: f32 = 0.0
     edges: ui.android.Insets = ui.android.Insets.zero()
     night: bool = false
+    words: Words = Words {}
+    /// How large the person wants letters of each size, as Android says. Empty for just that size.
+    curve: Vec<u8> = []
+    /// How high the rows with text and the bar below a large photo were when they were last drawn. That depends on the
+    /// language, the letters and the screen.
+    priv heights: Map<u64, f32> = Map.new<u64, f32>()
     access: Access = .Unknown
     /// The chosen folder, as a path in the phone's storage. Empty until there is one.
     folder: str = ""
@@ -89,7 +123,7 @@ pub struct Model {
     read: u64 = 0
     photos: u64 = 0
     priv skipped: u64 = 0
-    said: str = ""
+    priv said: Said = .Nothing
     offers: Vec<Offer> = []
     /// What the person decided since the app started, by path.
     decided: Map<str, bool> = Map.new<str, bool>()
@@ -135,15 +169,11 @@ priv fn Model.look(m: Model) -> Look {
 /// The folder in the phone's storage that holds `folder`, which gets the Clutter folder.
 pub fn top_of(folder: str) -> str { folder[0..(try folder.find("/")).ok() ?? folder.len()].clone() }
 
-priv fn count_of(n: u64) -> str { if n == 1 { "1 photo" } else { "$n photos" } }
+/// The size of letters that would be `size` without the person's own setting.
+priv fn Model.sized(m: Model, size: f32) -> f32 { ui.android.scaled_size(m.curve, size) }
 
-priv fn title(kind: spleen.moves.Kind) -> str {
-    match kind {
-        .Screenshot => "Screenshots",
-        .Paper => "Papers and receipts",
-        .Copy => "Copies",
-    }
-}
+/// Photos next to each other. Large letters need room below them.
+priv fn Model.across(m: Model) -> u64 { if m.sized(14.0) > 18.0 { 2 } else { 3 } }
 
 /// How wide a photo is if `across` of them share a row.
 priv fn Model.share(m: Model, across: u64) -> f32 { (m.width - 2.0 * MARGIN - (across - 1).to_f32() * GAP) / across.to_f32() }
@@ -167,10 +197,10 @@ priv fn Model.group(m: Model, offer: u64) -> (u64, u64) {
 pub fn Model.arrange(mut m: Model) {
     let rows: Vec<Row> = []
     let top: f32 = 0.0
-    top = add_row(mut rows, .Title, top, m.edges.top + if m.folder.is_empty() || m.picking { 126.0 } else if m.offers.is_empty() { 130.0 } else { 224.0 })
+    top = add_row(mut rows, .Title, top, m.height_of(.Title, m.edges.top + if m.folder.is_empty() || m.picking { 126.0 } else if m.offers.is_empty() { 130.0 } else { 224.0 }))
     if m.picking {
-        for i in 0..(m.folders ?? []).len() { top = add_row(mut rows, .Place(i), top, 72.0) }
-        if m.folders is .Some(_) { top = add_row(mut rows, .Hint, top, 90.0) }
+        for i in 0..(m.folders ?? []).len() { top = add_row(mut rows, .Place(i), top, m.height_of(.Place(i), 72.0)) }
+        if m.folders is .Some(_) { top = add_row(mut rows, .Hint, top, m.height_of(.Hint, 90.0)) }
         m.show_rows(move rows)
         return
     }
@@ -178,13 +208,14 @@ pub fn Model.arrange(mut m: Model) {
         let members = [i for i in 0..m.offers.len() if m.offers[i].kind == kind]
         if members.is_empty() { continue }
         let suggested = [i for i in members if m.offers[i].suggestion is .Some(_)]
-        top = add_row(mut rows, .Heading { kind, count: suggested.len() }, top, if kind is .Copy { 92.0 } else { 68.0 })
+        let heading = What.Heading { kind, count: suggested.len() }
+        top = add_row(mut rows, heading, top, m.height_of(heading, if kind is .Copy { 92.0 } else { 68.0 }))
         // Offers are in the order of their kinds and groups, so members follow each other.
         let end = members[0] + members.len()
         let at = members[0]
         while at < end {
             let group_end = if kind is .Copy { m.group(at).1 } else { end }
-            let across: u64 = if group_end - at == 2 && kind is .Copy { 2 } else { 3 }
+            let across: u64 = if group_end - at == 2 && kind is .Copy { 2 } else { m.across() }
             while at < group_end {
                 let count = std.num.min<u64>(across, group_end - at)
                 top = add_row(mut rows, .Photos { first: at, count, across }, top, m.share(across) * 4.0 / 3.0 + GAP)
@@ -199,6 +230,30 @@ pub fn Model.arrange(mut m: Model) {
 priv fn Model.show_rows(mut m: Model, move rows: Vec<Row>) {
     m.rows = move rows
     let _ = m.scrolled(m.offset)
+}
+
+/// The height that a row had when it was last drawn, or else a guess.
+priv fn Model.height_of(m: Model, what: What, guess: f32) -> f32 { if what.key() is .Some(key) { m.heights.get_cloned(key) ?? guess } else { guess } }
+
+/// What is drawn now with a height that depends on its text: which one it is to `measured`, and Blood's name for it.
+pub fn Model.texts(m: Model) -> Vec<(u64, ui.Id)> {
+    let list = ui.key("root").child("page").child(m.list())
+    let out: Vec<(u64, ui.Id)> = []
+    for at in m.first..m.last { if m.rows[at].what.key() is .Some(key) { out.push((key, list.child("row").index(at))) } }
+    if m.open is .Some(_) { out.push((BELOW_PHOTO, ui.key("root").child("large").child("foot"))) }
+    move out
+}
+
+/// Takes over the real heights of `texts`. Says whether that changed something, so that it has to be drawn again.
+pub fn Model.measured(mut m: Model, heights: Vec<(u64, f32)>) -> bool {
+    let changed = false
+    for (key, height) in heights {
+        if m.heights.get_cloned(key) is .Some(known) && (known - height).abs() < 0.5 { continue }
+        m.heights.insert(key, height)
+        changed = true
+    }
+    if changed { m.arrange() }
+    changed
 }
 
 /// The list's name. Each list starts at its top.
@@ -249,7 +304,7 @@ priv fn Model.choose(mut m: Model, folder: str) {
         m.undo = .None
     }
     if !m.scanning || is_new {
-        m.said = ""
+        m.said = .Nothing
         m.scanning = true
         m.requests.push(.Scan)
     }
@@ -300,30 +355,22 @@ pub fn Model.update(mut m: Model, move news: Looked) {
 }
 
 /// Says what went wrong. The job behind it is over.
-pub fn Model.trouble(mut m: Model, move problem: str) {
+pub fn Model.trouble(mut m: Model, trouble: Trouble) {
     m.busy = false
     m.scanning = false
     m.looked = true
-    m.said = problem
+    m.said = .Trouble(trouble)
 }
 
 /// Says how a move or an undo went.
 pub fn Model.report(mut m: Model, settled: Settled) {
     m.busy = false
-    let moved: u64 = 0
-    let unsure: u64 = 0
-    let gone: u64 = 0
+    let r = Report { is_undo: m.is_undo }
     for h in settled.handled {
-        if h.outcome.is_there() { moved += 1 }
-        if h.outcome is .Unsure { unsure += 1 }
-        if h.outcome is .Missing { gone += 1 }
+        if h.outcome.is_there() { r.moved += 1 } else if h.outcome is .Missing { r.gone += 1 } else { r.left += 1 }
+        if h.outcome is .Unsure { r.unsure += 1 }
     }
-    let left = settled.handled.len() - moved - gone
-    m.said = if moved == 0 { if m.is_undo { "Nothing was put back." } else { "Nothing was moved." } } else if m.is_undo { "Put ${count_of(moved)} back." } else { "Moved ${count_of(moved)} to ${top_of(m.folder)}/Clutter." }
-    if moved > 0 && left > 0 { m.said = "${m.said} ${count_of(left)} had to stay." }
-    // Mostly because the person deleted them, which is what Clutter is for.
-    if gone > 0 { m.said = "${m.said} ${count_of(gone)} no longer in ${if m.is_undo { "Clutter" } else { "this folder" }}." }
-    if unsure > 0 { m.said = "${m.said} ${count_of(unsure)} changed meanwhile." }
+    m.said = .Report(r)
 }
 
 pub fn Model.approved(m: Model) -> u64 {
@@ -339,7 +386,7 @@ priv fn Model.decide(mut m: Model, members: Vec<u64>, stays: bool) {
         m.decided.insert(m.offers[i].file.path.clone(), stays)
         if m.offers[i].suggestion is .Some(suggestion) { changed.push(suggestion.clone()) }
     }
-    m.said = ""
+    m.said = .Nothing
     if !changed.is_empty() { m.requests.push(.Decide(Decision { suggestions: move changed, stays })) }
 }
 
@@ -380,10 +427,13 @@ pub fn Model.wishes(m: Model) -> Vec<Wish> {
 
 priv fn size_for(across: u64) -> Size { if across == 2 { .Medium } else { .Small } }
 
+/// The height of the bar above a large photo. Its letters keep to one line.
+priv fn Model.head(m: Model) -> f32 { std.num.max<f32>(HEAD, m.sized(16.0) * 1.4 + 42.0) }
+
 /// The room for a large photo: where it starts, how wide and how high it is.
 priv fn Model.room(m: Model) -> (f32, f32, f32) {
-    let top = m.edges.top + HEAD
-    (top, m.width, std.num.max<f32>(1.0, m.height - top - FOOT - m.edges.bottom))
+    let top = m.edges.top + m.head()
+    (top, m.width, std.num.max<f32>(1.0, m.height - top - (m.heights.get_cloned(BELOW_PHOTO) ?? FOOT) - m.edges.bottom))
 }
 
 /// How large a photo is in the large view without zoom, if it is there yet.
@@ -461,56 +511,70 @@ pub fn Model.keep(mut m: Model, handle: u64, move picture: Picture) needs { ui.W
 }
 
 /// The line in the bar at the bottom.
-priv fn Model.status(m: Model) -> str {
-    if m.access is .Denied { return "Spleen has to see all your photos to sort them. They never leave this phone." }
+pub fn Model.status(m: Model) -> str {
+    if m.access is .Denied { return m.words.no_access() }
     if m.picking {
-        let .Some(folders) = m.folders else { return "Looking for your photo folders" }
-        return if folders.is_empty() { "There are no photos in DCIM or Pictures that Spleen can read." } else { "" }
+        let .Some(folders) = m.folders else { return m.words.finding_folders() }
+        return if folders.is_empty() { m.words.no_folders() } else { "" }
     }
-    if m.busy { return "Android asks you before anything moves." }
-    if m.scanning { return if m.photos == 0 { "Getting ready" } else { "Looked at ${m.read} of ${count_of(m.photos)}" } }
-    if !m.said.is_empty() { return m.said.clone() }
+    if m.busy { return m.words.android_asks() }
+    if m.scanning { return if m.photos == 0 { m.words.getting_ready() } else { m.words.looked_at(m.read, m.photos) } }
+    match m.said {
+        .Trouble { trouble } => return m.words.trouble(trouble),
+        .Report { report } => return m.words.report(report, top_of(m.folder)),
+        .Nothing => (),
+    }
     if !m.looked { return "" }
-    let skipped = if m.skipped == 0 { "" } else { "${count_of(m.skipped)} skipped: Spleen can't read HEIC and similar formats yet." }
-    if m.offers.is_empty() { "Nothing to tidy up. $skipped" } else { skipped }
+    let skipped = if m.skipped == 0 { "" } else { m.words.skipped(m.skipped) }
+    if m.offers.is_empty() { "${m.words.tidy()} $skipped" } else { skipped }
 }
 
 priv fn font(size: f32, face: u8) -> ui.Font { ui.Font { size_pt: size, face, explicit_face: true } }
 
-priv fn text_style(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
-    v.style(ui.Style { font: font(size, face), color: .Some(color) })
+priv fn Model.text(m: Model, mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: font(m.sized(size), face), color: .Some(color) })
 }
 
-priv fn push_button(mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, fill: ui.Color, ink: ui.Color, msg: Msg) {
-    let style = v.style(ui.Style {
-        bg: .Some(fill), pressed_bg: .Some(ui.Color.over_srgb(fill, ink, 0.18)), color: .Some(ink), radius: 24.0
-        pad: ui.Insets.xy(20.0, 14.0), font: ui.Font { align: .Center, ..font(16.0, ui.FACE_SEMIBOLD) }, text_align: .Some(.Center)
-    })
-    v.button_box(key, label, w, .Fixed(48.0), style, msg)
+/// How wide a button gets if its label keeps to one line.
+priv fn Model.width_of(m: Model, mut v: ui.View<Msg>, label: str, b: Button) -> f32 { (v.measure_text(label, font(m.sized(b.size), ui.FACE_SEMIBOLD)) + 2.0 * b.side).ceil() }
+
+/// The size for letters that have to keep to one line of this width.
+priv fn Model.fitting(m: Model, mut v: ui.View<Msg>, text: str, size: f32, width: f32) -> f32 {
+    let wanted = m.sized(size)
+    wanted * std.num.min<f32>(1.0, width / std.num.max<f32>(1.0, v.measure_text(text, font(wanted, ui.FACE_SEMIBOLD))))
 }
+
+/// A button whose label takes more lines if it has to.
+priv fn Model.button(m: Model, mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, b: Button, msg: Msg) {
+    let size = m.sized(b.size)
+    let style = v.style(ui.Style { bg: .Some(b.fill), pressed_bg: .Some(b.pressed), radius: b.least / 2.0, pad: ui.Insets.xy(b.side, std.num.max<f32>(4.0, (b.least - size * 1.4) / 2.0)) })
+    v.row(key, ui.Box { w, min_h: b.least, align: .Center, justify: .Center, style }) { mut v =>
+        v.on_click(msg)
+        v.text_box("label", label, if w is .Hug { .Hug } else { .Fill }, .Hug, v.style(ui.Style { color: .Some(b.ink), font: ui.Font { align: .Center, ..font(size, ui.FACE_SEMIBOLD) }, text_align: .Some(.Center) }))
+    }
+}
+
+priv fn push(fill: ui.Color, ink: ui.Color) -> Button { Button { size: 16.0, fill, pressed: ui.Color.over_srgb(fill, ink, 0.18), ink } }
 
 /// For small buttons that are only a word.
-priv fn link_style(mut v: ui.View<Msg>, look: Look) -> ui.StyleId {
-    v.style(ui.Style { color: .Some(look.red), font: font(15.0, ui.FACE_SEMIBOLD), bg: .Some(look.paper), pressed_bg: .Some(look.line), radius: 22.0, pad: ui.Insets.xy(10.0, 13.0) })
-}
+priv fn link(look: Look) -> Button { Button { size: 15.0, least: 44.0, side: 10.0, fill: look.paper, pressed: look.line, ink: look.red } }
 
 /// A folder to choose: its name, and below that where it is and what it holds.
-priv fn Model.place(m: Model, mut v: ui.View<Msg>, at: u64, folder: u64, height: f32) {
+priv fn Model.place(m: Model, mut v: ui.View<Msg>, at: u64, folder: u64) {
     let look = m.look()
     let place = (m.folders ?? [])[folder]
     let is_chosen = place.path == m.folder
     let edge = if is_chosen { colour(RED) } else { look.line }
     let style = v.style(ui.Style { bg: .Some(look.card), pressed_bg: .Some(look.line), border: .Some(edge), border_w: if is_chosen { 3.0 } else { 1.0 }, radius: 10.0, pad: ui.Insets.xy(14.0, 10.0) })
-    v.col_at("row", at, ui.Box { h: .Fixed(height) }) { mut v =>
-        v.col("place", ui.Box { h: .Fixed(height - GAP), gap: 2.0, justify: .Center, style }) { mut v =>
+    v.col_at("row", at, ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: GAP } }) { mut v =>
+        v.col("place", ui.Box { min_h: 64.0, gap: 2.0, justify: .Center, style }) { mut v =>
             v.on_click(.Choose(folder))
             let (name, top) = match (try place.path.find("/")).ok() {
                 .Some(end) => (place.path[end + 1..place.path.len()].clone(), "${place.path[0..end]}, "),
-                .None => ("Everything in ${place.path}", ""),
+                .None => (m.words.everything_in(place.path), ""),
             }
-            v.describe(0, name)
-            v.text_box("name", name, .Fill, .Fixed(22.0), text_style(mut v, 17.0, ui.FACE_SEMIBOLD, look.ink))
-            v.text_box("count", if place.photos == 0 { "${top}no photos left, but Undo works" } else { "$top${count_of(place.photos)}" }, .Fill, .Fixed(20.0), text_style(mut v, 14.0, ui.FACE_REGULAR, look.soft))
+            v.text_box("name", name, .Fill, .Hug, m.text(mut v, 17.0, ui.FACE_SEMIBOLD, look.ink))
+            v.text_box("count", "$top${if place.photos == 0 { m.words.emptied() } else { m.words.photos(place.photos) }}", .Fill, .Hug, m.text(mut v, 14.0, ui.FACE_REGULAR, look.soft))
         }
     }
 }
@@ -530,21 +594,25 @@ priv fn Model.photo(m: Model, mut v: ui.View<Msg>, offer: u64, across: u64) {
         if m.slots.get_cloned(wish) is .Some(slot) {
             match slot {
                 .Here { image, .. } => v.image("picture", ui.Size { w, h }, image),
-                .Broken => v.text("broken", "No picture", text_style(mut v, 13.0, ui.FACE_REGULAR, look.soft)),
+                .Broken => v.text_box("broken", m.words.no_preview(), .Fill, .Hug, m.text(mut v, 13.0, ui.FACE_REGULAR, look.soft)),
                 .Asked => (),
             }
         }
         v.rect("edge", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { border: .Some(edge), border_w: if moves { 3.0 } else { 1.0 }, radius: 10.0 }) })
         v.col("lower", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .End }) { mut v =>
             let badge = v.style(ui.Style { bg: .Some(if moves { colour(RED) } else { colour(0x444a54) }) })
-            v.row("badge", ui.Box { h: .Fixed(28.0), align: .Center, justify: .Center, style: badge }) { mut v =>
-                v.text("state", if moves { "To Clutter" } else if m.offers[offer].suggestion is .None { "Best, stays" } else { "Stays" }, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, colour(0xffffff)))
+            let state = if moves { m.words.goes() } else if m.offers[offer].suggestion is .None { m.words.best() } else { m.words.stays() }
+            let size = m.fitting(mut v, state, 14.0, w - 8.0)
+            v.row("badge", ui.Box { min_h: std.num.max<f32>(28.0, size * 1.6), align: .Center, justify: .Center, style: badge }) { mut v =>
+                v.text("state", state, v.style(ui.Style { font: font(size, ui.FACE_SEMIBOLD), color: .Some(colour(0xffffff)) }))
             }
         }
         v.row("upper", ui.Box { w: .Fixed(w), h: .Fixed(48.0), justify: .End }) { mut v =>
             v.stack("closer", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0) }) { mut v =>
-                v.on_click(.Open(offer))
-                v.describe(0, "Larger")
+                // Nobody sees this label, but screen readers read it.
+                let clear = ui.Color.from_rgb(0x000000, 0.0)
+                let unseen = v.style(ui.Style { font: font(1.0, ui.FACE_REGULAR), color: .Some(clear), bg: .Some(clear), pressed_bg: .Some(clear) })
+                v.button_box("label", m.words.larger(), .Fixed(48.0), .Fixed(48.0), unseen, .Open(offer))
                 v.canvas_static("glass", ui.Size { w: 48.0, h: 48.0 }) { mut c =>
                     let back = ui.canvas.StrokeStyle { width: 32.0, ink: ui.Color.from_rgb(0x000000, 0.55), caps: ui.CAP_ROUND }
                     let line = ui.canvas.StrokeStyle { width: 2.2, ink: colour(0xffffff), caps: ui.CAP_ROUND }
@@ -557,50 +625,68 @@ priv fn Model.photo(m: Model, mut v: ui.View<Msg>, offer: u64, across: u64) {
     }
 }
 
+/// Whether text and a button of this width have room beside each other.
+priv fn Model.fits(m: Model, mut v: ui.View<Msg>, text: str, size: f32, button: f32) -> bool {
+    v.measure_text(text, font(m.sized(size), ui.FACE_SEMIBOLD)) + 1.0 + GAP + button <= m.width - 2.0 * MARGIN
+}
+
+/// Shows what `body` draws in one line if it fits, and otherwise below each other.
+priv fn Model.beside(m: Model, mut v: ui.View<Msg>, key: str, fits: bool, body: (mut ui.View<Msg>) -> ()) {
+    if fits { v.row(key, ui.Box { min_h: 44.0, gap: GAP, align: .Center }, body) } else { v.col(key, ui.Box { gap: GAP }, body) }
+}
+
 priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
     let look = m.look()
     let row = m.rows[at]
     match row.what {
         .Title => {
-            let pad = ui.Insets { left: 0.0, top: m.edges.top + 20.0, right: 0.0, bottom: 0.0 }
-            v.col_at("row", at, ui.Box { h: .Fixed(row.height), gap: 8.0, pad }) { mut v =>
-                v.text("name", if m.picking { "Choose a folder" } else { "Spleen" }, text_style(mut v, 32.0, ui.FACE_BOLD, look.red))
+            let pad = ui.Insets { left: 0.0, top: m.edges.top + 20.0, right: 0.0, bottom: 14.0 }
+            v.col_at("row", at, ui.Box { gap: 8.0, pad }) { mut v =>
+                v.text_box("name", if m.picking { m.words.choose_folder() } else { "Spleen" }, .Fill, .Hug, m.text(mut v, 32.0, ui.FACE_BOLD, look.red))
                 v.describe_heading()
                 if m.picking {
-                    v.text_box("help", "Spleen can tidy up in DCIM and Pictures. Android doesn't let apps move photos anywhere else.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_REGULAR, look.soft))
+                    v.text_box("help", m.words.where(), .Fill, .Hug, m.text(mut v, 16.0, ui.FACE_REGULAR, look.soft))
                     return
                 }
                 if !m.folder.is_empty() {
-                    let pill = v.style(ui.Style { color: .Some(look.ink), font: font(15.0, ui.FACE_SEMIBOLD), bg: .Some(look.line), pressed_bg: .Some(look.card), radius: 22.0, pad: ui.Insets.xy(16.0, 13.0) })
-                    v.row("folder", ui.Box { h: .Fixed(44.0), gap: GAP, align: .Center }) { mut v =>
-                        v.text_box("path", m.folder.clone(), .Fill, .Fixed(24.0), text_style(mut v, 17.0, ui.FACE_SEMIBOLD, look.ink))
-                        if !m.busy { v.button_box("folders", "Folders", .Hug, .Fixed(44.0), pill, .Change) }
+                    let pill = Button { size: 15.0, least: 44.0, side: 16.0, fill: look.line, pressed: look.card, ink: look.ink }
+                    let label = m.words.folders()
+                    let path = m.text(mut v, 17.0, ui.FACE_SEMIBOLD, look.ink)
+                    let wide = m.width_of(mut v, label, pill)
+                    let fits = m.fits(mut v, m.folder, 17.0, wide)
+                    m.beside(mut v, "folder", fits) { mut v =>
+                        v.text_box("path", m.folder.clone(), .Fill, .Hug, path)
+                        if !m.busy { m.button(mut v, "folders", label, .Hug, pill, .Change) }
                     }
                 }
                 if m.folder.is_empty() {
-                    v.text_box("help", "Finds screenshots, papers and copies among your photos, and moves what you approve.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_REGULAR, look.soft))
+                    v.text_box("help", m.words.purpose(), .Fill, .Hug, m.text(mut v, 16.0, ui.FACE_REGULAR, look.soft))
                 } else if !m.offers.is_empty() {
-                    v.text_box("plan", "Photos marked red go to the folder ${top_of(m.folder)}/Clutter when you press Move.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_SEMIBOLD, look.ink))
-                    v.text_box("help", "Tap a photo to change that. The magnifying glass shows it large. Nothing is deleted.", .Fill, .Hug, text_style(mut v, 16.0, ui.FACE_REGULAR, look.soft))
+                    v.text_box("plan", m.words.plan(top_of(m.folder)), .Fill, .Hug, m.text(mut v, 16.0, ui.FACE_SEMIBOLD, look.ink))
+                    v.text_box("help", m.words.help(), .Fill, .Hug, m.text(mut v, 16.0, ui.FACE_REGULAR, look.soft))
                 }
             }
         },
         .Heading { kind, count } => {
-            v.col_at("row", at, ui.Box { h: .Fixed(row.height), justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } }) { mut v =>
-                v.row("line", ui.Box { h: .Fixed(44.0), align: .Center }) { mut v =>
-                    v.text("kind", "${title(kind)} ($count)", text_style(mut v, 20.0, ui.FACE_SEMIBOLD, look.ink))
+            v.col_at("row", at, ui.Box { pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+                let any_moves = m.offers.any({ o => o.kind == kind && !o.stays })
+                let label = if any_moves { m.words.keep_all() } else { m.words.move_all() }
+                let name = "${m.words.kind(kind)} (${m.words.language.number(count)})"
+                let style = m.text(mut v, 20.0, ui.FACE_SEMIBOLD, look.ink)
+                let wide = m.width_of(mut v, label, link(look))
+                let fits = m.fits(mut v, name, 20.0, wide)
+                m.beside(mut v, "line", fits) { mut v =>
+                    v.text_box("kind", name, .Fill, .Hug, style)
                     v.describe_heading()
-                    v.space()
-                    let any_moves = m.offers.any({ o => o.kind == kind && !o.stays })
-                    v.button_box("all", if any_moves { "Keep all" } else { "Move all" }, .Hug, .Fixed(44.0), link_style(mut v, look), .All { kind, stays: any_moves })
+                    m.button(mut v, "all", label, .Hug, link(look), .All { kind, stays: any_moves })
                 }
-                if kind is .Copy { v.text_box("note", "The best one stays, unless you tap it too.", .Fill, .Hug, text_style(mut v, 15.0, ui.FACE_REGULAR, look.soft)) }
+                if kind is .Copy { v.text_box("note", m.words.best_stays(), .Fill, .Hug, m.text(mut v, 15.0, ui.FACE_REGULAR, look.soft)) }
             }
         },
-        .Place { folder } => m.place(mut v, at, folder, row.height),
+        .Place { folder } => m.place(mut v, at, folder),
         .Hint => {
-            v.col_at("row", at, ui.Box { h: .Fixed(row.height), pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                v.text_box("hint", "If Nextcloud's app uploads all of DCIM or Pictures, it uploads moved photos a second time. Google Photos and Immich don't.", .Fill, .Hug, text_style(mut v, 14.0, ui.FACE_REGULAR, look.soft))
+            v.col_at("row", at, ui.Box { pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 12.0 } }) { mut v =>
+                v.text_box("hint", m.words.uploads(), .Fill, .Hug, m.text(mut v, 14.0, ui.FACE_REGULAR, look.soft))
             }
         },
         .Photos { first, count, across } => {
@@ -616,12 +702,14 @@ priv fn Model.bar(m: Model, mut v: ui.View<Msg>) {
     let look = m.look()
     let style = v.style(ui.Style { bg: .Some(look.card), pad: ui.Insets { left: MARGIN, top: 12.0, right: MARGIN, bottom: m.edges.bottom + 12.0 } })
     v.col("bar", ui.Box { gap: 10.0, style }) { mut v =>
-        let status = m.status()
-        if !status.is_empty() { v.text_box("status", status, .Fill, .Hug, text_style(mut v, 15.0, ui.FACE_REGULAR, look.ink)) }
-        if m.access is .Chosen && !m.scanning && !m.busy {
-            v.text_box("part", "Spleen sees only the photos you chose, so it can miss clutter and undo less.", .Fill, .Hug, text_style(mut v, 15.0, ui.FACE_REGULAR, look.ink))
-            push_button(mut v, "allow", "Allow access to all photos", .Fill, look.line, look.ink, .Allow)
-        }
+        let is_part = m.access is .Chosen && !m.scanning && !m.busy
+        let say = m.text(mut v, 15.0, ui.FACE_REGULAR, look.ink)
+        let lines = [text.clone() for text in [m.status(), if is_part { m.words.part_access() } else { "" }] if !text.is_empty()]
+        // Large letters could push the buttons off the screen, so the text scrolls then.
+        if m.across() == 2 && !lines.is_empty() {
+            v.scroll("texts", ui.Box { h: .Hug, max_h: m.height * 0.25, gap: 10.0 }) { mut v => for i in 0..lines.len() { v.text_box("line$i", lines[i], .Fill, .Hug, say) } }
+        } else { for i in 0..lines.len() { v.text_box("line$i", lines[i], .Fill, .Hug, say) } }
+        if is_part { m.button(mut v, "allow", m.words.allow(), .Fill, push(look.line, look.ink), .Allow) }
         if m.picking { return }
         if m.scanning && m.photos > 0 {
             let width = m.width - 2.0 * MARGIN
@@ -630,15 +718,16 @@ priv fn Model.bar(m: Model, mut v: ui.View<Msg>) {
                 v.rect("done", ui.Box { w: .Fixed(width * m.read.to_f32() / m.photos.to_f32()), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(look.red), radius: 3.0 }) })
             }
         }
-        if m.access is .Denied { push_button(mut v, "allow", "Allow access to all photos", .Fill, colour(RED), colour(0xffffff), .Allow) }
+        if m.access is .Denied { m.button(mut v, "allow", m.words.allow(), .Fill, push(colour(RED), colour(0xffffff)), .Allow) }
         if !(m.access is .Unknown || m.access is .Denied) && !m.scanning && !m.busy && m.looked {
-            v.row("buttons", ui.Box { gap: GAP }) { mut v =>
-                if m.undo is .Some(last) { push_button(mut v, "undo", "Undo", .Hug, look.line, look.ink, .Undo) }
-                if m.approved() > 0 {
-                    push_button(mut v, "move", "Move ${count_of(m.approved())} to Clutter", .Fill, colour(RED), colour(0xffffff), .Move)
-                } else {
-                    push_button(mut v, "next", "Choose a folder", .Fill, colour(RED), colour(0xffffff), .Change)
-                }
+            let red = push(colour(RED), colour(0xffffff))
+            let quiet = push(look.line, look.ink)
+            let (key, label, msg) = if m.approved() > 0 { ("move", m.words.move_photos(m.approved()), Msg.Move) } else { ("next", m.words.choose_folder(), Msg.Change) }
+            let wide = if m.undo is .Some(_) { m.width_of(mut v, m.words.undo(), quiet) } else { 0.0 }
+            let fits = m.fits(mut v, label, red.size, 2.0 * red.side + wide)
+            m.beside(mut v, "buttons", fits) { mut v =>
+                if m.undo is .Some(_) { m.button(mut v, "undo", m.words.undo(), if fits { .Hug } else { .Fill }, quiet, .Undo) }
+                m.button(mut v, key, label, .Fill, red, msg)
             }
         }
     }
@@ -666,13 +755,20 @@ priv fn Model.large(m: Model, mut v: ui.View<Msg>, view: Viewer) {
     let style = v.style(ui.Style { bg: .Some(colour(0x0c0d0f)), overlay: true })
     v.col("large", ui.Box { h: .Fill, style, pad: ui.Insets { left: 0.0, top: m.edges.top, right: 0.0, bottom: m.edges.bottom } }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Close)
-        v.row("head", ui.Box { h: .Fixed(HEAD), align: .Center, justify: .Center, pad: ui.Insets.xy(MARGIN, 0.0) }) { mut v =>
-            let arrow = v.style(ui.Style { color: .Some(white), font: font(15.0, ui.FACE_SEMIBOLD), bg: .Some(grey), radius: 22.0, pad: ui.Insets.xy(4.0, 13.0), text_align: .Some(.Center) })
-            if view.at > 0 { v.button_box("before", "Previous", .Fixed(92.0), .Fixed(44.0), arrow, .Turn(-1)) } else { v.spacer("before", .Fixed(92.0), .Fixed(44.0)) }
+        let (previous, next, place) = (m.words.previous(), m.words.next(), m.words.place(view.at + 1, count))
+        let arrow = Button { size: 15.0, least: 44.0, side: 10.0, fill: grey, pressed: ui.Color.over_srgb(grey, white, 0.18), ink: white }
+        let side = std.num.max<f32>(92.0, std.num.max<f32>(m.width_of(mut v, previous, arrow), m.width_of(mut v, next, arrow)))
+        // At most a third of the screen, so that the place has room in the middle.
+        let side = std.num.min<f32>(side, (width - 2.0 * MARGIN) / 3.0)
+        let size = std.num.min<f32>(m.fitting(mut v, previous, 15.0, side - 2.0 * arrow.side), m.fitting(mut v, next, 15.0, side - 2.0 * arrow.side))
+        let high = m.head() - 16.0
+        let style = v.style(ui.Style { color: .Some(white), font: font(size, ui.FACE_SEMIBOLD), bg: .Some(grey), pressed_bg: .Some(arrow.pressed), radius: 22.0, pad: ui.Insets.xy(4.0, (high - 1.2 * size) / 2.0), text_align: .Some(.Center) })
+        v.row("head", ui.Box { h: .Fixed(m.head()), align: .Center, justify: .Center, pad: ui.Insets.xy(MARGIN, 0.0) }) { mut v =>
+            if view.at > 0 { v.button_box("before", previous, .Fixed(side), .Fixed(high), style, .Turn(-1)) } else { v.spacer("before", .Fixed(side), .Fixed(high)) }
             v.space()
-            v.text("place", "${view.at + 1} of $count", text_style(mut v, 16.0, ui.FACE_SEMIBOLD, white))
+            v.text("place", place, v.style(ui.Style { color: .Some(white), font: font(m.fitting(mut v, place, 16.0, width - 2.0 * (MARGIN + side + 4.0)), ui.FACE_SEMIBOLD) }))
             v.space()
-            if view.at + 1 < count { v.button_box("after", "Next", .Fixed(92.0), .Fixed(44.0), arrow, .Turn(1)) } else { v.spacer("after", .Fixed(92.0), .Fixed(44.0)) }
+            if view.at + 1 < count { v.button_box("after", next, .Fixed(side), .Fixed(high), style, .Turn(1)) } else { v.spacer("after", .Fixed(side), .Fixed(high)) }
         }
         let slide = view.pull + view.from * (view.lets_go.to_f32() - v.spring("slide", view.lets_go.to_f32(), ui.motion.SNAP))
         v.stack("stage", ui.Box { h: .Fixed(height), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
@@ -689,7 +785,7 @@ priv fn Model.large(m: Model, mut v: ui.View<Msg>, view: Viewer) {
                         placed(mut v, "photo$at", image, w * view.zoom, h * view.zoom, x + view.pan.x, view.pan.y)
                     }
                 } else if at == view.at && m.slots.get_cloned(m.wish(at, .Large)) is .Some(.Broken) {
-                    v.text("broken", "This photo cannot be shown.", text_style(mut v, 16.0, ui.FACE_REGULAR, white))
+                    v.text_box("broken", m.words.unreadable(), .Fill, .Hug, m.text(mut v, 16.0, ui.FACE_REGULAR, white))
                 }
             }
         }
@@ -704,17 +800,22 @@ priv fn Model.large(m: Model, mut v: ui.View<Msg>, view: Viewer) {
             if !(touch is .Down) && !view.is_held() { return .Pass }
             .Send(.Finger { touch, spot: Spot { x: e.x - e.rect.w / 2.0, y: e.y - e.rect.h / 2.0 }, now: e.time_ns })
         }
-        v.col("foot", ui.Box { h: .Fixed(FOOT), gap: 4.0, pad: ui.Insets.xy(MARGIN, 12.0) }) { mut v =>
-            let version = if o.kind is .Copy {
+        v.col("foot", ui.Box { min_h: FOOT, gap: 4.0, pad: ui.Insets.xy(MARGIN, 12.0) }) { mut v =>
+            let state = if o.stays { m.words.stays() } else { m.words.goes() }
+            if o.kind is .Copy {
                 let (first, end) = m.group(view.at)
-                if view.at == first { ". The best of ${end - first} versions." } else if end - first == 2 { ". A copy." } else { ". Copy ${view.at - first} of ${end - first - 1}." }
-            } else { "" }
-            v.text_box("state", "${if o.stays { "Stays" } else { "To Clutter" }}$version", .Fill, .Fixed(22.0), text_style(mut v, 16.0, ui.FACE_SEMIBOLD, if o.stays { white } else { colour(0xe0626c) }))
-            v.text_box("name", o.file.path, .Fill, .Fixed(18.0), text_style(mut v, 13.0, ui.FACE_REGULAR, colour(0xa3abb6)))
+                state = "$state. ${m.words.version(view.at - first, end - first)}"
+            }
+            v.text_box("state", state, .Fill, .Hug, m.text(mut v, 16.0, ui.FACE_SEMIBOLD, if o.stays { white } else { colour(0xe0626c) }))
+            v.text_box("name", o.file.path, .Fill, .Fixed(m.sized(13.0) * 1.4), m.text(mut v, 13.0, ui.FACE_REGULAR, colour(0xa3abb6)))
             v.spacer("air", .Fill, .Fixed(2.0))
-            v.row("buttons", ui.Box { gap: GAP }) { mut v =>
-                push_button(mut v, "close", "Close", .Hug, grey, white, .Close)
-                if o.stays { push_button(mut v, "flip", "Move to Clutter", .Fill, colour(RED), white, .Flip(view.at)) } else { push_button(mut v, "flip", "Let it stay", .Fill, colour(0x59606b), white, .Flip(view.at)) }
+            let (close, flip) = (m.words.close(), if o.stays { m.words.move_one() } else { m.words.keep_one() })
+            let red = push(if o.stays { colour(RED) } else { colour(0x59606b) }, white)
+            let wide = m.width_of(mut v, close, red)
+            let fits = m.fits(mut v, flip, red.size, 2.0 * red.side + wide)
+            m.beside(mut v, "buttons", fits) { mut v =>
+                m.button(mut v, "close", close, if fits { .Hug } else { .Fill }, push(grey, white), .Close)
+                m.button(mut v, "flip", flip, .Fill, red, .Flip(view.at))
             }
         }
     }

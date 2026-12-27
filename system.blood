@@ -44,6 +44,7 @@ pub shareable extern service Kernel {
     fn last_error() -> u32 = "GetLastError";
     fn console_programs(@ptr mut ids: [u32], most: u32) -> u32 = "GetConsoleProcessList";
     fn console_window() -> u64 = "GetConsoleWindow";
+    fn language() -> u16 = "GetUserDefaultUILanguage";
     fn program(module: u64, @ptr mut path: [u16], most: u32) -> u32 = "GetModuleFileNameW";
 }
 
@@ -188,6 +189,12 @@ pub fn has_own_window() -> bool needs { Kernel, std.sys.Stdio } {
     // A terminal's shell uses the same console.
     Kernel.console_programs(mut ids, 2) == 1 && Kernel.console_window() != 0
         && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) && std.sys.Stdio.is_tty(2)
+}
+
+/// The language that Windows shows its own texts in.
+pub fn language() -> spleen.language.Language needs { Kernel } {
+    // The lower ten bits are the language without its country, and 7 is German.
+    if std.os.target() is .Windows && Kernel.language() & 0x3FF == 7 { .German } else { .English }
 }
 
 /// The folder that this program's file is in.

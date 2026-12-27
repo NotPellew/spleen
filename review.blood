@@ -120,22 +120,23 @@ pub layer Session.Page(move folder: str, move earlier: spleen.drops.Drops, move 
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(_) { return refused() }
+        let language = language_of(req)
+        if http.unmatched_response(req) is .Some(_) { return refused(language) }
         let given: str = req.param(0) ?? ""
         let expected = if req.route_id() == OPEN { code } else { secret }
-        if !std.crypto.ct_eq(given, expected) { return refused() }
+        if !std.crypto.ct_eq(given, expected) { return refused(language) }
         private(match req.route_id() {
             OPEN => {
-                if !(req.method() is .Get) || opened.swap(true, .AcqRel) { return refused() }
+                if !(req.method() is .Get) || opened.swap(true, .AcqRel) { return refused(language) }
                 http.Response.empty(303).with_header("Location", "/$secret/")
             },
-            HTML => http.Response.text(200, spleen.page.HTML.clone()).with_content_type("text/html; charset=utf-8"),
+            HTML => http.Response.text(200, spleen.page.html(spleen.page.words(language))).with_content_type("text/html; charset=utf-8"),
             STYLE => http.Response.text(200, spleen.page.STYLE.clone()).with_content_type("text/css; charset=utf-8"),
-            SCRIPT => http.Response.text(200, spleen.page.SCRIPT.clone()).with_content_type("text/javascript; charset=utf-8"),
+            SCRIPT => http.Response.text(200, spleen.page.script(spleen.page.words(language))).with_content_type("text/javascript; charset=utf-8"),
             ICON => http.Response.text(200, spleen.page.ICON.clone()).with_content_type("image/svg+xml"),
             PHOTO | BETTER => {
-                let .Some(file) = asked_for(view, req.param(1) ?? "", req.param(2) ?? "", req.route_id() == BETTER) else { return refused() }
-                photo(folder, file)
+                let .Some(file) = asked_for(view, req.param(1) ?? "", req.param(2) ?? "", req.route_id() == BETTER) else { return refused(language) }
+                photo(folder, file, language)
             },
             FINISH => {
                 finished.store(true, .Release)
@@ -150,7 +151,12 @@ pub layer Session.Page(move folder: str, move earlier: spleen.drops.Drops, move 
     fn totals() -> Totals { Totals { moved: moved.load(.Acquire), put_back: put_back.load(.Acquire) } }
 }
 
-priv fn refused() -> http.Response { private(http.Response.text(404, "This link does not work. Run spleen review again.\n")) }
+/// The browser names the person's languages with every question, the most important one first.
+priv fn language_of(req: http.Request) -> spleen.language.Language { spleen.language.of_tag(req.header("accept-language") ?? "") }
+
+priv fn refused(language: spleen.language.Language) -> http.Response { private(refusal(404, language, .BadLink)) }
+
+priv fn refusal(status: u16, language: spleen.language.Language, why: spleen.page.Refusal) -> http.Response { http.Response.text(status, why.text(language)) }
 
 priv fn private(move r: http.Response) -> http.Response {
     r.with_header("Cache-Control", "no-store")
@@ -194,15 +200,15 @@ priv fn asked_for(view: std.sync.Mutex<View>, number: str, id: str, wants_better
 }
 
 /// The photo itself, if it is still the one on the page. The browser shrinks it and turns it the right way up.
-priv fn photo(folder: str, file: spleen.moves.Stamp) -> http.Response needs { std.sys.Fs } {
+priv fn photo(folder: str, file: spleen.moves.Stamp, language: spleen.language.Language) -> http.Response needs { std.sys.Fs } {
     let path = std.path.join(folder, file.path)
     let extension = std.path.extension(path) ?? ""
     let kind = if std.text.eq_fold(extension, "png") { "image/png" } else if std.text.eq_fold(extension, "webp") { "image/webp" } else { "image/jpeg" }
     try {
-        if !file.is(std.sys.Fs.lstat(path)?) { return refused() }
+        if !file.is(std.sys.Fs.lstat(path)?) { return refused(language) }
         http.Response.bytes(200, std.sys.Fs.read(path)?).with_content_type(kind)
     } catch {
-        std.sys.IoError { .. } => refused(),
+        std.sys.IoError { .. } => refused(language),
     }
 }
 
@@ -263,6 +269,7 @@ priv fn work(
     put_back: std.sync.Atomic<u64>,
     req: http.Request,
 ) -> http.Response needs { std.sys.Fs, std.sys.Env, spleen.system.Names } {
+    let language = language_of(req)
     try {
         match req.route_id() {
             STAY => {
@@ -284,14 +291,14 @@ priv fn work(
         }
     } catch {
         http.Answered { answer } => answer,
-        Refusal.Outdated | spleen.moves.Problem.NothingToUndo => http.Response.text(409, "The folder changed since this page was loaded, so nothing was done. Please look again."),
-        spleen.moves.Problem.Busy => http.Response.text(409, "Another Spleen is moving files in this folder. Please try again."),
-        spleen.moves.Problem.Damaged { record } => http.Response.text(500, "This record of an unfinished move is damaged: $record"),
-        spleen.moves.Problem.OtherFolder => http.Response.text(409, "These photos were moved in another folder that was here then: a different disk, or a copy from a backup took its place. Nothing was touched, and Undo works again once that folder is back."),
-        spleen.moves.Problem.Halfway { path } => http.Response.text(500, "The disk failed halfway, so some photos may have moved and others not: $path. Undo puts back what moved."),
-        std.sys.IoError { kind, path, .. } => http.Response.text(500, "$kind: $path"),
-        spleen.scan.Problem.NeverScanned => http.Response.text(409, "Scan this folder again first."),
-        spleen.scan.Problem.NotAFolder | spleen.scan.Problem.NoHome | spleen.scan.Problem.NoModel { .. } => http.Response.text(500, "The folder is gone."),
+        Refusal.Outdated | spleen.moves.Problem.NothingToUndo => refusal(409, language, .Outdated),
+        spleen.moves.Problem.Busy => refusal(409, language, .Busy),
+        spleen.moves.Problem.Damaged { record } => refusal(500, language, .Damaged { record }),
+        spleen.moves.Problem.OtherFolder => refusal(409, language, .OtherFolder),
+        spleen.moves.Problem.Halfway { path } => refusal(500, language, .Halfway { path }),
+        std.sys.IoError { kind, path, .. } => refusal(500, language, .File { kind: "$kind", path }),
+        spleen.scan.Problem.NeverScanned => refusal(409, language, .NeverScanned),
+        spleen.scan.Problem.NotAFolder | spleen.scan.Problem.NoHome | spleen.scan.Problem.NoModel { .. } => refusal(500, language, .NoFolder),
     }
 }
 
@@ -320,11 +327,11 @@ priv fn open_browser(move link: str) needs { std.sys.Process } fails { std.sys.I
 
 /// Opens the review page for `folder` in the browser and serves it until the page is finished or
 /// the program is interrupted.
-pub fn run(folder: str) -> Totals needs { std.sys.Stdio, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process }
+pub fn run(folder: str, words: spleen.window.Words) -> Totals needs { std.sys.Stdio, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process }
 fails { std.sys.IoError, std.os.Errno, http.RouteConflict, Problem, spleen.scan.Problem, spleen.moves.Problem } {
     let _ = spleen.scan.suggestions(folder)?
     let library = spleen.scan.library(folder)?
-    spleen.scan.recover(library)?
+    spleen.scan.recover(library, words)?
     let code = random_name()?
     let secret = random_name()?
     let signals = std.sys.Signals.open([.Int, .Term])?
@@ -332,7 +339,7 @@ fails { std.sys.IoError, std.os.Errno, http.RouteConflict, Problem, spleen.scan.
     let listener = http.listen_on(http.LOOPBACK, 0)?
     defer { std.sys.Net.close(move listener) ?? () }
     open_browser("http://127.0.0.1:${std.sys.Net.local_port(listener)?}/open/$code")?
-    std.sys.Stdio.eprintln("The review page is open in the browser. This command ends when Finish is pressed there.")
+    std.sys.Stdio.eprintln(words.page_open())
     let options = http.ServeOptions { tick_ms: .Some(200), drain_ms: 1000 }
     provide { Session.Page(library.root.clone(), spleen.scan.drops(folder)?, move code, move secret) } {
         http.serve_on_signals(listener, signals, options) { _ => if Session.is_finished() { .Stop } else { .Continue } }?

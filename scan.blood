@@ -240,11 +240,11 @@ pub fn model_file(beside: str) -> str needs { std.sys.Fs, std.sys.Env } fails { 
 
 /// Reads all photos of the library in `folder` that are new or have changed. `top` is as for `libraries`, and
 /// `beside` as for `model_file`.
-pub fn run(folder: str, top: str = "", beside: str = "") -> Report needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience }
+pub fn run(folder: str, top: str = "", beside: str = "", words: spleen.window.Words = spleen.window.Words {}) -> Report needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience }
 fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights, Stopped } {
     let (root, state) = places(folder)?
     let all = libraries(folder, top)?
-    for l in all { recover(l)? }
+    for l in all { recover(l, words)? }
     let known = remembered(state)?
     let names = walk(root)
     let photos: Vec<spleen.suggest.Seen> = []
@@ -345,16 +345,16 @@ pub fn library(folder: str) -> spleen.moves.Library needs { std.sys.Fs, std.sys.
 }
 
 /// Says what became of a move that was interrupted, if there was one.
-pub fn recover(l: spleen.moves.Library) needs { std.sys.Fs, spleen.system.Names, std.sys.Stdio } fails { std.sys.IoError, spleen.moves.Problem } {
+pub fn recover(l: spleen.moves.Library, words: spleen.window.Words) needs { std.sys.Fs, spleen.system.Names, std.sys.Stdio } fails { std.sys.IoError, spleen.moves.Problem } {
     let handled = l.recover()?
     if l.is_about_another()? {
-        std.sys.Stdio.eprintln("The last moves were in another folder that was at this path then. Undo works again once that folder is back.")
+        std.sys.Stdio.eprintln(words.other_folder_now())
     }
     if handled.is_empty() { return }
-    let moved = [h.path.clone() for h in handled if h.outcome.is_there()]
-    std.sys.Stdio.eprintln("The last move was interrupted: ${moved.len()} of ${handled.len()} photos are in ${spleen.moves.CLUTTER}. Undo puts them back.")
+    let moved = [h.path.clone() for h in handled if h.outcome.is_there()].len()
+    std.sys.Stdio.eprintln(words.interrupted(moved, handled.len()))
     for h in handled {
-        if h.outcome is .Unsure { std.sys.Stdio.eprintln("Edited or replaced meanwhile: ${std.path.OsPath.from_str(h.path).display_safe()}") }
+        if h.outcome is .Unsure { std.sys.Stdio.eprintln(words.unsure(std.path.OsPath.from_str(h.path).display_safe())) }
     }
 }
 

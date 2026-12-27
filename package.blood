@@ -10,7 +10,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "renameat2", "statfs", "CreateFileW", "FlushFileBuffers", "CloseHandle", "MoveFileExW", "RemoveDirectoryW", "FindFirstFileExW", "FindNextFileW", "FindClose",
-            "GetLastError", "GetConsoleProcessList", "GetConsoleWindow", "GetModuleFileNameW",
+            "GetLastError", "GetConsoleProcessList", "GetConsoleWindow", "GetModuleFileNameW", "GetUserDefaultUILanguage",
             // For dialog.blood.
             "@indirect", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CoTaskMemFree", "SHGetKnownFolderItem",
             "RtlMoveMemory", "lstrcpynW", "SetProcessDPIAware",

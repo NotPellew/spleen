@@ -46,6 +46,19 @@ fn paths(page: Shown) -> Vec<str> { [o.path.clone() for o in page.offers] }
 
 const ALL: [str; 4] = ["Screenshot_1.png", "Screenshot_2.png", "bill.jpg", "trip/best (1).jpg"]
 
+test "the page speaks the browser's language" {
+    provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.SimNames, std.sys.Env.Fixed(home()?) } {
+        std.sys.Fs.make_dir_all(FOLDER)?
+        provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
+            for (languages, finish, refusal) in [("de-AT,de;q=0.9,en;q=0.8", "Fertig", "Dieser Link"), ("en-US,de;q=0.5", "Finish", "This link"), ("fr", "Finish", "This link")] {
+                for (path, expected) in [("/secret/", "<button id=finish type=button>$finish<"), ("/secret/script.js", "\"finish\":\"$finish\""), ("/code/", refusal.clone())] {
+                    assert http.call_req(http.TestReq.get(path).header("accept-language", languages)).body_text()?.contains(expected)
+                }
+            }
+        }
+    }
+}
+
 test "the opening link works once and leads to the page" {
     provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.SimNames, std.sys.Env.Fixed(home()?) } {
         std.sys.Fs.make_dir_all(FOLDER)?

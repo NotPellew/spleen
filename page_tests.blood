@@ -1,0 +1,24 @@
+namespace spleen.page
+
+/// What stands between each `from` and the next character that is not a small letter or `_`.
+fn names_after(text: str, from: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = text.split(from)
+    for part in parts[1..parts.len()] {
+        let end: u64 = 0
+        while end < part.len() && (std.text.is_ascii_lower(part.byte(end)) || part.byte(end) == 95) { end += 1 }
+        out.push(part[0..end].clone())
+    }
+    move out
+}
+
+test "the script finds every text that it asks for, with the same gaps to fill in both languages" {
+    let (english, german) = (std.json.decode<std.Map<str, str>>(std.json.encode(words(.English)))?, std.json.decode<std.Map<str, str>>(std.json.encode(words(.German)))?)
+    let asked = names_after(SCRIPT, "words.")
+    assert asked.len() > 30
+    for name in asked {
+        let (one, other) = (names_after(english.get(name)?, "{"), names_after(german.get(name)?, "{"))
+        assert one.len() == other.len()
+        for gap in one { assert other.contains(gap) }
+    }
+}

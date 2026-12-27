@@ -29,6 +29,11 @@ class Placeholder(ctypes.Structure):
                 ("identity_length", wintypes.DWORD), ("flags", wintypes.DWORD), ("result", ctypes.c_long), ("usn", ctypes.c_int64)]
 
 
+def speaks_german() -> bool:
+    """Whether Windows shows its own texts in German."""
+    return ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 7
+
+
 def attributes(path: Path) -> int:
     return ctypes.windll.kernel32.GetFileAttributesW(str(path)) & 0xFFFFFFFF
 

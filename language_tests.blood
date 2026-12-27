@@ -1,0 +1,16 @@
+namespace spleen.language
+
+test "any German is German, and everything else is English" {
+    for tag in ["de", "de-AT", "DE_ch", "de,en;q=0.5"] { assert of_tag(tag) == .German }
+    for tag in ["", "en-US,de", "den", "nds-DE", "*"] { assert of_tag(tag) == .English }
+}
+
+test "one photo, many photos, and thousands of them" {
+    let counts: [(u64, str, str); 5] = [
+        (0, "0 photos", "0 Fotos"), (1, "1 photo", "1 Foto"), (999, "999 photos", "999 Fotos"), (12_400, "12,400 photos", "12.400 Fotos")
+        (1_000_000, "1,000,000 photos", "1.000.000 Fotos")
+    ]
+    for (n, english, german) in counts {
+        assert Language.English.photos(n) == english && Language.German.photos(n) == german
+    }
+}

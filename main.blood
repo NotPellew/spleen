@@ -108,27 +108,7 @@ priv struct Order {
     photos: Vec<str>
     json: bool
     dropped: bool
-}
-
-priv fn explain_scan(p: spleen.scan.Problem, folder: str) -> str {
-    match p {
-        .NotAFolder => "$folder is not a folder",
-        .NoHome => if std.os.target() is .Windows { "LOCALAPPDATA is not set" } else { "HOME is not set" },
-        .NoModel { path } => if std.os.target() is .Windows {
-            "the image model kinds-1.spleen is missing. If you started Spleen inside the zip file, unzip all of it first. Otherwise put the model beside spleen.exe, or here: ${path.replace("/", "\\")}"
-        } else { "the image model kinds-1.spleen is missing. Put it beside spleen, or here: $path" },
-        .NeverScanned => "scan it first: spleen scan $folder",
-    }
-}
-
-priv fn explain_moves(p: spleen.moves.Problem, folder: str) -> str {
-    match p {
-        .Busy => "another Spleen is moving files in $folder",
-        .Damaged { record } => "this record of an unfinished move is damaged: $record",
-        .NothingToUndo => "nothing to undo",
-        .OtherFolder => "these photos were moved in another folder that was at $folder then: a different disk, or a copy from a backup took its place. Nothing was touched, and undo works again once that folder is back",
-        .Halfway { path } => "the disk failed halfway, so some photos may have moved and others not: $path. Undo puts back what moved",
-    }
+    words: spleen.window.Words = spleen.window.Words {}
 }
 
 /// `text` without anything that could break a line or control a terminal.
@@ -143,7 +123,7 @@ fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.St
 
 fn scan(o: Order, beside: str) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
     try {
-        let report = spleen.scan.run(o.folder, "", beside)?
+        let report = spleen.scan.run(o.folder, "", beside, o.words)?
         let drops = spleen.scan.drops(o.folder)?
         let result = ScanResult {
             photos: report.photos, read: report.read, unreadable: report.unreadable.clone(), unsupported: report.unsupported
@@ -162,27 +142,27 @@ fn scan(o: Order, beside: str) -> u8 needs { std.sys.Fs, spleen.system.Names, st
             say(std.json.encode(result))?
             return 0
         }
-        say("${result.photos} photos, ${result.read} of them new or changed")?
-        if result.unsupported > 0 { say("${result.unsupported} skipped: HEIC, AVIF, TIFF and DNG are not supported yet")? }
-        for path in result.unreadable { say("cannot read: ${plain(path)}")? }
-        if result.unreachable > 0 { say("${result.unreachable} files or folders skipped: no access, or a name that is not valid text")? }
-        if result.only_online > 0 { say("${result.only_online} skipped: only in the cloud, or not certain to be on this computer. Looking at them could download them")? }
-        say("Screenshots: ${result.screenshots}\nPapers: ${result.papers}\nCopies: ${result.copies}")?
-        if result.dropped > 0 { say("Dropped before: ${result.dropped}")? }
+        say(o.words.seen(result.photos, result.read))?
+        if result.unsupported > 0 { say(o.words.unsupported(result.unsupported))? }
+        for path in result.unreadable { say(o.words.unreadable(plain(path)))? }
+        if result.unreachable > 0 { say(o.words.unreachable(result.unreachable))? }
+        if result.only_online > 0 { say(o.words.only_online(result.only_online))? }
+        say(o.words.found(result.screenshots, result.papers, result.copies))?
+        if result.dropped > 0 { say(o.words.dropped(result.dropped))? }
         0
     } catch {
-        std.sys.IoError { kind, path, .. } => complain("$kind: $path"),
-        spleen.scan.Stopped {} => complain("the scan was stopped"),
-        spleen.vision.BadWeights.WrongSize { .. } | spleen.vision.BadWeights.WrongFormat => complain("the image model is damaged"),
-        spleen.scan.Problem.NotAFolder => complain(explain_scan(.NotAFolder, o.folder)),
-        spleen.scan.Problem.NoHome => complain(explain_scan(.NoHome, o.folder)),
-        spleen.scan.Problem.NoModel { path } => complain(explain_scan(.NoModel(path), o.folder)),
-        spleen.scan.Problem.NeverScanned => complain(explain_scan(.NeverScanned, o.folder)),
-        spleen.moves.Problem.Busy => complain(explain_moves(.Busy, o.folder)),
-        spleen.moves.Problem.Damaged { record } => complain(explain_moves(.Damaged(record), o.folder)),
-        spleen.moves.Problem.NothingToUndo => complain(explain_moves(.NothingToUndo, o.folder)),
-        spleen.moves.Problem.OtherFolder => complain(explain_moves(.OtherFolder, o.folder)),
-        spleen.moves.Problem.Halfway { path } => complain(explain_moves(.Halfway(path), o.folder)),
+        std.sys.IoError { kind, path, .. } => complain(o.words.file("$kind", path)),
+        spleen.scan.Stopped {} => complain(o.words.stopped()),
+        spleen.vision.BadWeights.WrongSize { .. } | spleen.vision.BadWeights.WrongFormat => complain(o.words.bad_model()),
+        spleen.scan.Problem.NotAFolder => complain(o.words.scanning(.NotAFolder, o.folder)),
+        spleen.scan.Problem.NoHome => complain(o.words.scanning(.NoHome, o.folder)),
+        spleen.scan.Problem.NoModel { path } => complain(o.words.scanning(.NoModel(path), o.folder)),
+        spleen.scan.Problem.NeverScanned => complain(o.words.scanning(.NeverScanned, o.folder)),
+        spleen.moves.Problem.Busy => complain(o.words.moving(.Busy, o.folder)),
+        spleen.moves.Problem.Damaged { record } => complain(o.words.moving(.Damaged(record), o.folder)),
+        spleen.moves.Problem.NothingToUndo => complain(o.words.moving(.NothingToUndo, o.folder)),
+        spleen.moves.Problem.OtherFolder => complain(o.words.moving(.OtherFolder, o.folder)),
+        spleen.moves.Problem.Halfway { path } => complain(o.words.moving(.Halfway(path), o.folder)),
     }
 }
 
@@ -203,11 +183,11 @@ fn list(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
         }
         0
     } catch {
-        std.sys.IoError { kind, path, .. } => complain("$kind: $path"),
-        spleen.scan.Problem.NotAFolder => complain(explain_scan(.NotAFolder, o.folder)),
-        spleen.scan.Problem.NoHome => complain(explain_scan(.NoHome, o.folder)),
-        spleen.scan.Problem.NoModel { path } => complain(explain_scan(.NoModel(path), o.folder)),
-        spleen.scan.Problem.NeverScanned => complain(explain_scan(.NeverScanned, o.folder)),
+        std.sys.IoError { kind, path, .. } => complain(o.words.file("$kind", path)),
+        spleen.scan.Problem.NotAFolder => complain(o.words.scanning(.NotAFolder, o.folder)),
+        spleen.scan.Problem.NoHome => complain(o.words.scanning(.NoHome, o.folder)),
+        spleen.scan.Problem.NoModel { path } => complain(o.words.scanning(.NoModel(path), o.folder)),
+        spleen.scan.Problem.NeverScanned => complain(o.words.scanning(.NeverScanned, o.folder)),
     }
 }
 
@@ -230,38 +210,38 @@ fn drop(o: Order, dropped: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.
         say(if o.json { std.json.encode(DropResult { changed }) } else if dropped { "$changed dropped" } else { "$changed suggested again" })?
         0
     } catch {
-        std.sys.IoError { kind, path, .. } => complain("$kind: $path"),
-        spleen.scan.Problem.NotAFolder => complain(explain_scan(.NotAFolder, o.folder)),
-        spleen.scan.Problem.NoHome => complain(explain_scan(.NoHome, o.folder)),
-        spleen.scan.Problem.NoModel { path } => complain(explain_scan(.NoModel(path), o.folder)),
-        spleen.scan.Problem.NeverScanned => complain(explain_scan(.NeverScanned, o.folder)),
+        std.sys.IoError { kind, path, .. } => complain(o.words.file("$kind", path)),
+        spleen.scan.Problem.NotAFolder => complain(o.words.scanning(.NotAFolder, o.folder)),
+        spleen.scan.Problem.NoHome => complain(o.words.scanning(.NoHome, o.folder)),
+        spleen.scan.Problem.NoModel { path } => complain(o.words.scanning(.NoModel(path), o.folder)),
+        spleen.scan.Problem.NeverScanned => complain(o.words.scanning(.NeverScanned, o.folder)),
     }
 }
 
 fn review(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio } {
     try {
-        let totals = spleen.review.run(o.folder)?
-        say(if o.json { std.json.encode(totals) } else { "${totals.moved} photos moved to ${spleen.moves.CLUTTER}, ${totals.put_back} put back" })?
+        let totals = spleen.review.run(o.folder, o.words)?
+        say(if o.json { std.json.encode(totals) } else { o.words.totals(totals.moved, totals.put_back) })?
         0
     } catch {
-        std.sys.IoError { kind, path, .. } => complain("$kind: $path"),
-        spleen.review.Problem.NoBrowser => complain(if std.os.target() is .Windows { "cannot open a browser" } else { "cannot open a browser: xdg-open is missing" }),
-        std.os.Errno { .. } => complain("the system gave no random numbers"),
+        std.sys.IoError { kind, path, .. } => complain(o.words.file("$kind", path)),
+        spleen.review.Problem.NoBrowser => complain(o.words.no_browser()),
+        std.os.Errno { .. } => complain(o.words.no_random()),
         http.RouteConflict.Duplicate { .. }
         | http.RouteConflict.AmbiguousParam { .. }
         | http.RouteConflict.AmbiguousAffix { .. }
         | http.RouteConflict.DuplicateRouteId { .. }
         | http.RouteConflict.InvalidPattern { .. }
-        | http.RouteConflict.BacktrackLimitExceeded { .. } => complain("the review page is broken"),
-        spleen.scan.Problem.NotAFolder => complain(explain_scan(.NotAFolder, o.folder)),
-        spleen.scan.Problem.NoHome => complain(explain_scan(.NoHome, o.folder)),
-        spleen.scan.Problem.NoModel { path } => complain(explain_scan(.NoModel(path), o.folder)),
-        spleen.scan.Problem.NeverScanned => complain(explain_scan(.NeverScanned, o.folder)),
-        spleen.moves.Problem.Busy => complain(explain_moves(.Busy, o.folder)),
-        spleen.moves.Problem.Damaged { record } => complain(explain_moves(.Damaged(record), o.folder)),
-        spleen.moves.Problem.NothingToUndo => complain(explain_moves(.NothingToUndo, o.folder)),
-        spleen.moves.Problem.OtherFolder => complain(explain_moves(.OtherFolder, o.folder)),
-        spleen.moves.Problem.Halfway { path } => complain(explain_moves(.Halfway(path), o.folder)),
+        | http.RouteConflict.BacktrackLimitExceeded { .. } => complain(o.words.bad_page()),
+        spleen.scan.Problem.NotAFolder => complain(o.words.scanning(.NotAFolder, o.folder)),
+        spleen.scan.Problem.NoHome => complain(o.words.scanning(.NoHome, o.folder)),
+        spleen.scan.Problem.NoModel { path } => complain(o.words.scanning(.NoModel(path), o.folder)),
+        spleen.scan.Problem.NeverScanned => complain(o.words.scanning(.NeverScanned, o.folder)),
+        spleen.moves.Problem.Busy => complain(o.words.moving(.Busy, o.folder)),
+        spleen.moves.Problem.Damaged { record } => complain(o.words.moving(.Damaged(record), o.folder)),
+        spleen.moves.Problem.NothingToUndo => complain(o.words.moving(.NothingToUndo, o.folder)),
+        spleen.moves.Problem.OtherFolder => complain(o.words.moving(.OtherFolder, o.folder)),
+        spleen.moves.Problem.Halfway { path } => complain(o.words.moving(.Halfway(path), o.folder)),
     }
 }
 
@@ -291,16 +271,16 @@ fn undo(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, st
         }
         if result.left.any({ l => !(l.why is .Missing) }) { 1 } else { 0 }
     } catch {
-        std.sys.IoError { kind, path, .. } => complain("$kind: $path"),
-        spleen.scan.Problem.NotAFolder => complain(explain_scan(.NotAFolder, o.folder)),
-        spleen.scan.Problem.NoHome => complain(explain_scan(.NoHome, o.folder)),
-        spleen.scan.Problem.NoModel { path } => complain(explain_scan(.NoModel(path), o.folder)),
-        spleen.scan.Problem.NeverScanned => complain(explain_scan(.NeverScanned, o.folder)),
-        spleen.moves.Problem.Busy => complain(explain_moves(.Busy, o.folder)),
-        spleen.moves.Problem.Damaged { record } => complain(explain_moves(.Damaged(record), o.folder)),
-        spleen.moves.Problem.NothingToUndo => complain(explain_moves(.NothingToUndo, o.folder)),
-        spleen.moves.Problem.OtherFolder => complain(explain_moves(.OtherFolder, o.folder)),
-        spleen.moves.Problem.Halfway { path } => complain(explain_moves(.Halfway(path), o.folder)),
+        std.sys.IoError { kind, path, .. } => complain(o.words.file("$kind", path)),
+        spleen.scan.Problem.NotAFolder => complain(o.words.scanning(.NotAFolder, o.folder)),
+        spleen.scan.Problem.NoHome => complain(o.words.scanning(.NoHome, o.folder)),
+        spleen.scan.Problem.NoModel { path } => complain(o.words.scanning(.NoModel(path), o.folder)),
+        spleen.scan.Problem.NeverScanned => complain(o.words.scanning(.NeverScanned, o.folder)),
+        spleen.moves.Problem.Busy => complain(o.words.moving(.Busy, o.folder)),
+        spleen.moves.Problem.Damaged { record } => complain(o.words.moving(.Damaged(record), o.folder)),
+        spleen.moves.Problem.NothingToUndo => complain(o.words.moving(.NothingToUndo, o.folder)),
+        spleen.moves.Problem.OtherFolder => complain(o.words.moving(.OtherFolder, o.folder)),
+        spleen.moves.Problem.Halfway { path } => complain(o.words.moving(.Halfway(path), o.folder)),
     }
 }
 
@@ -315,42 +295,42 @@ fn has_work(folder: str) -> bool needs { std.sys.Fs, spleen.system.Names, std.sy
 
 /// Asks for a folder, looks through it and opens the review. Whether all of that worked and the person finished; if
 /// not, the window says why.
-fn tidy(beside: str) -> bool needs { spleen.dialog.Dialog, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
+fn tidy(beside: str, words: spleen.window.Words) -> bool needs { spleen.dialog.Dialog, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
     if (try spleen.scan.model_file(beside)) is .Err(problem) {
-        let _ = complain(explain_scan(problem, ""))
+        let _ = complain(words.scanning(problem, ""))
         return false
     }
-    std.sys.Stdio.eprintln("Please choose the folder with your photos in the other window.")
-    let folder = match (try spleen.dialog.Dialog.choose()) {
+    std.sys.Stdio.eprintln(words.choose())
+    let folder = match (try spleen.dialog.Dialog.choose(words.title())) {
         .Ok(.Some(folder)) => folder,
         .Ok(.None) => {
-            std.sys.Stdio.eprintln("No folder was chosen.")
+            std.sys.Stdio.eprintln(words.no_choice())
             return false
         },
         .Err(_) => {
-            let _ = complain("Windows did not show its window for choosing a folder")
+            let _ = complain(words.no_dialog())
             return false
         },
     }
-    std.sys.Stdio.eprintln("\nLooking through ${plain(folder)}\nThe first time, 1,000 photos take about 30 seconds. Nothing is moved yet.")
-    let order = Order { command: "", folder, photos: [], json: false, dropped: false }
+    std.sys.Stdio.eprintln("\n${words.looking(plain(folder))}")
+    let order = Order { command: "", folder, photos: [], json: false, dropped: false, words }
     if scan(order, beside) != 0 { return false }
     // If this fails, the review will, too, and say why.
     if !((try has_work(order.folder)).ok() ?? true) {
-        std.sys.Stdio.eprintln("\nThere is nothing to tidy in this folder. If your photos are somewhere else, choose that folder.")
+        std.sys.Stdio.eprintln("\n${words.tidy()}")
         return false
     }
-    std.sys.Stdio.eprintln("\nNext, look at the suggestions in your browser. Photos move only when you press Move there, and you can undo it.\nTo end Spleen, press Finish there or close this window.")
+    std.sys.Stdio.eprintln("\n${words.next()}")
     review(order) == 0
 }
 
 /// What a double-click does. Every problem stays on the screen until the person presses Enter or closes the window.
-fn guide(beside: str) -> u8 needs { spleen.dialog.Dialog, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
-    std.sys.Stdio.eprintln("Spleen finds screenshots, papers and copies among your photos.\n")
+fn guide(beside: str, words: spleen.window.Words) -> u8 needs { spleen.dialog.Dialog, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
+    std.sys.Stdio.eprintln("${words.purpose()}\n")
     let typed = std.bytes.Bytes.new()
     loop {
-        if tidy(beside) { return 0 }
-        std.sys.Stdio.eprintln("\nPress Enter to try again, or close this window to end Spleen.")
+        if tidy(beside, words) { return 0 }
+        std.sys.Stdio.eprintln("\n${words.again()}")
         if ((try std.sys.Stdio.read_in(mut typed)).ok() ?? 0) == 0 { return 1 }
     }
 }
@@ -400,7 +380,7 @@ pub fn main() -> u8 {
         if args.is_empty() && spleen.system.has_own_window() {
             // For the dialog's functions, which are called by their addresses. Nothing else here needs it.
             return provide { std.Unsafe } {
-                provide { spleen.dialog.Shell } { provide { spleen.dialog.OfWindows, std.tasks.PoolTasks, spleen.scan.Endless } { guide(beside) } }
+                provide { spleen.dialog.Shell } { provide { spleen.dialog.OfWindows, std.tasks.PoolTasks, spleen.scan.Endless } { guide(beside, spleen.window.Words { language: spleen.system.language() }) } }
             }
         }
         if asks_for_help(args) {

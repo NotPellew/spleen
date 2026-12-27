@@ -1,9 +1,10 @@
 /// The review page's own files. They are written without double quotes, backslashes and dollar signs, so
-/// that they need no escaping here.
+/// that they need no escaping here. What the page says is in `page_texts.blood`.
 namespace spleen.page
 
-pub const HTML: str = "<!doctype html>
-<html lang=en>
+pub fn html(w: Words) -> str {
+    "<!doctype html>
+<html lang=${w.language}>
 <meta charset=utf-8>
 <meta name=viewport content='width=device-width'>
 <title>Spleen</title>
@@ -13,18 +14,19 @@ pub const HTML: str = "<!doctype html>
 <header>
 <h1>Spleen</h1>
 <p id=folder></p>
-<p><strong>Photos marked red go to a folder named Clutter when you press Move.</strong> Click a photo to change that. One that you let stay will not be suggested again. Nothing is deleted, and you can undo a move.</p>
+<p><strong>${w.plan}</strong> ${w.help}</p>
 <p id=hidden></p>
 </header>
 <main></main>
 <footer>
-<p id=status role=status>Loading</p>
+<p id=status role=status>${w.loading}</p>
 <button id=undo type=button hidden></button>
 <button id=move type=button hidden></button>
-<button id=finish type=button>Finish</button>
+<button id=finish type=button>${w.finish}</button>
 </footer>
-<dialog aria-label='Larger view'><form method=dialog><button>Close</button></form><div id=large></div></dialog>
+<dialog aria-label='${w.larger_view}'><form method=dialog><button>${w.close}</button></form><div id=large></div></dialog>
 "
+}
 
 pub const ICON: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path fill='#a3202c' d='M10 3c9-2 17 4 17 13 0 8-6 13-13 13-4 0-5-3-3-6 3-4 3-6 0-9-4-4-5-10-1-11z'/></svg>
 "
@@ -59,19 +61,17 @@ dialog[open]{display:flex;flex-direction:column;gap:8px}
 @media(max-width:480px){.pair{grid-column:auto}}
 "
 
-pub const SCRIPT: str = "'use strict';
-const kinds = {
-  Screenshot: ['Screenshots', ''],
-  Paper: ['Papers and receipts', ''],
-  Copy: ['Copies', 'The best one of each group stays, unless you click it too.'],
+/// All that the browser runs. `words` comes first, so that the texts of both languages stay out of the script.
+pub fn script(w: Words) -> str { "'use strict';\nconst words = ${std.json.encode(w)};\n$SCRIPT" }
+
+const SCRIPT: str = "const kinds = {
+  Screenshot: [words.screenshots, ''],
+  Paper: [words.papers, ''],
+  Copy: [words.copies, words.copies_help],
 };
-const reasons = {
-  Changed: 'changed since this page showed it',
-  Missing: 'no longer there',
-  Taken: 'another file has that name now',
-  Unsupported: 'this disk cannot move files safely',
-  Refused: 'the disk does not allow it, or another program has it open',
-};
+const reasons = { Changed: words.changed, Missing: words.missing, Taken: words.taken, Unsupported: words.unsupported, Refused: words.refused };
+// Puts the values in the places that a text leaves open for them.
+const fill = (text, values) => text.replace(/{([a-z]+)}/g, (whole, name) => values[name]);
 const at = id => document.getElementById(id);
 let shown = { view: 0, offers: [], hidden: 0, undo: null };
 // The best versions that shall go too, by path. Nothing but a click on one puts it here.
@@ -82,12 +82,12 @@ const el = (tag, set = {}, ...inside) => {
   node.append(...inside);
   return node;
 };
-const count = n => n === 1 ? '1 photo' : n + ' photos';
+const count = n => n === 1 ? words.one_photo : fill(words.photos, { n: n.toLocaleString(words.language) });
 
 async function ask(path, body) {
   const options = body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) };
   let reply;
-  try { reply = await fetch(path, options); } catch { throw new Error('Spleen is not running any more. Start spleen review again.'); }
+  try { reply = await fetch(path, options); } catch { throw new Error(words.not_running); }
   if (!reply.ok) throw new Error(await reply.text());
   return reply.status === 204 ? null : reply.json();
 }
@@ -109,8 +109,8 @@ function picture(offer, stays) {
 
 function enlarge(offer) {
   const figure = (path, stays, note) => el('figure', {},
-    el('img', { src: source(offer, stays), alt: path }), el('figcaption', { className: 'name', textContent: note + path }));
-  at('large').replaceChildren(...(offer.copy_of ? [figure(offer.copy_of, true, 'The best: ')] : []), figure(offer.path, false, offer.copy_of ? 'The copy: ' : ''));
+    el('img', { src: source(offer, stays), alt: path }), el('figcaption', { className: 'name', textContent: fill(note, { path }) }));
+  at('large').replaceChildren(...(offer.copy_of ? [figure(offer.copy_of, true, words.the_best)] : []), figure(offer.path, false, offer.copy_of ? words.the_copy : '{path}'));
   document.querySelector('dialog').showModal();
 }
 
@@ -123,7 +123,7 @@ function card(offer, isBest) {
   frame.setAttribute('aria-label', path);
   const draw = () => {
     frame.setAttribute('aria-pressed', goes());
-    badge.textContent = goes() ? 'To Clutter' : isBest ? 'Best, stays' : 'Stays';
+    badge.textContent = goes() ? words.goes : isBest ? words.best_stays : words.stays;
   };
   frame.onclick = () => {
     if (!isBest) return decide([{ offer, draw }], !offer.stays);
@@ -132,7 +132,7 @@ function card(offer, isBest) {
     total();
   };
   draw();
-  const larger = el('button', { className: 'view', type: 'button', textContent: 'Larger', onclick: () => enlarge(offer) });
+  const larger = el('button', { className: 'view', type: 'button', textContent: words.larger, onclick: () => enlarge(offer) });
   return { offer, draw, node: el('div', { className: 'card' }, frame, el('span', { className: 'name', textContent: path }), larger) };
 }
 
@@ -167,7 +167,7 @@ function total() {
   const n = chosen().length + going.size;
   at('move').hidden = shown.offers.length === 0;
   at('move').disabled = n === 0;
-  at('move').textContent = 'Move ' + count(n) + ' to Clutter';
+  at('move').textContent = fill(words.move_photos, { photos: count(n) });
 }
 
 async function load() {
@@ -183,14 +183,14 @@ async function load() {
       if (stays) for (const { offer, draw } of bests) { going.delete(offer.copy_of); draw(); }
       decide(cards, stays);
     } });
-    return [el('section', {}, el('h2', { textContent: title + ' (' + cards.length + ')' }), el('p', { textContent: help }),
-      all('Move all', false), all('Let all stay', true), el('div', { className: 'grid' }, ...nodes))];
+    return [el('section', {}, el('h2', { textContent: title + ' (' + cards.length.toLocaleString(words.language) + ')' }), el('p', { textContent: help }),
+      all(words.move_all, false), all(words.keep_all, true), el('div', { className: 'grid' }, ...nodes))];
   }));
   total();
-  at('hidden').textContent = shown.hidden ? count(shown.hidden) + ' not shown, because the suggestion was dropped before. To see which: spleen list --dropped' : '';
+  at('hidden').textContent = shown.hidden ? fill(words.hidden, { photos: count(shown.hidden) }) : '';
   at('undo').hidden = !shown.undo;
-  if (shown.undo) at('undo').textContent = shown.undo.files ? 'Undo: put ' + count(shown.undo.files) + ' back' : 'Undo: nothing of the last move is left in Clutter';
-  return shown.offers.length ? '' : 'No suggestions left.';
+  if (shown.undo) at('undo').textContent = shown.undo.files ? fill(words.undo, { photos: count(shown.undo.files) }) : words.undo_nothing;
+  return shown.offers.length ? '' : words.none_left;
 }
 
 // Runs one step with all buttons off, and then shows what is true now, whether it worked or not.
@@ -202,19 +202,19 @@ async function step(work) {
   at('undo').disabled = at('finish').disabled = false;
 }
 
-const report = (verb, { moved, left, unsure }) => {
+const report = (said, { moved, left, unsure }) => {
   // People delete what is in Clutter, so that can be many.
-  const gone = verb === 'Put back' ? left.filter(({ why }) => why === 'Missing') : [];
+  const gone = said === words.put_back ? left.filter(({ why }) => why === 'Missing') : [];
   left = left.filter(one => !gone.includes(one));
-  return verb + ' ' + count(moved) + '.' + (gone.length ? ' No longer in Clutter: ' + count(gone.length) + '.' : '') + left.map(({ path, why }) => String.fromCharCode(10) + 'Left alone: ' + path + ', ' + reasons[why]).join('') +
-  unsure.map(path => String.fromCharCode(10) + 'Edited or replaced meanwhile: ' + path).join('');
+  const first = fill(said, { photos: count(moved) }) + (gone.length ? ' ' + fill(words.no_longer, { photos: count(gone.length) }) : '');
+  return [first, ...left.map(({ path, why }) => fill(words.left_alone, { path, why: reasons[why] })), ...unsure.map(path => fill(words.unsure, { path }))].join(String.fromCharCode(10));
 };
-at('move').onclick = () => step(async () => report('Moved', await ask('move', { view: shown.view, photos: chosen().map(offer => offer.id),
+at('move').onclick = () => step(async () => report(words.moved, await ask('move', { view: shown.view, photos: chosen().map(offer => offer.id),
   better: [...going].map(path => shown.offers.find(offer => offer.copy_of === path).id) })));
-at('undo').onclick = () => step(async () => report('Put back', await ask('undo', { batch: shown.undo.batch })));
+at('undo').onclick = () => step(async () => report(words.put_back, await ask('undo', { batch: shown.undo.batch })));
 at('finish').onclick = async () => {
   try { await ask('finish', null); } catch (problem) { at('status').textContent = problem.message; return; }
-  document.body.replaceChildren(el('h1', { textContent: 'Finished' }), el('p', { textContent: 'You can close this tab.' }));
+  document.body.replaceChildren(el('h1', { textContent: words.finished }), el('p', { textContent: words.close_tab }));
 };
 step(async () => '');
 "

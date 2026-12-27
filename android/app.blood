@@ -20,8 +20,10 @@ priv fn App.hear(mut a: App, handle: u64, code: i32, data: [u8]) needs { ui.Wind
         CHOSEN => a.model.start(std.text.from_utf8_lossy(data)),
         FOLDERS => if std.hot.try_box_into_inner<Vec<spleen.scan.Folder>>(number(data)) is .Some(folders) { a.model.offer_folders(move folders) },
         NIGHT => a.model.night = is_on,
+        LANGUAGE => a.model.words = spleen.phone.Words { language: spleen.language.of_tag(std.text.from_utf8_lossy(data)) },
         PROBLEM => {
-            a.model.trouble(std.text.from_utf8_lossy(data))
+            let place = if data.len() > 0 { data[0].to_u64() } else { 0 }
+            if place < spleen.phone.TROUBLES.len() { a.model.trouble(spleen.phone.TROUBLES[place]) }
         },
         LOOKED => if std.hot.try_box_into_inner<spleen.phone.Looked>(number(data)) is .Some(news) { a.model.update(move news) },
         SETTLED => if std.hot.try_box_into_inner<spleen.phone.Settled>(number(data)) is .Some(settled) { a.model.report(settled) },
@@ -74,6 +76,11 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, t_ns: u64, reduc
                 app.model.arrange()
                 app.surface.inner.window.invalidate()
             },
+            ui.android.EV_TEXT_SCALE => {
+                app.model.curve = data.to_vec()
+                app.model.arrange()
+                app.surface.inner.window.invalidate()
+            },
             ui.android.EV_PINCH => {
                 let moved = data.len() == 8
                 let dx = if moved { std.bytes.load_i32_le(data, 0).to_f32() / 16.0 } else { 0.0 }
@@ -99,6 +106,10 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, t_ns: u64, reduc
         for request in move std.mem.take(mut app.model.requests) { forward(app.model.folder, move request) }
         if kind == ui.engine.EV_TICK {
             app.surface.frame(app.model, handle)
+            // Text got another height than the rows were laid out for.
+            let heights: Vec<(u64, f32)> = []
+            for (key, id) in app.model.texts() { if app.surface.inner.window.rect_of(id) is .Some(drawn) { heights.push((key, drawn.h)) } }
+            if app.model.measured(heights) { app.surface.inner.window.invalidate() }
             if app.has_reader { app.readable = app.surface.project_reader([]) }
         }
     }

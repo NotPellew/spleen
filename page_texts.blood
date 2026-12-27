@@ -1,0 +1,168 @@
+/// Everything the review page says, in both languages. The script gets the `Words` as JSON.
+namespace spleen.page
+
+/// {photos}, {path} and {why} stand for what the script puts there.
+@derive(std.Json)
+pub struct Words {
+    language: str
+    // What the page says from the start.
+    plan: str
+    help: str
+    loading: str
+    finish: str
+    larger_view: str
+    close: str
+    // The photos.
+    one_photo: str
+    /// Here, {n} is their number.
+    photos: str
+    screenshots: str
+    papers: str
+    copies: str
+    copies_help: str
+    move_all: str
+    keep_all: str
+    goes: str
+    stays: str
+    best_stays: str
+    larger: str
+    the_best: str
+    the_copy: str
+    hidden: str
+    none_left: str
+    // The buttons below, and what became of it.
+    move_photos: str
+    undo: str
+    undo_nothing: str
+    moved: str
+    put_back: str
+    no_longer: str
+    left_alone: str
+    unsure: str
+    changed: str
+    missing: str
+    taken: str
+    unsupported: str
+    refused: str
+    not_running: str
+    finished: str
+    close_tab: str
+}
+
+pub fn words(l: spleen.language.Language) -> Words {
+    match l {
+        .English => Words {
+            language: "en"
+            plan: "Photos marked red go to a folder named Clutter when you press Move."
+            help: "Click a photo to change that. One that you let stay will not be suggested again. Nothing is deleted, and you can undo a move."
+            loading: "Loading"
+            finish: "Finish"
+            larger_view: "Larger view"
+            close: "Close"
+            one_photo: "1 photo"
+            photos: "{n} photos"
+            screenshots: "Screenshots"
+            papers: "Papers and receipts"
+            copies: "Copies"
+            copies_help: "The best one of each group stays, unless you click it too."
+            move_all: "Move all"
+            keep_all: "Let all stay"
+            goes: "To Clutter"
+            stays: "Stays"
+            best_stays: "Best, stays"
+            larger: "Larger"
+            the_best: "The best: {path}"
+            the_copy: "The copy: {path}"
+            hidden: "{photos} not shown, because the suggestion was dropped before. To see which: spleen list --dropped"
+            none_left: "No suggestions left."
+            move_photos: "Move {photos} to Clutter"
+            undo: "Undo: put {photos} back"
+            undo_nothing: "Undo: nothing of the last move is left in Clutter"
+            moved: "Moved {photos}."
+            put_back: "Put back {photos}."
+            no_longer: "No longer in Clutter: {photos}."
+            left_alone: "Left alone: {path}, {why}"
+            unsure: "Edited or replaced meanwhile: {path}"
+            changed: "changed since this page showed it"
+            missing: "no longer there"
+            taken: "another file has that name now"
+            unsupported: "this disk cannot move files safely"
+            refused: "the disk does not allow it, or another program has it open"
+            not_running: "Spleen is not running any more. Start it again."
+            finished: "Finished"
+            close_tab: "You can close this tab."
+        },
+        .German => Words {
+            language: "de"
+            plan: "Rot markierte Fotos kommen in den Ordner Clutter, wenn du auf Verschieben klickst."
+            help: "Klick auf ein Foto, um das zu ändern. Was du behältst, schlägt Spleen nicht noch mal vor. Gelöscht wird nichts, und du kannst alles rückgängig machen."
+            loading: "Moment"
+            finish: "Fertig"
+            larger_view: "Große Ansicht"
+            close: "Schließen"
+            one_photo: "1 Foto"
+            photos: "{n} Fotos"
+            screenshots: "Screenshots"
+            papers: "Belege"
+            copies: "Kopien"
+            copies_help: "Das beste jeder Gruppe bleibt, außer du klickst es auch an."
+            move_all: "Alle verschieben"
+            keep_all: "Alle behalten"
+            goes: "Nach Clutter"
+            stays: "Bleibt"
+            best_stays: "Bestes, bleibt"
+            larger: "Größer"
+            the_best: "Das beste: {path}"
+            the_copy: "Die Kopie: {path}"
+            hidden: "{photos} nicht angezeigt, weil der Vorschlag schon abgelehnt wurde. Welche das sind, zeigt: spleen list --dropped"
+            none_left: "Keine Vorschläge mehr."
+            move_photos: "{photos} nach Clutter verschieben"
+            undo: "Rückgängig: {photos} zurücklegen"
+            undo_nothing: "Rückgängig: Vom letzten Mal ist nichts mehr in Clutter"
+            moved: "{photos} verschoben."
+            put_back: "{photos} zurückgelegt."
+            no_longer: "Nicht mehr in Clutter: {photos}."
+            left_alone: "Nicht angerührt: {path}, {why}"
+            unsure: "Inzwischen bearbeitet oder ersetzt: {path}"
+            changed: "hat sich geändert, seit es hier zu sehen ist"
+            missing: "ist nicht mehr da"
+            taken: "eine andere Datei heißt jetzt so"
+            unsupported: "dieses Laufwerk kann Dateien nicht sicher verschieben"
+            refused: "das Laufwerk erlaubt es nicht, oder ein anderes Programm hat es offen"
+            not_running: "Spleen läuft nicht mehr. Starte es noch mal."
+            finished: "Fertig"
+            close_tab: "Du kannst diesen Tab schließen."
+        },
+    }
+}
+
+/// Why the page's order or question was turned down.
+pub enum Refusal {
+    BadLink
+    Outdated
+    Busy
+    Damaged { record: str }
+    OtherFolder
+    Halfway { path: str }
+    /// `kind` is Blood's own name for the fault.
+    File { kind: str, path: str }
+    NeverScanned
+    NoFolder
+}
+
+pub fn Refusal.text(r: Refusal, l: spleen.language.Language) -> str {
+    match r {
+        .BadLink => l.say("This link does not work. Start Spleen again.", "Dieser Link funktioniert nicht. Starte Spleen noch mal."),
+        .Outdated => l.say("The folder changed since this page was loaded, so nothing was done. Please look again.", "Der Ordner hat sich geändert, seit diese Seite geladen wurde. Deshalb ist nichts passiert. Schau noch mal drüber."),
+        .Busy => l.say("Another Spleen is moving files in this folder. Please try again.", "Ein anderes Spleen verschiebt gerade Dateien in diesem Ordner. Versuch es gleich noch mal."),
+        .Damaged { record } => l.say("This record of an unfinished move is damaged: $record", "Diese Notiz zu einem abgebrochenen Verschieben ist beschädigt: $record"),
+        .OtherFolder => l.say(
+            "These photos were moved in another folder that was here then: a different disk, or a copy from a backup took its place. Nothing was touched, and Undo works again once that folder is back.",
+            "Diese Fotos wurden in einem anderen Ordner verschoben, der damals hier war. Jetzt ist hier ein anderes Laufwerk oder eine Kopie aus einem Backup. Nichts wurde angerührt, und Rückgängig geht wieder, sobald der alte Ordner zurück ist."
+        ),
+        .Halfway { path } => l.say("The disk failed halfway, so some photos may have moved and others not: $path. Undo puts back what moved.", "Das Laufwerk hat mittendrin gestreikt. Vielleicht sind manche Fotos verschoben und andere nicht: $path. Rückgängig legt zurück, was verschoben wurde."),
+        .File { kind, path } => l.say("$kind: $path", "Problem mit einer Datei ($kind): $path"),
+        .NeverScanned => l.say("Scan this folder again first.", "Lass Spleen diesen Ordner erst noch mal durchsehen."),
+        .NoFolder => l.say("The folder is gone.", "Der Ordner ist weg."),
+    }
+}

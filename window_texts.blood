@@ -1,0 +1,100 @@
+/// What the window says after a double-click, in both languages. The command line says the same, but always in English.
+/// Only `main.blood` has texts besides these: those of commands that nobody reaches with a double-click.
+namespace spleen.window
+
+@derive(Copy)
+pub struct Words { language: spleen.language.Language = .English }
+
+priv fn Words.say(w: Words, english: str, german: str) -> str { w.language.say(english, german) }
+priv fn Words.number(w: Words, n: u64) -> str { w.language.number(n) }
+
+// From the start to the choice of a folder.
+pub fn Words.purpose(w: Words) -> str { w.say("Spleen finds screenshots, papers and copies among your photos.", "Spleen findet Screenshots, Belege und Kopien unter deinen Fotos.") }
+pub fn Words.choose(w: Words) -> str { w.say("Please choose the folder with your photos in the other window.", "Wähl im anderen Fenster den Ordner mit deinen Fotos.") }
+pub fn Words.title(w: Words) -> str { w.say("Spleen: choose the folder with your photos", "Spleen: Wähl den Ordner mit deinen Fotos") }
+pub fn Words.no_choice(w: Words) -> str { w.say("No folder was chosen.", "Du hast keinen Ordner gewählt.") }
+pub fn Words.no_dialog(w: Words) -> str { w.say("Windows did not show its window for choosing a folder", "Windows hat das Fenster zum Auswählen eines Ordners nicht gezeigt") }
+pub fn Words.again(w: Words) -> str { w.say("Press Enter to try again, or close this window to end Spleen.", "Drück Enter, um es noch mal zu versuchen, oder schließ dieses Fenster, um Spleen zu beenden.") }
+
+// The scan.
+pub fn Words.looking(w: Words, folder: str) -> str {
+    w.say("Looking through $folder\nThe first time, 1,000 photos take about 30 seconds. Nothing is moved yet.", "Spleen sieht $folder durch.\nBeim ersten Mal dauern 1.000 Fotos etwa 30 Sekunden. Verschoben wird noch nichts.")
+}
+pub fn Words.seen(w: Words, photos: u64, read: u64) -> str { w.say("${w.number(photos)} photos, ${w.number(read)} of them new or changed", "${w.language.photos(photos)}, davon ${w.number(read)} neu oder geändert") }
+pub fn Words.unsupported(w: Words, n: u64) -> str { w.say("${w.number(n)} skipped: HEIC, AVIF, TIFF and DNG are not supported yet", "${w.number(n)} übersprungen: HEIC, AVIF, TIFF und DNG kann Spleen noch nicht lesen") }
+pub fn Words.unreadable(w: Words, path: str) -> str { w.say("cannot read: $path", "nicht lesbar: $path") }
+pub fn Words.unreachable(w: Words, n: u64) -> str { w.say("${w.number(n)} files or folders skipped: no access, or a name that is not valid text", "${w.number(n)} Dateien oder Ordner übersprungen: kein Zugriff, oder ihr Name ist kein gültiger Text") }
+pub fn Words.only_online(w: Words, n: u64) -> str {
+    w.say("${w.number(n)} skipped: only in the cloud, or not certain to be on this computer. Looking at them could download them", "${w.number(n)} übersprungen: nur in der Cloud oder vielleicht nicht auf diesem Computer. Beim Ansehen könnten sie heruntergeladen werden")
+}
+pub fn Words.found(w: Words, screenshots: u64, papers: u64, copies: u64) -> str {
+    let (s, p, c) = (w.number(screenshots), w.number(papers), w.number(copies))
+    w.say("Screenshots: $s\nPapers: $p\nCopies: $c", "Screenshots: $s\nBelege: $p\nKopien: $c")
+}
+pub fn Words.dropped(w: Words, n: u64) -> str { w.say("Dropped before: ${w.number(n)}", "Schon abgelehnt: ${w.number(n)}") }
+pub fn Words.tidy(w: Words) -> str {
+    w.say("There is nothing to tidy in this folder. If your photos are somewhere else, choose that folder.", "In diesem Ordner ist alles aufgeräumt. Wenn deine Fotos woanders sind, wähl diesen Ordner.")
+}
+
+// The review.
+pub fn Words.next(w: Words) -> str {
+    w.say(
+        "Next, look at the suggestions in your browser. Photos move only when you press Move there, and you can undo it.\nTo end Spleen, press Finish there or close this window.",
+        "Sieh dir jetzt die Vorschläge im Browser an. Fotos werden erst verschoben, wenn du dort auf Verschieben klickst, und du kannst es rückgängig machen.\nZum Beenden klick dort auf Fertig oder schließ dieses Fenster."
+    )
+}
+pub fn Words.page_open(w: Words) -> str { w.say("The review page is open in the browser. This command ends when Finish is pressed there.", "Die Seite ist im Browser offen. Dieses Fenster geht zu, wenn du dort auf Fertig klickst.") }
+pub fn Words.totals(w: Words, moved: u64, put_back: u64) -> str { w.say("${w.number(moved)} photos moved to Clutter, ${w.number(put_back)} put back", "${w.language.photos(moved)} nach Clutter verschoben, ${w.number(put_back)} zurückgelegt") }
+
+// What became of a move that was interrupted before.
+pub fn Words.other_folder_now(w: Words) -> str {
+    w.say("The last moves were in another folder that was at this path then. Undo works again once that folder is back.", "Beim letzten Mal war hier noch ein anderer Ordner. Rückgängig geht wieder, sobald der zurück ist.")
+}
+pub fn Words.interrupted(w: Words, moved: u64, all: u64) -> str {
+    w.say("The last move was interrupted: ${w.number(moved)} of ${w.number(all)} photos are in Clutter. Undo puts them back.", "Das letzte Verschieben wurde unterbrochen: ${w.number(moved)} von ${w.language.photos(all)} sind in Clutter. Rückgängig legt sie zurück.")
+}
+pub fn Words.unsure(w: Words, path: str) -> str { w.say("Edited or replaced meanwhile: $path", "Inzwischen bearbeitet oder ersetzt: $path") }
+
+// What went wrong. `kind` is Blood's own name for a fault.
+pub fn Words.file(w: Words, kind: str, path: str) -> str { w.say("$kind: $path", "Problem mit einer Datei ($kind): $path") }
+pub fn Words.stopped(w: Words) -> str { w.say("the scan was stopped", "das Durchsehen wurde abgebrochen") }
+pub fn Words.bad_model(w: Words) -> str { w.say("the image model is damaged", "das Bildmodell ist beschädigt") }
+pub fn Words.no_browser(w: Words) -> str {
+    if std.os.target() is .Windows { w.say("cannot open a browser", "der Browser lässt sich nicht öffnen") } else { w.say("cannot open a browser: xdg-open is missing", "der Browser lässt sich nicht öffnen: xdg-open fehlt") }
+}
+pub fn Words.no_random(w: Words) -> str { w.say("the system gave no random numbers", "das System hat keine Zufallszahlen geliefert") }
+pub fn Words.bad_page(w: Words) -> str { w.say("the review page is broken", "die Seite ist kaputt") }
+
+pub fn Words.scanning(w: Words, p: spleen.scan.Problem, folder: str) -> str {
+    match p {
+        .NotAFolder => w.say("$folder is not a folder", "$folder ist kein Ordner"),
+        .NoHome => {
+            let name = if std.os.target() is .Windows { "LOCALAPPDATA" } else { "HOME" }
+            w.say("$name is not set", "$name ist nicht gesetzt")
+        },
+        .NoModel { path } => if std.os.target() is .Windows {
+            let place = path.replace("/", "\\")
+            w.say(
+                "the image model kinds-1.spleen is missing. If you started Spleen inside the zip file, unzip all of it first. Otherwise put the model beside spleen.exe, or here: $place",
+                "das Bildmodell kinds-1.spleen fehlt. Wenn du Spleen in der ZIP-Datei gestartet hast, entpack sie erst ganz. Sonst leg das Modell neben spleen.exe oder hierhin: $place"
+            )
+        } else { w.say("the image model kinds-1.spleen is missing. Put it beside spleen, or here: $path", "das Bildmodell kinds-1.spleen fehlt. Leg es neben spleen oder hierhin: $path") },
+        .NeverScanned => w.say("scan it first: spleen scan $folder", "erst durchsehen lassen: spleen scan $folder"),
+    }
+}
+
+pub fn Words.moving(w: Words, p: spleen.moves.Problem, folder: str) -> str {
+    match p {
+        .Busy => w.say("another Spleen is moving files in $folder", "ein anderes Spleen verschiebt gerade Dateien in $folder"),
+        .Damaged { record } => w.say("this record of an unfinished move is damaged: $record", "diese Notiz zu einem abgebrochenen Verschieben ist beschädigt: $record"),
+        .NothingToUndo => w.say("nothing to undo", "es gibt nichts zurückzulegen"),
+        .OtherFolder => w.say(
+            "these photos were moved in another folder that was at $folder then: a different disk, or a copy from a backup took its place. Nothing was touched, and undo works again once that folder is back",
+            "diese Fotos wurden in einem anderen Ordner verschoben, der damals $folder hieß. Jetzt ist dort ein anderes Laufwerk oder eine Kopie aus einem Backup. Nichts wurde angerührt, und Rückgängig geht wieder, sobald der alte Ordner zurück ist"
+        ),
+        .Halfway { path } => w.say(
+            "the disk failed halfway, so some photos may have moved and others not: $path. Undo puts back what moved",
+            "das Laufwerk hat mittendrin gestreikt. Vielleicht sind manche Fotos verschoben und andere nicht: $path. Rückgängig legt zurück, was verschoben wurde"
+        ),
+    }
+}

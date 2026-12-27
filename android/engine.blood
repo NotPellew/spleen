@@ -6,7 +6,7 @@ namespace spleen.android
 /// the value of that name, because only bytes get through Java.
 const LOOKED: u32 = 1
 const PICTURE: u32 = 2
-/// A sentence for the person.
+/// Something went wrong: the place of a `spleen.phone.Trouble` in `TROUBLES`, as one byte.
 const PROBLEM: u32 = 3
 /// Whether the app may see the photos, as one byte.
 const ACCESS: u32 = 4
@@ -17,6 +17,8 @@ const NIGHT: u32 = 6
 const CHOSEN: u32 = 7
 /// The number of a box with the folders to choose from.
 const FOLDERS: u32 = 8
+/// The person's language, as a tag such as "de-AT".
+const LANGUAGE: u32 = 9
 
 /// Something for the phone's log.
 const NOTE: u32 = 99
@@ -132,7 +134,9 @@ priv fn full(folder: str) -> str needs { std.sys.Env } { std.path.join(std.sys.E
 /// Where the choice of folder is kept.
 priv fn choice() -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var_non_empty("HOME") ?? "", "folder") }
 
-priv fn complain(problem: str) needs { Phone } { Phone.tell(PROBLEM, problem) }
+priv fn complain(trouble: spleen.phone.Trouble) needs { Phone } {
+    for i in 0..spleen.phone.TROUBLES.len() { if spleen.phone.TROUBLES[i] == trouble { Phone.tell(PROBLEM, [i.to_u8()]) } }
+}
 
 priv fn look(chosen: str, scanning: bool) -> spleen.phone.Looked needs { std.sys.Fs, spleen.system.Names, std.sys.Env }
 fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
@@ -245,7 +249,7 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
     }
 }
 
-/// What Java calls through bridge.c. Anything that goes wrong becomes a sentence for the person.
+/// What Java calls through bridge.c. Anything that goes wrong becomes a message for the person.
 @export("spleen_work")
 pub fn work(job: u32, number: u64, folder: [u8]) {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, NoMoves, Photos, Impatient, Turn, Phone } {
@@ -254,18 +258,18 @@ pub fn work(job: u32, number: u64, folder: [u8]) {
         } catch {
             std.sys.IoError { kind, path } => {
                 Phone.tell(NOTE, "$kind: $path")
-                complain("Your phone could not read or save a file. Try again.")
+                complain(.NoFile)
             },
-            std.NotFound { .. } => complain("A photo is not where it was. Look again."),
-            spleen.scan.Problem.NotAFolder => complain("There is no folder for Spleen to look at."),
+            std.NotFound { .. } => complain(.PhotoGone),
+            spleen.scan.Problem.NotAFolder => complain(.NoFolder),
             spleen.scan.Problem.NoHome | spleen.scan.Problem.NoModel { .. } | spleen.scan.Problem.NeverScanned
-            | spleen.vision.BadWeights.WrongSize { .. } | spleen.vision.BadWeights.WrongFormat => complain("Spleen is not installed properly. Install it again."),
+            | spleen.vision.BadWeights.WrongSize { .. } | spleen.vision.BadWeights.WrongFormat => complain(.NotInstalled),
             std.json.Bad { .. } => Phone.tell(NOTE, "Java sent something else"),
-            spleen.moves.Problem.OtherFolder => complain("These photos were moved in another folder that was here then, so Spleen leaves them alone."),
-            spleen.moves.Problem.Busy => complain("Spleen is still moving photos."),
-            spleen.moves.Problem.Damaged { .. } => complain("Spleen's notes about the last move are damaged, so it leaves your photos alone."),
-            spleen.moves.Problem.Halfway { .. } => complain("Your phone could not finish a move. Try again."),
-            spleen.moves.Problem.NothingToUndo => complain("There is nothing to put back."),
+            spleen.moves.Problem.OtherFolder => complain(.OtherFolder),
+            spleen.moves.Problem.Busy => complain(.Busy),
+            spleen.moves.Problem.Damaged { .. } => complain(.Damaged),
+            spleen.moves.Problem.Halfway { .. } => complain(.Halfway),
+            spleen.moves.Problem.NothingToUndo => complain(.NothingToUndo),
         }
     }
 }

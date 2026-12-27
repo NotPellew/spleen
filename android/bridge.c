@@ -5,7 +5,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include <string.h>
 
 int32_t blood_android_register_view(uint64_t java_vm);
 int32_t blood_last_trap_code(void);
@@ -62,8 +61,8 @@ static void work(JNIEnv *env, jclass class, jint job, jlong number, jbyteArray f
     (*env)->ReleaseByteArrayElements(env, folder, name, JNI_ABORT);
     if (!blood_last_trap_code()) return;
     __android_log_print(ANDROID_LOG_ERROR, "Spleen", "job %d stopped: %s", job, blood_last_trap_msg());
-    const char *problem = "Something went wrong inside Spleen. Close it and open it again.";
-    spleen_tell(3, (const uint8_t *)problem, strlen(problem));
+    // PROBLEM, and the place of Broken in TROUBLES, texts.blood.
+    spleen_tell(3, (const uint8_t[]){0}, 1);
 }
 
 // Sets an environment variable, where Blood looks for its folders. Java's own setenv does not reach

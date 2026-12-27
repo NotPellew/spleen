@@ -16,6 +16,7 @@ Your spleen filters your blood. This one filters your photos, and it is written 
 | Read JPEG, PNG and WebP | Read HEIC, AVIF, TIFF, DNG or videos |
 | Look at 1,000 photos in about 24 seconds on a Pixel 7a, and only at new ones the next time | Run on a Mac or an iPhone |
 | Keep the best one of several copies | Always be right |
+| Speak English or German, whichever your device speaks | Speak other languages |
 
 **How often is it right?** On 299 of the author's own photos it recognised 59 of 62 screenshots, all 8 papers and all 28 copies. Of 2,000 ordinary public photos, it wrongly suggested 13. That is why nothing moves until you say so.
 

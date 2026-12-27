@@ -140,7 +140,7 @@ count = len(json.loads(run("list", "--json").stdout))
 
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(channel="chrome")
-    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page = browser.new_page(locale="en-US", viewport={"width": 1280, "height": 900})
     complaints: list[str] = []
     page.on("console", lambda message: complaints.append(f"{message.text} {message.location['url'].rpartition('/')[2]}") if message.type in ("error", "warning") else None)
     page.on("pageerror", lambda error: complaints.append(str(error)))
@@ -235,6 +235,28 @@ with sync_playwright() as playwright:
     check(page.locator(".frame[aria-pressed]:not(.best)").count() == count - 1 and page.inner_text("#hidden").startswith("1 photo not shown"), "the page does not say what was dropped before")
     if pictures:
         page.screenshot(path=pictures / "dropped.png")
+
+    # The same page for a German browser, as narrow as a page gets. A move made in English is undone in German.
+    german = browser.new_context(locale="de-DE", viewport={"width": 320, "height": 700}).new_page()
+    german.goto(page.url)
+    until(german, "document.querySelectorAll('.frame[aria-pressed]').length > 0")
+    check(german.inner_text("#move") == f"{count - 1} Fotos nach Clutter verschieben" and german.inner_text("#hidden").startswith("1 Foto nicht"), "the page is not German")
+    page.click("#move")
+    until(page, "document.querySelector('#status').textContent.startsWith('Moved')")
+    german.reload()
+    until(german, "!document.querySelector('#undo').hidden")
+    cut = "[...document.querySelectorAll('button')].filter(one => one.scrollWidth > one.clientWidth || one.getBoundingClientRect().right > innerWidth).map(one => one.textContent)"
+    check(german.evaluate(cut) == [] and german.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"buttons are cut off: {german.evaluate(cut)}")
+    if pictures:
+        german.screenshot(path=pictures / "german.png")
+    german.click("#undo")
+    until(german, f"document.querySelector('#status').textContent === '{count - 1} Fotos zurückgelegt.'")
+    check(tree() == before, "the undo in German did not restore the folder")
+    if pictures:
+        german.screenshot(path=pictures / "german undone.png")
+    until(german, LOADED)
+    german.context.close()
+
     until(page, LOADED)
     interrupt(process, signal.SIGINT)
     check(process.wait(10) == 0, "Ctrl-C did not end the program well")
@@ -351,10 +373,10 @@ with sync_playwright() as playwright:
     check(run("scan").returncode == 0, "cannot scan after the copies were deleted")
     process, link = start()
     page.goto(link)
-    until(page, f"document.querySelector('#undo').textContent === 'Undo: put {rest} photos back'")
+    until(page, f"document.querySelector('#undo').textContent === 'Undo: put {rest:,} photos back'")
     page.click("#undo")
     until(page, "document.querySelector('#status').textContent.startsWith('Put back')")
-    check(page.inner_text("#status").startswith(f"Put back {rest} photos. No longer in Clutter: {len(deleted)} photos."), f"unexpected status {page.inner_text('#status')}")
+    check(page.inner_text("#status").startswith(f"Put back {rest:,} photos. No longer in Clutter: {len(deleted)} photos."), f"unexpected status {page.inner_text('#status')}")
     check(sorted(tree().values()) == sorted(file for name, file in before.items() if file not in deleted.values()), "undo did not bring back what was left")
     until(page, LOADED)
     interrupt(process, signal.SIGINT)
@@ -380,10 +402,11 @@ with sync_playwright() as playwright:
             (base / "link").unlink(missing_ok=True)
             return subprocess.Popen([program / "spleen.exe"], env={**environment, "LOCALAPPDATA": str(base / "fresh")}, cwd=base / "bin", creationflags=subprocess.CREATE_NEW_CONSOLE)
 
+        german = on_windows.speaks_german()
         first = double_click()
-        on_windows.wait_for_text(first, "close this window to end Spleen.")
+        on_windows.wait_for_text(first, "um Spleen zu beenden." if german else "close this window to end Spleen.")
         shutil.copy(cache / "kinds-1.spleen", program)
-        for folder, answer in ((None, "No folder was chosen."), (empty, "There is nothing to tidy in this folder.")):
+        for folder, answer in ((None, "Du hast keinen Ordner gewählt." if german else "No folder was chosen."), (empty, "In diesem Ordner ist alles aufgeräumt." if german else "There is nothing to tidy in this folder.")):
             on_windows.press_enter(first)
             on_windows.choose_folder(first, folder)
             on_windows.wait_for_text(first, answer)
@@ -393,7 +416,7 @@ with sync_playwright() as playwright:
         # A second one for the same folder meanwhile has its own page, and no photo moves twice.
         second = double_click()
         on_windows.choose_folder(second, chosen)
-        other = browser.new_page()
+        other = browser.new_page(locale="en-US")
         other.goto(link_from(second))
         for shown in (page, other):
             until(shown, "document.querySelectorAll('.frame[aria-pressed=true]').length === 4")

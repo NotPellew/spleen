@@ -52,6 +52,7 @@ public final class Main extends Activity {
         setContentView(view);
         Engine.screen = this;
         sayNight(getResources().getConfiguration());
+        sayLanguage(getResources().getConfiguration());
     }
 
     @Override protected void onResume() {
@@ -70,6 +71,7 @@ public final class Main extends Activity {
     @Override public void onConfigurationChanged(Configuration now) {
         super.onConfigurationChanged(now);
         sayNight(now);
+        sayLanguage(now);
     }
 
     private void sayNight(Configuration now) {
@@ -77,6 +79,9 @@ public final class Main extends Activity {
         view.setDarkStatusBarIcons(!night);
         say(Engine.NIGHT, flag(night));
     }
+
+    /** The first of the person's languages, or the one that they chose for this app in Android's settings. */
+    private void sayLanguage(Configuration now) { say(Engine.LANGUAGE, now.getLocales().get(0).toLanguageTag().getBytes(StandardCharsets.UTF_8)); }
 
     private static byte[] flag(boolean on) { return new byte[] {(byte) (on ? 1 : 0)}; }
 

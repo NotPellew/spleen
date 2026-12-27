@@ -24,9 +24,11 @@ import java.util.concurrent.TimeUnit;
 
 /** Runs Blood's jobs on threads of their own and carries messages. The numbers are those in engine.blood. */
 final class Engine {
-    static final int PROBLEM = 3, ACCESS = 4, NIGHT = 6;
+    static final int PROBLEM = 3, ACCESS = 4, NIGHT = 6, LANGUAGE = 9;
     static final int NOTE = 99, ASK_ACCESS = 100, CARRY = 101, SCAN = 110, LOOK = 111, SHOW = 112, SETTLE = 116, START = 117, LIST = 118, LANDED = 119;
     private static final int NUMBER = 1;
+    /** The place of NoSpace in TROUBLES, texts.blood. */
+    private static final byte NO_SPACE = 1;
     private static final String MODEL = "kinds-1.spleen";
 
     private static final Handler main = new Handler(Looper.getMainLooper());
@@ -128,7 +130,7 @@ final class Engine {
                 work(SCAN, 0, folder);
             } catch (IOException e) {
                 Log.e("Spleen", "cannot unpack the image model", e);
-                told(PROBLEM, "There is not enough free space on your phone.".getBytes(StandardCharsets.UTF_8));
+                told(PROBLEM, new byte[] {NO_SPACE});
             }
             main.post(() -> {
                 if (mine != turn) return;
