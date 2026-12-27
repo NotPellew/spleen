@@ -12,7 +12,7 @@ namespace spleen.moves
 enum Ground {
     /// The record says nothing, because it is from before 2026-12-27. `Library.load` turns this into one of the others.
     Unknown
-    /// It may be a copy, and nobody knows of what.
+    /// It may be a copy, and nobody knows of what. That is all that old records say.
     Unnoted
     /// The person decided about this photo itself.
     Itself
@@ -36,10 +36,13 @@ pub struct Deleted {
     why: spleen.trash.Refusal = .NotAllowed
     /// Copies whose better version is gone or not the same any more.
     lonely: u64 = 0
-    /// Copies from before Spleen wrote down what their better version is.
+    /// Photos from before Spleen wrote down what it needs for this.
     unnoted: u64 = 0
     /// Files that Spleen did not bring, or that changed since.
     others: u64 = 0
+    /// Files and folders of other programs that came to a photo's place in the last instant, went to the trash, and
+    /// can't go back.
+    strangers: u64 = 0
 }
 
 /// A photo that Spleen brought to Clutter and that is still the same.
@@ -227,7 +230,7 @@ pub fn Library.delete(l: Library, id: str) -> Option<Deleted> needs { std.sys.Fs
     if found.deletable(MOST).id != id { return .None }
     let left: u64 = 0
     for r in free { left += r.entry.file.bytes }
-    let (gone, refused, altered, why) = (0u64, 0u64, 0u64, spleen.trash.Refusal.NotAllowed)
+    let (gone, refused, altered, strangers, why) = (0u64, 0u64, 0u64, 0u64, spleen.trash.Refusal.NotAllowed)
     let read: Map<str, bool> = Map.new<str, bool>()
     for i in 0..free.len() {
         let r = free[i]
@@ -257,7 +260,7 @@ pub fn Library.delete(l: Library, id: str) -> Option<Deleted> needs { std.sys.Fs
                 },
             }
             // Another program may have put something else in its place in the last instant.
-            if is_photo(there, r.entry) { gone += 1 } else { l.return_stranger(there, r.entry)? }
+            if is_photo(there, r.entry) { gone += 1 } else if !l.return_stranger(there, r.entry)? { strangers += 1 }
         } catch {
             std.sys.IoError { kind, path: place } => fail std.sys.IoError { kind, path: place },
             reason => {
@@ -268,7 +271,7 @@ pub fn Library.delete(l: Library, id: str) -> Option<Deleted> needs { std.sys.Fs
     }
     if !free.is_empty() { l.make_deleted_last(free[(free.len() - 1) / AT_ONCE * AT_ONCE..free.len()])? }
     let now = contents_of([l.clone()])?.staying()
-    .Some(Deleted { gone, refused, why, lonely: now.lonely + altered, ..now })
+    .Some(Deleted { gone, refused, why, strangers, lonely: now.lonely + altered, ..now })
 }
 
 /// More than anybody has.
@@ -279,13 +282,13 @@ priv fn is_photo(there: str, e: Entry) -> bool needs { std.sys.Fs } {
     there.is_empty() || (try look(there)) is .Ok(.Some(st)) && identity(st) == .Some(e.file)
 }
 
-/// Puts back what went to the trash in place of the photo of `e`. If there is something at that place again, it stays in the trash, from
-/// where its person can restore it.
-priv fn Library.return_stranger(l: Library, there: str, e: Entry) needs { std.sys.Fs, spleen.system.Names, spleen.trash.Trash } fails { std.sys.IoError } {
-    if (try spleen.system.Names.rename(there, l.at(e.clutter))) is .Ok(_) {
-        l.sync(folder_of(e.clutter))?
-        spleen.trash.Trash.forget(there)
-    }
+/// Puts back what went to the trash in place of the photo of `e`. If that place is taken again, or its folder is a link
+/// by now, it stays in the trash with its note, so that its person can restore it. Says whether it is back.
+priv fn Library.return_stranger(l: Library, there: str, e: Entry) -> bool needs { std.sys.Fs, spleen.system.Names, spleen.trash.Trash } fails { std.sys.IoError } {
+    if !((try l.has_real_folders(e.clutter)) is .Ok(true)) || (try spleen.system.Names.rename(there, l.at(e.clutter))) is .Err(_) { return false }
+    l.sync(folder_of(e.clutter))?
+    spleen.trash.Trash.forget(there)
+    true
 }
 
 /// Flushes the names in the trash before those that are gone from Clutter.
@@ -318,9 +321,18 @@ pub fn Contents.choose(c: Contents, id: str, most: u64) -> Option<Chosen> needs 
             .Stays => (),
         }
     }
-    // That took a while. A number may be the one of a file that was at the photo's place for a moment.
-    let certain = [(i, photo.clone()) for (i, photo) in listed if spleen.system.Names.number(c.library.at(free[i].entry.clutter)) == .Some(photo.clone())]
-    // Nothing slow may come after these last looks.
-    for (i, photo) in certain { if c.ask(free[i], mut read) is .Goes { out.photos.push(photo.clone()) } }
+    // That took a while, so everything is read again.
+    let again: Map<str, bool> = Map.new<str, bool>()
+    let answers = [c.ask(free[i], mut again) for (i, _) in listed]
+    for n in 0..listed.len() {
+        let (i, photo) = (listed[n].0, listed[n].1.clone())
+        match answers[n] {
+            // A number may be the one of a file that was at the photo's place for a moment. Then it leads elsewhere now.
+            .Goes => if !(spleen.system.Names.find(photo) is .At(path) && path == c.library.at(free[i].entry.clutter)) { out.unlisted += 1 }
+                else if c.ask(free[i], mut again) is .Goes { out.photos.push(photo) },
+            .Altered => out.altered += 1,
+            .Stays => (),
+        }
+    }
     .Some(move out)
 }

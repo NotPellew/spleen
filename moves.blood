@@ -289,7 +289,7 @@ priv fn folders_above(place: str) -> Vec<str> {
 fn Library.at(l: Library, place: str) -> str { std.path.join(l.root, place) }
 
 /// Whether every existing folder above `place` is a real folder and not a symbolic link.
-priv fn Library.has_real_folders(l: Library, place: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+fn Library.has_real_folders(l: Library, place: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     for folder in folders_above(place) {
         match look(l.at(folder))? {
             .None => return true,
@@ -428,11 +428,10 @@ fn Library.load(l: Library, number: u64) -> Batch needs { std.sys.Fs } fails { s
         let e = batch.entries[i].clone()
         if !is_inside(e.home) || !is_inside(e.clutter) { fail .Damaged(path) }
         if e.ground is .CopyOf { home, .. } && !is_inside(home) { fail .Damaged(path) }
-        // Before 2026-12-27, only the place where a photo went told what it was. That has to be settled now, because
-        // the place in the record changes when somebody moves the photo within Clutter.
+        // Before 2026-12-27, only the place where a photo went told what it was. On a phone, that says nothing: the
+        // record followed photos that somebody moved within Clutter.
         if e.ground is .Unknown {
-            let is_known = [Kind.Screenshot, .Paper].any({ kind => folder_of(e.clutter) == folder_for(kind, e.home) })
-            batch.entries[i].ground = if is_known { .Itself } else { .Unnoted }
+            batch.entries[i].ground = if e.photo.is_empty() && !e.clutter.starts_with("$CLUTTER/${Kind.Copy.folder()}/") { .Itself } else { .Unnoted }
         }
     }
     move batch
@@ -628,12 +627,6 @@ pub fn Library.recover(l: Library) -> Vec<Handled> needs { std.sys.Fs, spleen.sy
 /// The most bytes that a disk takes for a name. Windows counts characters instead, which are never more.
 const LONGEST_NAME: u64 = 255
 
-/// The folder in Clutter for a photo that was at `home`.
-priv fn folder_for(kind: Kind, home: str) -> str {
-    let folder = folder_of(home)
-    if folder.is_empty() { "$CLUTTER/${kind.folder()}" } else { "$CLUTTER/${kind.folder()}/$folder" }
-}
-
 /// Places in Clutter that no other photo may go to: those that a record names, even if nothing is there any more, and
 /// those planned since. Undo takes whatever is at its place, so two photos must never have the same one.
 pub struct Reserved { priv places: Set<str> }
@@ -659,7 +652,7 @@ pub fn Library.plan(l: Library, kind: Kind, file: Stamp, better: Option<Better>,
     let name = std.path.file_name(from)?
     let extension = std.path.extension(name) ?? ""
     let stem = if extension.is_empty() { name.clone() } else { name[0..name.len() - extension.len() - 1].clone() }
-    let folder = folder_for(kind, from)
+    let folder = if from == name { "$CLUTTER/${kind.folder()}" } else { "$CLUTTER/${kind.folder()}/${folder_of(from)}" }
     let to = below(folder, name)
     let copy: u64 = 2
     while reserved.places.contains(as_reserved(to)) || look(l.at(to))? is .Some(_) {

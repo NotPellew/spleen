@@ -30,7 +30,8 @@ pub fn Refusal.text(r: Refusal, l: spleen.language.Language) -> str {
 pub fn describe(d: spleen.moves.Deleted, l: spleen.language.Language, keeps: Keeps) -> str {
     let one = d.gone == 1
     let lines: Vec<str> = []
-    if d.gone == 0 { lines.push(l.say("Nothing was deleted.", "Es wurde nichts gelöscht.")) } else {
+    if d.gone == 0 && d.strangers == 0 { lines.push(l.say("Nothing was deleted.", "Es wurde nichts gelöscht.")) }
+    if d.gone > 0 {
         lines.push(l.say("${l.photos(d.gone)} ${if one { "is" } else { "are" }} in the trash.", "${l.photos(d.gone)} ${if one { "liegt" } else { "liegen" }} im Papierkorb."))
         lines.push(match keeps {
             .AsSystemLikes => l.say("You can get ${if one { "it" } else { "them" }} back from there as long as your system keeps ${if one { "it" } else { "them" }}.", "Dort kannst du ${if one { "es" } else { "sie" }} zurückholen, solange dein System ${if one { "es" } else { "sie" }} aufhebt."),
@@ -40,7 +41,11 @@ pub fn describe(d: spleen.moves.Deleted, l: spleen.language.Language, keeps: Kee
     if d.refused > 0 { lines.push(l.say("${l.photos(d.refused)} stayed because ${d.why.text(l)}.", "${l.photos(d.refused)} ${stayed(d.refused)}, weil ${d.why.text(l)}.")) }
     if d.lonely > 0 { lines.push(l.say("${copies(l, d.lonely)} stayed because the better version is gone or has changed.", "${copies(l, d.lonely)} ${stayed(d.lonely)}, weil die bessere Version weg ist oder sich geändert hat.")) }
     if d.unnoted > 0 {
-        lines.push(l.say("${copies(l, d.unnoted)} stayed because Spleen did not write down their better version back then.", "${copies(l, d.unnoted)} ${stayed(d.unnoted)}, weil Spleen sich die bessere Version damals noch nicht gemerkt hat."))
+        let one = d.unnoted == 1
+        lines.push(l.say(
+            "${l.photos(d.unnoted)} stayed because Spleen did not note enough about ${if one { "it" } else { "them" }} back then to be sure.",
+            "${l.photos(d.unnoted)} ${stayed(d.unnoted)}, weil Spleen sich damals zu wenig über ${if one { "es" } else { "sie" }} gemerkt hat, um sicher zu sein."
+        ))
     }
     if d.others > 0 {
         lines.push(if d.others == 1 {
@@ -49,6 +54,19 @@ pub fn describe(d: spleen.moves.Deleted, l: spleen.language.Language, keeps: Kee
             l.say(
                 "${l.number(d.others)} other files stayed because Spleen did not bring them there or they have changed since.",
                 "${l.number(d.others)} andere Dateien sind geblieben. Spleen hat sie nicht dorthin gelegt, oder sie haben sich seitdem geändert."
+            )
+        })
+    }
+    if d.strangers > 0 {
+        lines.push(if d.strangers == 1 {
+            l.say(
+                "Something from another program is in the trash as well. It took a photo's place in the last instant and could not go back.",
+                "Auch etwas von einem anderen Programm liegt im Papierkorb. Es kam im letzten Moment an die Stelle eines Fotos und konnte nicht zurück."
+            )
+        } else {
+            l.say(
+                "${l.number(d.strangers)} things from other programs are in the trash as well. They took the places of photos in the last instant and could not go back.",
+                "Auch ${l.number(d.strangers)} Dinge von anderen Programmen liegen im Papierkorb. Sie kamen im letzten Moment an die Stelle von Fotos und konnten nicht zurück."
             )
         })
     }

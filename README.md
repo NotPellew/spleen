@@ -72,7 +72,7 @@ If something goes wrong, the window stays open and says what to do. To undo a mo
 **Where it refuses to delete photos**
 - Places without a trash, such as many network drives. You can still open `Clutter` and delete there.
 - On Windows, when the recycle bin is switched off or nearly full, or a photo is too large for it, because Windows would delete something for good then.
-- Copies moved with a version of Spleen from before the delete button, because it didn't write down which better version they belong to.
+- Copies moved with a version of Spleen from before the delete button, because it didn't write down which better version they belong to. On a phone, all photos from then.
 
 **Where it refuses to move photos**
 - Memory cards and USB sticks with FAT or exFAT on a PC, because files have no lasting numbers there, and Spleen could not tell after a crash which photo is which.
