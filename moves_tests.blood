@@ -524,6 +524,13 @@ test "on the real disk, applying and undoing leaves the folder as it was" {
         assert (try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("${l.root}/gone"))) is .Err(_)
         let again = try { let _ = l.undo()?; false } catch { Problem.NothingToUndo => true, _ => false }
         assert again
+        // A name as long as they get has no room for a number, and the umlauts take two bytes each.
+        let long = "${"ü".repeat(125)}x.jpg"
+        for place in [long.clone(), "Clutter/Copies/$long"] { put("${l.root}/$place", place)? }
+        let planned = plan_all(l, [long.clone()])?
+        assert planned[0].to == "Clutter/Copies/${"ü".repeat(123)} (2).jpg"
+        assert outcomes(l.apply(planned)?) == [.Moved] && outcomes(l.undo()?) == [.Moved]
+        assert std.sys.Fs.read_text("${l.root}/$long")? == long
     }
 }
 

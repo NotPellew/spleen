@@ -250,8 +250,10 @@ needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, 
             left.push(Left { path: file.path.clone(), why: .Changed })
             continue
         }
-        if (try library.plan(offer.kind, file, mut reserved)).ok() is .Some(t) { transfers.push(t) }
-        else { left.push(Left { path: file.path.clone(), why: .Missing }) }
+        try { transfers.push(library.plan(offer.kind, file, mut reserved)?) } catch {
+            std.NotFound { .. } => left.push(Left { path: file.path.clone(), why: .Missing }),
+            std.sys.IoError { .. } => left.push(Left { path: file.path.clone(), why: .Refused }),
+        }
     }
     done(library.apply(transfers)?, move left)
 }

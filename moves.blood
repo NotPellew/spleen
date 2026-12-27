@@ -603,6 +603,9 @@ pub fn Library.recover(l: Library) -> Vec<Handled> needs { std.sys.Fs, spleen.sy
     l.recover_taken()?
 }
 
+/// The most bytes that a disk takes for a name. Windows counts characters instead, which are never more.
+const LONGEST_NAME: u64 = 255
+
 /// Places in Clutter that no other photo may go to: those that a record names, even if nothing is there any more, and
 /// those planned since. Undo takes whatever is at its place, so two photos must never have the same one.
 pub struct Reserved { priv places: Set<str> }
@@ -619,7 +622,7 @@ pub fn Library.reserved(l: Library) -> Reserved needs { std.sys.Fs } fails { std
 }
 
 /// Where `file` goes: the same path under the folder for `kind`, with a number added if that name exists
-/// or is `reserved`. Whether the file is still what `file` says is checked when it is moved.
+/// or is `reserved`, in place of its last letters if it would get too long. Whether the file is still what `file` says is checked when it is moved.
 /// Fails `NotFound` if the path does not lead into the library.
 pub fn Library.plan(l: Library, kind: Kind, file: Stamp, mut reserved: Reserved) -> Transfer needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
     let from = below(l.within, file.path)
@@ -631,7 +634,9 @@ pub fn Library.plan(l: Library, kind: Kind, file: Stamp, mut reserved: Reserved)
     let to = below(folder, name)
     let copy: u64 = 2
     while reserved.places.contains(as_reserved(to)) || look(l.at(to))? is .Some(_) {
-        to = below(folder, if extension.is_empty() { "$stem ($copy)" } else { "$stem ($copy).$extension" })
+        let end = if extension.is_empty() { " ($copy)" } else { " ($copy).$extension" }
+        let room = LONGEST_NAME - std.num.min<u64>(LONGEST_NAME, end.len())
+        to = below(folder, "${stem[0..std.text.floor_char_boundary(stem, room)]}$end")
         copy += 1
     }
     let _ = reserved.places.insert(as_reserved(to))
