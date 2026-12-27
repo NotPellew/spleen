@@ -3,14 +3,11 @@ package org.spleen;
 import android.Manifest;
 import android.app.Activity;
 import android.app.PendingIntent;
-import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
-import android.database.Cursor;
-import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
@@ -24,8 +21,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import org.bloodlang.ui.BloodView;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -38,7 +33,7 @@ public final class Main extends Activity {
 
     private record Message(int code, byte[] data) {}
 
-    private record Errand(Uri photo, String from, String to) {}
+    private record Errand(String photo, String from, String to) {}
 
     private final File storage = Environment.getExternalStorageDirectory();
     private BloodView view;
@@ -125,15 +120,14 @@ public final class Main extends Activity {
                 JSONArray list = order.getJSONArray("errands");
                 for (int i = 0; i < list.length(); i++) {
                     JSONObject one = list.getJSONObject(i);
-                    Uri photo = find(new File(storage, base + "/" + one.getString("from")));
-                    if (photo != null) found.add(new Errand(photo, base + "/" + one.getString("from"), base + "/" + one.getString("to")));
+                    found.add(new Errand(one.getString("photo"), base + "/" + one.getString("from"), base + "/" + one.getString("to")));
                 }
                 if (found.isEmpty()) {
                     settle(folder);
                     return;
                 }
                 List<Uri> photos = new ArrayList<>();
-                for (Errand e : found) photos.add(e.photo);
+                for (Errand e : found) photos.add(Photos.uri(e.photo));
                 PendingIntent question = MediaStore.createWriteRequest(getContentResolver(), photos);
                 String about = folder;
                 runOnUiThread(() -> {
@@ -157,11 +151,13 @@ public final class Main extends Activity {
         super.onActivityResult(request, result, data);
         // If Android ended the app meanwhile, the next scan sorts out what was left.
         if (request != MOVE_ANSWER || asked.isEmpty()) return;
-        List<Errand> agreed = result == RESULT_OK ? errands : List.of();
+        List<Errand> all = errands;
         String folder = asked;
         errands = List.of();
         Engine.desk.execute(() -> {
-            for (Errand e : agreed) move(e, folder);
+            JSONArray stayed = new JSONArray();
+            for (Errand e : all) if (result != RESULT_OK || !move(e, folder)) stayed.put(landed(e, e.from));
+            if (stayed.length() > 0) tell(folder, stayed);
             settle(folder);
         });
     }
@@ -173,57 +169,40 @@ public final class Main extends Activity {
         Engine.work(Engine.LOOK, 0, name);
     }
 
-    private void move(Errand e, String folder) {
+    /** Moves one photo. False if it is certain that it is still where it was. */
+    private boolean move(Errand e, String folder) {
         File target = new File(storage, e.to);
-        if (target.exists()) return;
+        if (target.exists()) return false;
         ContentValues place = new ContentValues();
         place.put(MediaStore.MediaColumns.RELATIVE_PATH, new File(e.to).getParent() + "/");
         place.put(MediaStore.MediaColumns.DISPLAY_NAME, target.getName());
         try {
-            getContentResolver().update(e.photo, place, null, null);
+            getContentResolver().update(Photos.uri(e.photo), place, null, null);
         } catch (RuntimeException refused) {
             Log.w("Spleen", "Android did not move a photo", refused);
         }
-        // If another file took the name just now, Android adds a number to it. Blood has to know before anything else happens.
-        String real = place(e.photo);
-        if (real == null || real.equals(e.to) || real.equals(e.from)) return;
+        String real = Photos.place(this, e.photo);
+        if (e.from.equals(real)) return false;
+        // Android changes some names, for example if another file took this one just now. Blood has to know before
+        // anything else happens. If the app ends before that, Blood asks for the photo by its number.
+        if (real != null && !real.isEmpty() && !real.equals(e.to)) tell(folder, new JSONArray().put(landed(e, real)));
+        return true;
+    }
+
+    private static JSONObject landed(Errand e, String real) {
         try {
-            byte[] news = new JSONObject().put("folder", folder).put("meant", e.to).put("real", real).toString().getBytes(StandardCharsets.UTF_8);
-            Engine.work(Engine.LANDED, 0, news);
+            return new JSONObject().put("photo", e.photo).put("real", real);
         } catch (JSONException impossible) {
-            Log.e("Spleen", "cannot say where a photo went", impossible);
+            throw new IllegalStateException(impossible);
         }
     }
 
-    /** Where Android says that a photo is, inside the phone's storage. */
-    private String place(Uri photo) {
-        String[] columns = {MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME};
-        try (Cursor c = getContentResolver().query(photo, columns, null, null, null)) {
-            return c != null && c.moveToFirst() ? c.getString(0) + c.getString(1) : null;
-        } catch (RuntimeException refused) {
-            Log.w("Spleen", "Android does not say where a photo is", refused);
-            return null;
-        }
-    }
-
-    /** Android's name for a photo. Files that it has not noticed yet are shown to it first. */
-    private Uri find(File file) {
-        Uri known = lookUp(file);
-        if (known != null) return known;
-        CountDownLatch noticed = new CountDownLatch(1);
-        MediaScannerConnection.scanFile(this, new String[] {file.getPath()}, null, (path, uri) -> noticed.countDown());
+    /** Tells Blood where photos are after their errands. */
+    private static void tell(String folder, JSONArray photos) {
         try {
-            noticed.await(10, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        return lookUp(file);
-    }
-
-    private Uri lookUp(File file) {
-        Uri all = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-        try (Cursor c = getContentResolver().query(all, new String[] {MediaStore.Images.Media._ID}, MediaStore.Images.Media.DATA + "=?", new String[] {file.getPath()}, null)) {
-            return c != null && c.moveToFirst() ? ContentUris.withAppendedId(all, c.getLong(0)) : null;
+            Engine.work(Engine.LANDED, 0, new JSONObject().put("folder", folder).put("photos", photos).toString().getBytes(StandardCharsets.UTF_8));
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
         }
     }
 }

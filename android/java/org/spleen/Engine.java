@@ -1,6 +1,7 @@
 package org.spleen;
 
 import android.content.Context;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -25,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 final class Engine {
     static final int PROBLEM = 3, ACCESS = 4, NIGHT = 6;
     static final int NOTE = 99, ASK_ACCESS = 100, CARRY = 101, SCAN = 110, LOOK = 111, SHOW = 112, SETTLE = 116, START = 117, LIST = 118, LANDED = 119;
+    private static final int NUMBER = 1;
     private static final String MODEL = "kinds-1.spleen";
 
     private static final Handler main = new Handler(Looper.getMainLooper());
@@ -32,7 +34,7 @@ final class Engine {
     private static final ExecutorService painters = Executors.newFixedThreadPool(3);
     /** Everything else that touches files, one after another. */
     static final ScheduledExecutorService desk = Executors.newSingleThreadScheduledExecutor();
-    private static boolean started;
+    private static Context app;
     /** The folder of the running scan, if any. Only the main thread changes it. */
     private static volatile byte[] scanned;
     /** The number of the newest scan. */
@@ -52,8 +54,8 @@ final class Engine {
 
     /** Loads Blood once, and tells it where its folders are. */
     static void start(Context context, File storage) {
-        if (started) return;
-        started = true;
+        if (app != null) return;
+        app = context;
         System.loadLibrary(isNewer() ? "spleen_newer" : "spleen");
         String home = context.getFilesDir().getPath();
         set("HOME", home);
@@ -92,6 +94,16 @@ final class Engine {
             if (code == SCAN) main.post(() -> { if (screen != null) scan(screen, folder); });
             else (code == SHOW || code == START || code == LIST ? painters : desk).execute(() -> work(code, number, folder));
         }
+    }
+
+    /** Blood asks for a photo's number or place and waits. */
+    @SuppressWarnings("unused")
+    static byte[] asked(int question, byte[] data) {
+        String about = new String(data, StandardCharsets.UTF_8);
+        String answer = question == NUMBER ? Photos.number(app, new File(about)) : Photos.place(app, about);
+        if (answer == null) return null;
+        if (question != NUMBER && !answer.isEmpty()) answer = new File(Environment.getExternalStorageDirectory(), answer).getPath();
+        return answer.getBytes(StandardCharsets.UTF_8);
     }
 
     /** Looks through a folder, with the screen following along. A scan of another folder ends first. */

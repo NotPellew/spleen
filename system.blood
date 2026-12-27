@@ -67,7 +67,17 @@ pub struct DiskInfo {
 const FAT: i64 = 0x4D44
 const EXFAT: i64 = 0x2011_BAB0
 
-/// The only ways in which Spleen changes names in a photo folder. Neither can end a file.
+/// Where a system that keeps a list of all photos has one of them now.
+@derive(Eq, Show)
+pub enum Whereabouts {
+    At { path: str }
+    /// It is not on the list any more.
+    Gone
+    /// The list can't be asked, or was made anew.
+    Unknown
+}
+
+/// The only ways in which Spleen changes names in a photo folder. Neither can end a file. And how to tell files apart.
 pub shareable service Names {
     /// Gives whatever is at `from` the name `to` in one step, unless something has that name. Fails with `ENOTSUP`
     /// if the disk can't promise that.
@@ -77,6 +87,10 @@ pub shareable service Names {
     /// What tells `folder` from any other that is ever at its path, on this disk or another one, also after a restart.
     /// Fails with `ENOTSUP` if the disk gives files and folders no lasting numbers.
     fn mark(folder: str) -> str fails { std.sys.IoError };
+    /// By what the system's list of photos knows the one at `path`, whatever becomes of its name. Only phones have a list.
+    fn number(path: str) -> Option<str>;
+    /// Where the photo with this number is.
+    fn find(number: str) -> Whereabouts;
 }
 
 priv fn check(succeeded: i32, path: str) needs { Kernel } fails { std.sys.IoError } {
@@ -131,6 +145,8 @@ pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
             _ => fail std.sys.io_of(std.os.ENOTSUP, folder),
         }
     }
+    fn number(_path: str) -> Option<str> { .None }
+    fn find(_number: str) -> Whereabouts { .Unknown }
 }
 
 /// What an entry with these attributes is for Spleen. A file is `.Other` unless its contents are certain to be

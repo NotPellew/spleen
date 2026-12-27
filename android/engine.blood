@@ -37,8 +37,13 @@ const BACK: u32 = 115
 const SETTLE: u32 = 116
 const START: u32 = 117
 const LIST: u32 = 118
-/// Comes with a `Landed` as JSON in place of the folder.
+/// Comes with `News` as JSON in place of the folder.
 const LANDED: u32 = 119
+
+/// Questions to Java about Android's list of photos: the number of the one at a path, and the path of the one with a
+/// number. The answer to the second is empty if the photo is not on the list any more.
+const NUMBER: u32 = 1
+const PATH: u32 = 2
 
 /// Where Android lets an app move photos.
 const TOPS: [str; 2] = ["DCIM", "Pictures"]
@@ -47,23 +52,34 @@ extern service Phone { fn tell(code: u32, data: [u8]) = "spleen_tell"; }
 
 shareable extern service Turn { fn is_over() -> i32 = "spleen_is_over"; }
 
+/// Writes the answer into `out` and returns its length, or less than 0 if there is none.
+shareable extern service Photos { fn ask(question: u32, about: [u8], mut out: [u8]) -> i64 = "spleen_ask"; }
+
+fn ask(question: u32, about: str) -> Option<str> needs { Photos } {
+    let out: Vec<u8> = Vec.filled(8192, 0)
+    let length = Photos.ask(question, about, mut out)
+    if length < 0 { .None } else { .Some(std.text.from_utf8_lossy(out[0..length.to_u64()])) }
+}
+
 /// Java ends a scan when the person chooses another folder.
 layer Impatient: spleen.scan.Patience needs { Turn } { fn is_over() -> bool { Turn.is_over() != 0 } }
 
 /// On a phone, only the system may move photos.
-layer NoMoves: spleen.system.Names needs { std.sys.Fs, std.os.Libc } {
+layer NoMoves: spleen.system.Names needs { std.sys.Fs, std.os.Libc, Photos } {
     fn rename(_from: str, to: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, to) }
     fn remove_folder(path: str) fails { std.sys.IoError } {
         try { std.os.rmdir(path)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
     }
     /// There is only one disk, the phone's own.
     fn mark(folder: str) -> str fails { std.sys.IoError } { "${std.sys.Fs.lstat(folder)?.inode}" }
-}
-
-@derive(std.Json)
-priv struct Errand {
-    from: str
-    to: str
+    fn number(path: str) -> Option<str> { ask(NUMBER, path) }
+    fn find(number: str) -> spleen.system.Whereabouts {
+        let .Some(listed) = ask(PATH, number) else { return .Unknown }
+        if listed.is_empty() { return .Gone }
+        // Spelled like the folder of a library. The list may be behind, so the photo has to be there.
+        let .Some(path) = (try std.sys.Fs.resolve(listed)).ok() else { return .Unknown }
+        .At(path)
+    }
 }
 
 /// Errands are relative to `base`, and `folder` is the chosen folder that they are about.
@@ -71,15 +87,14 @@ priv struct Errand {
 priv struct Order {
     folder: str
     base: str
-    errands: Vec<Errand>
+    errands: Vec<spleen.moves.Errand>
 }
 
-/// Android gave a file the place `real` instead of `meant`. Both are in the phone's storage.
+/// Where Android has photos that it was asked to move. The places are in the phone's storage.
 @derive(std.Json)
-priv struct Landed {
+priv struct News {
     folder: str
-    meant: str
-    real: str
+    photos: Vec<spleen.moves.Landed>
 }
 
 /// The number of a box, as it travels: eight bytes, highest first.
@@ -158,8 +173,7 @@ priv fn last_used(chosen: str) -> Option<spleen.moves.Library> needs { std.sys.F
     .None
 }
 
-priv fn carry(chosen: str, l: spleen.moves.Library, moves: Vec<(str, str)>) needs { Phone } {
-    let errands = [Errand { from: from.clone(), to: to.clone() } for (from, to) in moves]
+priv fn carry(chosen: str, l: spleen.moves.Library, move errands: Vec<spleen.moves.Errand>) needs { Phone } {
     Phone.tell(CARRY, std.json.encode(Order { folder: chosen.clone(), base: base_of(chosen, l), errands }))
 }
 
@@ -216,12 +230,10 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
             carry(chosen, l, l.hand_back(number)?)
         },
         LANDED => {
-            let news = std.json.decode<Landed>(chosen)?
+            let news = std.json.decode<News>(chosen)?
             for l in libraries(news.folder)? {
                 let base = "${base_of(news.folder, l)}/"
-                if news.meant.starts_with(base) && news.real.starts_with(base) {
-                    l.landed(news.meant[base.len()..news.meant.len()].clone(), news.real[base.len()..news.real.len()].clone())?
-                }
+                l.landed([spleen.moves.Landed { photo: p.photo.clone(), real: p.real[base.len()..p.real.len()].clone() } for p in news.photos if p.real.starts_with(base)])?
             }
         },
         SETTLE => {
@@ -236,7 +248,7 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
 /// What Java calls through bridge.c. Anything that goes wrong becomes a sentence for the person.
 @export("spleen_work")
 pub fn work(job: u32, number: u64, folder: [u8]) {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, NoMoves, Impatient, Turn, Phone } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, NoMoves, Photos, Impatient, Turn, Phone } {
         try {
             perform(job, number, std.text.from_utf8_lossy(folder))?
         } catch {

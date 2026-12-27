@@ -14,7 +14,7 @@ void spleen_work(uint32_t job, uint64_t number, const uint8_t *folder, size_t le
 
 static JavaVM *vm;
 static jclass engine;
-static jmethodID told;
+static jmethodID told, asked;
 static atomic_int over;
 
 // Hands a message to Engine.told. Only threads that Java started may call this.
@@ -26,6 +26,23 @@ void spleen_tell(uint32_t code, const uint8_t *data, size_t length) {
     (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)length, (const jbyte *)data);
     (*env)->CallStaticVoidMethod(env, engine, told, (jint)code, bytes);
     (*env)->DeleteLocalRef(env, bytes);
+}
+
+// Asks Engine.asked something. Returns the length of the answer in out, or -1 if there is none. Only threads that Java
+// started get one.
+int64_t spleen_ask(uint32_t question, const uint8_t *about, size_t length, uint8_t *out, size_t room) {
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) return -1;
+    jbyteArray bytes = (*env)->NewByteArray(env, (jsize)length);
+    if (!bytes) return -1;
+    (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)length, (const jbyte *)about);
+    jbyteArray answer = (*env)->CallStaticObjectMethod(env, engine, asked, (jint)question, bytes);
+    (*env)->DeleteLocalRef(env, bytes);
+    if (!answer) return -1;
+    size_t size = (size_t)(*env)->GetArrayLength(env, answer);
+    if (size <= room) (*env)->GetByteArrayRegion(env, answer, 0, (jsize)size, (jbyte *)out);
+    (*env)->DeleteLocalRef(env, answer);
+    return size <= room ? (int64_t)size : -1;
 }
 
 // Whether the running scan shall end, asked by its threads and set by Java.
@@ -68,8 +85,9 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *java, void *reserved) {
     if (!found) return JNI_ERR;
     engine = (*env)->NewGlobalRef(env, found);
     told = (*env)->GetStaticMethodID(env, engine, "told", "(I[B)V");
+    asked = (*env)->GetStaticMethodID(env, engine, "asked", "(I[B)[B");
     const JNINativeMethod methods[] = {{"work", "(IJ[B)V", work}, {"end", "(Z)V", end}, {"set", "(Ljava/lang/String;Ljava/lang/String;)V", set}};
-    if (!told || (*env)->RegisterNatives(env, engine, methods, 3) != JNI_OK) return JNI_ERR;
+    if (!told || !asked || (*env)->RegisterNatives(env, engine, methods, 3) != JNI_OK) return JNI_ERR;
     vm = java;
     return blood_android_register_view((uint64_t)(uintptr_t)java);
 }
