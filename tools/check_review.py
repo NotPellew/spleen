@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import unquote
 
 from PIL import Image
 from playwright.sync_api import Page, sync_playwright
@@ -102,6 +103,41 @@ def order_all(link: str, page: Page) -> subprocess.Popen[str]:
     sender.stdin.write(order)
     sender.stdin.close()
     return sender
+
+
+def add_small_files(number: int) -> None:
+    """Adds small files, which the memory of the last scan takes for screenshots."""
+    memory = max(state.glob("*/seen-2.jsonl"), key=lambda path: path.stat().st_mtime_ns)
+    line = next(entry for entry in map(json.loads, memory.read_text("utf-8").splitlines()) if "Screenshot" in entry["path"])
+    (library / "many").mkdir()
+    with memory.open("a", encoding="utf-8", newline="\n") as file:
+        for one in range(number):
+            name = library / f"many/Screenshot_{one}.png"
+            name.write_text(f"file {one}")
+            line |= {"path": name.relative_to(library).as_posix(), "inode": name.stat().st_ino, "bytes": name.stat().st_size, "modified_ns": name.stat().st_mtime_ns}
+            line["facts"]["sha"] = str(one)
+            file.write(json.dumps(line, separators=(",", ":")) + "\n")
+
+
+def in_trash() -> dict[str, Path]:
+    """The files of `library` in the system's trash, by where they were in it."""
+    if windows:
+        return {old.relative_to(library).as_posix(): file for old, (file, _) in on_windows.in_bin(library).items()}
+    notes = (base / "data/Trash/info").glob("*.trashinfo")
+    places = {base / "data/Trash/files" / note.stem: unquote(note.read_text().splitlines()[1].removeprefix("Path=")) for note in notes}
+    return {Path(place).relative_to(library).as_posix(): file for file, place in places.items() if file.exists() and Path(place).is_relative_to(library)}
+
+
+def take_back() -> None:
+    """Puts all that `in_trash` finds back to where it was, and leaves nothing of it in the trash."""
+    for place, file in in_trash().items():
+        (library / place).parent.mkdir(parents=True, exist_ok=True)
+        file.rename(library / place)
+    if windows:
+        for _, note in on_windows.in_bin(library).values():
+            note.unlink()
+    else:
+        shutil.rmtree(base / "data/Trash", ignore_errors=True)
 
 
 def until(page: Page, holds: str) -> None:
@@ -307,17 +343,8 @@ with sync_playwright() as playwright:
         check(tree() == before and not any((base / "elsewhere").iterdir()), "a linked Clutter folder changed something")
 
     # Ended at random moments, without a chance to clean up.
-    # A longer batch makes that likely, so the scan's memory gets a line for each of many small files.
-    memory, = state.glob("*/seen-2.jsonl")
-    line = next(entry for entry in map(json.loads, memory.read_text("utf-8").splitlines()) if "Screenshot" in entry["path"])
-    (library / "many").mkdir()
-    with memory.open("a", encoding="utf-8", newline="\n") as file:
-        for number in range(1500):
-            name = library / f"many/Screenshot_{number}.png"
-            name.write_text(f"file {number}")
-            line |= {"path": name.relative_to(library).as_posix(), "inode": name.stat().st_ino, "bytes": name.stat().st_size, "modified_ns": name.stat().st_mtime_ns}
-            line["facts"]["sha"] = str(number)
-            file.write(json.dumps(line, separators=(",", ":")) + "\n")
+    # A longer batch makes that likely.
+    add_small_files(1500)
     before, count = tree(), count - 1 + 1500
     halfway = closed = 0
     chance = random.Random(1)
@@ -396,6 +423,105 @@ with sync_playwright() as playwright:
     undone = run("undo")
     check(undone.returncode == 0 and f"{rest} files are not in Clutter any more" in undone.stdout, f"unexpected answer to an undo without Clutter: {undone.stdout}")
     check(run("undo").returncode == 1 and run("scan").returncode == 0, "cannot go on after Clutter was deleted")
+
+    # The delete button, in a library of its own.
+    library = base / "Ferien & mehr"
+    for number, photo in enumerate(photos[:6]):
+        for name in (f"trip/{number}{photo.suffix}", f"backup/{number} copy{photo.suffix}"):
+            (library / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(photo, library / name)
+        Image.open(photos[30 + number]).convert("RGB").resize((540, 1200)).save(library / f"Screenshot_{number}.png")
+    run("scan")
+    whole = tree(library)
+    move_all()
+    copies = sorted(name for name in tree(library) if name.startswith("Clutter/Copies/"))
+    check(len(copies) == 6 and len(tree(library)) == 18, "unexpected suggestions")
+    kept = sorted(name for name in tree(library) if not name.startswith("Clutter/"))
+    (library / "Clutter/mine.txt").write_text("not from Spleen")
+    (library / kept[0]).unlink()
+    process, link = start()
+    page.goto(link)
+    until(page, "document.querySelector('#delete').textContent === 'Delete all 11'")
+    before = tree(library)
+    page.click("#delete")
+    if pictures:
+        page.screenshot(path=pictures / "sure.png")
+    check(page.inner_text("#question") == "Put 11 photos in the trash?" and page.evaluate("document.activeElement.textContent") == "Cancel", "the page does not ask")
+    page.keyboard.press("Enter")
+    check(tree(library) == before and not in_trash(), "Cancel deleted something")
+    # Something changes while the page asks, so the number would be wrong.
+    page.click("#delete")
+    (library / kept[1]).unlink()
+    before = tree(library)
+    page.click("#yes")
+    until(page, "document.querySelector('#status').textContent.startsWith('The folder changed')")
+    check(tree(library) == before and not in_trash(), "other photos went than those that were counted")
+    complaints.remove("Failed to load resource: the server responded with a status of 409 (Conflict) delete")
+    page.click("#delete")
+    page.click("#yes")
+    until(page, "document.querySelector('#status').textContent.includes('are in the trash')")
+    said = ("10 photos are in the trash. They stay there until you empty it. 2 copies stayed because the better version is gone or has changed. "
+            "1 other file stayed because Spleen did not bring it there or it has changed since.")
+    check(page.inner_text("#status").startswith(said), f"unexpected status {page.inner_text('#status')}")
+    if pictures:
+        page.screenshot(path=pictures / "deleted.png")
+    gone = in_trash()
+    check(len(gone) == 10 and all(file.read_bytes() == before[name][2] for name, file in gone.items()), "the trash does not have the photos")
+    check(tree(library) == {name: file for name, file in before.items() if name not in gone}, "something else changed")
+    if shutil.which("gio") and shutil.which("dbus-run-session"):
+        # In a session of its own, because the running one knows only the person's own trash.
+        listed = subprocess.run(["dbus-run-session", "--", "gio", "trash", "--list"], env=environment, capture_output=True, text=True).stdout
+        check({line.split("\t")[1] for line in listed.splitlines()} == {str(library / name) for name in gone}, "the desktop does not see the photos in the trash")
+    page.click("#undo")
+    until(page, "document.querySelector('#status').textContent.startsWith('Put back')")
+    check(page.inner_text("#status").startswith("Put back 2 photos. No longer in Clutter: 10 photos."), f"unexpected status {page.inner_text('#status')}")
+    until(page, LOADED)
+    interrupt(process, signal.SIGINT)
+    process.wait(10)
+    take_back()
+    shutil.rmtree(library)
+
+    # Ended at random moments while deleting.
+    for number in range(2):
+        library.mkdir(exist_ok=True)
+        Image.open(photos[30 + number]).convert("RGB").resize((540, 1200)).save(library / f"Screenshot_{number}.png")
+    run("scan")
+    add_small_files(60 if windows else 1500)
+    whole = tree(library)
+    halfway = 0
+    for attempt in range(8 if windows else 20):
+        move_all()
+        moved = tree(library)
+        process, link = start()
+        shown = page.request.get(link).url
+        order = json.dumps({"id": page.request.get(f"{shown}data").json()["deletable"]["id"]})
+        address, secret = shown.split("/")[2], shown.split("/")[3]
+        sender = subprocess.Popen(["curl", "-s", "-d", order, f"http://{address}/{secret}/delete"], stdout=subprocess.DEVNULL)
+        time.sleep(chance.uniform(0, 0.6 if windows else 1.5))
+        process.kill()
+        process.wait()
+        sender.wait()
+        gone, there = in_trash(), tree(library)
+        check(sorted([*gone, *there]) == sorted(moved), f"attempt {attempt}: a photo is neither in Clutter nor in the trash")
+        halfway += 0 < len(gone) < len(whole)
+        process, link = start()
+        left = page.request.get(f"{page.request.get(link).url}data").json()["deletable"]["files"]
+        check(left == len(there), f"attempt {attempt}: {left} instead of {len(there)} photos can be deleted")
+        interrupt(process, signal.SIGINT)
+        process.wait(10)
+        if there:
+            check(run("undo").returncode == 0, f"attempt {attempt}: undo left something")
+        check(len(tree(library)) == len(there) and not any(name.startswith("Clutter/") for name in tree(library)), f"attempt {attempt}: undo did not bring back what was left")
+        # Take the others back as well, and to where they were at first.
+        take_back()
+        for name in gone:
+            (library / name).rename(library / name.removeprefix("Clutter/Screenshots/"))
+        shutil.rmtree(library / "Clutter", ignore_errors=True)
+        run("undo")
+        check(sorted(entry[2] for entry in tree(library).values()) == sorted(entry[2] for entry in whole.values()), f"attempt {attempt}: something is missing")
+    print(f"ended {attempt + 1} times while deleting, {halfway} halfway")
+    check(halfway > 0, "never ended halfway while deleting, so this proved nothing")
+    library = base / "library"
 
     if unseen:
         # A double-click, with everything beside the program and nothing set up. The dialog is Windows' own.

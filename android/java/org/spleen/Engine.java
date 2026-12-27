@@ -25,10 +25,10 @@ import java.util.concurrent.TimeUnit;
 /** Runs Blood's jobs on threads of their own and carries messages. The numbers are those in engine.blood. */
 final class Engine {
     static final int PROBLEM = 3, ACCESS = 4, NIGHT = 6, LANGUAGE = 9, RETURNED = 10;
-    static final int NOTE = 99, ASK_ACCESS = 100, CARRY = 101, OPEN = 102, SCAN = 110, LOOK = 111, SHOW = 112, SETTLE = 116, START = 117, LIST = 118, LANDED = 119;
+    static final int NOTE = 99, ASK_ACCESS = 100, CARRY = 101, OPEN = 102, DISCARD = 103, SCAN = 110, LOOK = 111, SHOW = 112, SETTLE = 116, START = 117, LIST = 118, LANDED = 119, DISCARDED = 121;
     private static final int NUMBER = 1;
-    /** The places of NoSpace and NoFilesApp in TROUBLES, texts.blood. */
-    static final byte NO_SPACE = 1, NO_FILES_APP = 11;
+    /** The places of NoSpace, NoFile and NoFilesApp in TROUBLES, texts.blood. */
+    static final byte NO_SPACE = 1, NO_FILE = 2, NO_FILES_APP = 11;
     private static final String MODEL = "kinds-1.spleen";
 
     private static final Handler main = new Handler(Looper.getMainLooper());
@@ -90,6 +90,9 @@ final class Engine {
         } else if (code == CARRY) {
             String order = new String(data, StandardCharsets.UTF_8);
             main.post(() -> { if (screen != null) screen.carry(order); });
+        } else if (code == DISCARD) {
+            String order = new String(data, StandardCharsets.UTF_8);
+            main.post(() -> { if (screen != null) screen.discard(order); });
         } else if (code == OPEN) {
             String folder = new String(data, StandardCharsets.UTF_8);
             main.post(() -> { if (screen != null) screen.open(folder); });

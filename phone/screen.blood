@@ -8,7 +8,7 @@ const AHEAD: f32 = 260.0
 /// Blood keeps at most 16 MiB of pictures.
 const MOST_BYTES: u64 = 15_500_000
 /// The most photos that Android lets an app ask for at once.
-const MOST_MOVES: u64 = 2000
+pub const MOST_MOVES: u64 = 2000
 /// The heights of the bars above and below a large photo, unless the letters need more.
 const HEAD: f32 = 60.0
 const FOOT: f32 = 130.0
@@ -30,6 +30,7 @@ pub enum Msg {
     Change
     Choose { folder: u64 }
     OpenClutter
+    Delete
 }
 
 /// What Android lets the app see: no photos, only those the person chose, or all of them.
@@ -38,7 +39,7 @@ pub enum Access { Unknown, Denied, Chosen, Given }
 
 /// What the bar says about the last thing that ended.
 @derive(Copy, Eq)
-priv enum Said { Nothing, Trouble { trouble: Trouble }, Report { report: Report } }
+priv enum Said { Nothing, Trouble { trouble: Trouble }, Report { report: Report }, Deleted { deleted: spleen.moves.Deleted } }
 
 /// A photo that the person decides about.
 pub struct Offer {
@@ -134,6 +135,8 @@ pub struct Model {
     undo: Option<spleen.moves.Undoable> = .None
     /// Whether there is a Clutter folder.
     priv clutter: bool = false
+    priv deletable: spleen.moves.Deletable = spleen.moves.Deletable { files: 0, id: "" }
+    priv all_deletable: u64 = 0
     /// The large view, if it is open.
     open: Option<Viewer> = .None
     /// Where the list shall be scrolled to, so that it shows the photo from the large view.
@@ -329,6 +332,8 @@ pub fn Model.update(mut m: Model, move news: Looked) {
     m.skipped = news.skipped
     m.undo = news.undo
     m.clutter = news.clutter
+    m.deletable = news.deletable
+    m.all_deletable = news.all_deletable
     m.looked = true
     let offers: Vec<Offer> = []
     let groups: Vec<Vec<Offer>> = []
@@ -383,6 +388,12 @@ pub fn Model.report(mut m: Model, settled: Settled) {
         if h.outcome is .Unsure { r.unsure += 1 }
     }
     m.said = .Report(r)
+}
+
+/// Says how a deletion went.
+pub fn Model.deleted(mut m: Model, deleted: spleen.moves.Deleted) {
+    m.busy = false
+    m.said = .Deleted(deleted)
 }
 
 pub fn Model.approved(m: Model) -> u64 {
@@ -534,6 +545,7 @@ pub fn Model.status(m: Model) -> str {
     match m.said {
         .Trouble { trouble } => return m.words.trouble(trouble),
         .Report { report } => return m.words.report(report, top_of(m.folder)),
+        .Deleted { deleted } => return m.words.deleted(deleted),
         .Nothing => (),
     }
     if !m.looked { return "" }
@@ -700,7 +712,15 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
             v.col_at("row", at, ui.Box { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 4.0 } }) { mut v =>
                 v.col("clutter", ui.Box { gap: 10.0, style }) { mut v =>
                     v.text_box("what", m.words.clutter(top_of(m.folder)), .Fill, .Hug, m.text(mut v, 15.0, ui.FACE_REGULAR, look.ink))
-                    m.button(mut v, "open", m.words.open_clutter(), .Fill, push(look.line, look.ink), .OpenClutter)
+                    let quiet = push(look.line, look.ink)
+                    let (open, delete) = (m.words.open_clutter(), m.words.delete(m.deletable.files, m.all_deletable))
+                    // Two halves, if both labels keep to one line there.
+                    let half = (m.width - 2.0 * MARGIN - 28.0 - GAP) / 2.0
+                    let (wide_open, wide_delete) = (m.width_of(mut v, open, quiet), m.width_of(mut v, delete, quiet))
+                    m.beside(mut v, "buttons", wide_open <= half && wide_delete <= half) { mut v =>
+                        m.button(mut v, "open", open, .Fill, quiet, .OpenClutter)
+                        if m.deletable.files > 0 && !m.busy && !m.scanning { m.button(mut v, "delete", delete, .Fill, Button { ink: look.red, ..quiet }, .Delete) }
+                    }
                 }
             }
         },
@@ -885,8 +905,11 @@ impl ui.App<Msg> for Model {
             },
             .Close => m.open = .None,
             .Move => {
-                let files: Vec<(spleen.moves.Kind, spleen.moves.Stamp)> = []
-                for o in m.offers { if !o.stays && files.len() < MOST_MOVES { files.push((o.kind, o.file.clone())) } }
+                let files: Vec<(spleen.moves.Kind, spleen.moves.Stamp, Option<spleen.moves.Stamp>)> = []
+                for o in m.offers { if !o.stays && files.len() < MOST_MOVES {
+                    let better: Option<spleen.moves.Stamp> = if o.suggestion is .Some(s) { s.better.clone() } else { .None }
+                    files.push((o.kind, o.file.clone(), better))
+                } }
                 m.busy = true
                 m.is_undo = false
                 m.requests.push(.Move(Approved { files }))
@@ -903,6 +926,10 @@ impl ui.App<Msg> for Model {
             },
             .Allow => m.requests.push(.Access),
             .OpenClutter => m.requests.push(.OpenClutter),
+            .Delete => {
+                m.busy = true
+                m.requests.push(.Delete(m.deletable.id.clone()))
+            },
         }
     }
 }

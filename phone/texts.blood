@@ -3,9 +3,9 @@ namespace spleen.phone
 
 /// What went wrong. It travels through Java and C as its place in `TROUBLES`, which both use as well.
 @derive(Copy, Eq, Show)
-pub enum Trouble { Broken, NoSpace, NoFile, PhotoGone, NoFolder, NotInstalled, OtherFolder, Busy, Damaged, Halfway, NothingToUndo, NoFilesApp }
+pub enum Trouble { Broken, NoSpace, NoFile, PhotoGone, NoFolder, NotInstalled, OtherFolder, Busy, Damaged, Halfway, NothingToUndo, NoFilesApp, OtherClutter }
 
-pub const TROUBLES: [Trouble; 12] = [.Broken, .NoSpace, .NoFile, .PhotoGone, .NoFolder, .NotInstalled, .OtherFolder, .Busy, .Damaged, .Halfway, .NothingToUndo, .NoFilesApp]
+pub const TROUBLES: [Trouble; 13] = [.Broken, .NoSpace, .NoFile, .PhotoGone, .NoFolder, .NotInstalled, .OtherFolder, .Busy, .Damaged, .Halfway, .NothingToUndo, .NoFilesApp, .OtherClutter]
 
 /// How a move or an undo went.
 @derive(Copy, Eq, Show)
@@ -39,6 +39,7 @@ pub fn Words.trouble(w: Words, t: Trouble) -> str {
         .Halfway => w.say("Your phone could not finish a move. Try again.", "Dein Handy ist mit dem Verschieben nicht fertig geworden. Versuch es noch mal."),
         .NothingToUndo => w.say("There is nothing to put back.", "Es gibt nichts zurückzulegen."),
         .NoFilesApp => w.say("No app on your phone can show this folder. Look for Clutter in your gallery.", "Keine App auf deinem Handy kann diesen Ordner zeigen. Schau in deiner Galerie nach Clutter."),
+        .OtherClutter => w.say("What is in Clutter has just changed, so nothing was deleted. Look again.", "In Clutter hat sich gerade etwas geändert. Deshalb wurde nichts gelöscht. Schau noch mal nach."),
     }
 }
 
@@ -66,7 +67,7 @@ pub fn Words.part_access(w: Words) -> str { w.say("Spleen sees only the photos y
 pub fn Words.allow(w: Words) -> str { w.say("Allow access to all photos", "Zugriff auf alle Fotos erlauben") }
 pub fn Words.finding_folders(w: Words) -> str { w.say("Looking for your photo folders", "Suche deine Fotoordner") }
 pub fn Words.no_folders(w: Words) -> str { w.say("There are no photos in DCIM or Pictures that Spleen can read.", "In DCIM und Pictures sind keine Fotos, die Spleen lesen kann.") }
-pub fn Words.android_asks(w: Words) -> str { w.say("Android asks you before anything moves.", "Android fragt dich, bevor etwas verschoben wird.") }
+pub fn Words.android_asks(w: Words) -> str { w.say("Android asks you before anything happens.", "Android fragt dich, bevor etwas passiert.") }
 pub fn Words.getting_ready(w: Words) -> str { w.say("Getting ready", "Gleich geht es los") }
 pub fn Words.looked_at(w: Words, read: u64, all: u64) -> str { w.say("Looked at ${w.language.number(read)} of ${w.photos(all)}", "${w.language.number(read)} von ${w.photos(all)} angesehen") }
 pub fn Words.skipped(w: Words, n: u64) -> str { w.say("${w.photos(n)} skipped: Spleen can't read HEIC and similar formats yet.", "${w.photos(n)} übersprungen: HEIC und ähnliche Formate kann Spleen noch nicht lesen.") }
@@ -85,8 +86,16 @@ pub fn Words.uploads(w: Words) -> str { w.say("If Nextcloud's app uploads all of
 pub fn Words.purpose(w: Words) -> str { w.say("Finds screenshots, papers and copies among your photos, and moves what you approve.", "Findet Screenshots, Belege und Kopien unter deinen Fotos und verschiebt, was du auswählst.") }
 pub fn Words.folders(w: Words) -> str { w.say("Folders", "Ordner") }
 pub fn Words.plan(w: Words, top: str) -> str { w.say("Press Move, and photos marked red go to $top/Clutter, where you can delete them all at once.", "Tipp auf Verschieben, dann kommen rot markierte Fotos nach $top/Clutter. Dort kannst du sie auf einmal löschen.") }
-pub fn Words.help(w: Words) -> str { w.say("Tap a photo to change that. The magnifying glass shows it large. Spleen itself deletes nothing.", "Tipp auf ein Foto, um das zu ändern. Die Lupe zeigt es groß. Spleen selbst löscht nichts.") }
+pub fn Words.help(w: Words) -> str { w.say("Tap a photo to change that. The magnifying glass shows it large. Nothing is deleted unless you press Delete.", "Tipp auf ein Foto, um das zu ändern. Die Lupe zeigt es groß. Gelöscht wird nur, wenn du auf Löschen tippst.") }
 pub fn Words.clutter(w: Words, top: str) -> str { w.say("Everything you might want to delete is in $top/Clutter.", "Alles, was du vielleicht löschen willst, liegt in $top/Clutter.") }
+/// `all` is more than `n` if Android doesn't take them all at once.
+pub fn Words.delete(w: Words, n: u64, all: u64) -> str {
+    let shown = w.language.number(n)
+    if n < all { w.say("Delete $shown of ${w.language.number(all)}", "$shown von ${w.language.number(all)} löschen") }
+    else if n == 1 { w.say("Delete 1 photo", "1 Foto löschen") }
+    else { w.say("Delete all $shown", "Alle $shown löschen") }
+}
+pub fn Words.deleted(w: Words, d: spleen.moves.Deleted) -> str { spleen.trash.describe(d, w.language, .ThirtyDays) }
 pub fn Words.open_clutter(w: Words) -> str { w.say("Open Clutter", "Clutter öffnen") }
 pub fn Words.kind(w: Words, kind: spleen.moves.Kind) -> str {
     match kind {

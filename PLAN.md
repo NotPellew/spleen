@@ -4,11 +4,11 @@ The spleen filters blood and clears out old cells. Written 2026-12-23. Status: s
 
 ## Goal
 
-Point Spleen at a photo folder. It suggests clutter, you review it on a local page, and approved files move to a `Clutter` folder with one-click undo. An AI agent can do the same work through the command line, but there is no command to approve a move.
+Point Spleen at a photo folder. It suggests clutter, you review it on a local page, and approved files move to a `Clutter` folder with one-click undo. An AI agent can do the same work through the command line, but there is no command to approve a move or to delete.
 
 **In version 1:** screenshots, papers and receipts, exact copies and near-exact copies.
 
-**Not in version 1:** blurry shots, look-alike shots, memes, trips, faces, videos, HEIC photos, deleting anything, Nextcloud's own API, a native window.
+**Not in version 1:** blurry shots, look-alike shots, memes, trips, faces, videos, HEIC photos, deleting anything for good, Nextcloud's own API, a native window.
 
 ## Why these types
 
@@ -23,7 +23,7 @@ From the test on 347 of the owner's photos:
 
 ## Written in Blood
 
-Everything that ships is Blood, except the review page's HTML, CSS and JavaScript. No C code, OpenBLAS or ONNX Runtime.
+Everything that ships is Blood, except the review page's HTML, CSS and JavaScript. No OpenBLAS or ONNX Runtime, and C only in two small bridges, to Java on Android and to the recycle bin on Windows.
 
 Measured on the main PC (Ryzen 7 9800X3D) with Blood 0.0.19.
 
@@ -96,7 +96,16 @@ The check of step 4 again, 2026-12-26, on 299 of the owner's photos that no mode
 
 ## Safety rules
 
-- **Never delete.** Spleen can change names in a photo folder in only two ways: rename a file, and remove a folder with nothing in it. Neither can end a photo, whatever other programs do at the same time.
+- **Never delete for good.** Spleen can change names in a photo folder in only two ways: rename a file, and remove a folder with nothing in it. Neither can end a photo, whatever other programs do at the same time. Only a person can send photos to the trash, with the delete button.
+- **Delete means the trash** (since 2026-12-27). The button counts exactly the photos that would go, from all moves of the library that are still in Clutter. If that changes before the person says yes, nothing goes.
+  - *Only what is certain.* A photo goes if it is at its place in Clutter and still the file in the log, by the same check as undo. Everything else stays and is counted.
+  - *Never the last version.* The log has the better version of each copy. The copy goes only if that one is still there and unchanged, in its old place or in Clutter as a photo that stays or that the person sent there themselves. Spleen follows such a chain to its end and checks it at the moment of deleting, so two copies never vouch for each other. For copies from before this rule, the log has nothing, so they stay.
+  - *Linux:* the trash of freedesktop.org on the same disk. The note about where the photo was is flushed first, then one rename follows. Where there is no such trash, Spleen refuses.
+  - *Windows:* the shell's recycle bin, set up to fail instead of deleting for good. But when the bin is full, Windows silently deletes the oldest things in it. So Spleen reads how much fits and how much is in it, leaves 10% free, and looks again every 50 photos. If Windows doesn't say, or the bin is switched off, Spleen refuses.
+  - *Android:* the system's own question, for at most 2,000 photos, because it accepts no more. The better versions are checked right before that question; after a yes, Android itself does the rest.
+    Tried in the emulator with 2,609 photos: 2,000 went, then 609, also when the app was killed during the question. For about 6% of files written just before, Android 17 showed a time that was 4 ms too early until its cache was dropped. Spleen then takes such a photo for a changed one: it stays, is counted, and undo brings it back.
+  - *Interrupted:* each photo is in Clutter or in the trash. Nothing has to be repaired, because the log doesn't change: what is no longer in Clutter counts as deleted.
+  - *Not for agents:* there is no command, and the page's request is protected like the one for a move.
 - **Never overwrite.** A move is one step on every system, a rename that fails if something has the new name (`renameat2` with `RENAME_NOREPLACE` on Linux, `MoveFileExW` on Windows, the system itself on Android). Where the disk can't promise that, as with NFS, Spleen refuses to move anything and says so. Until 2026-12-26, Linux gave a file its second name first and then removed the old one. Two reviews found ways to lose a photo between those steps.
 - **Journal first.** Each batch is written and flushed to a plain log file before the first move, with everything that identifies each photo: disk, file number, size and time. No photo moves out of or into a folder that can't be flushed. After a crash, the next start moves nothing. It only looks where each photo is: those that went stay in the log, and undo puts them back. A photo leaves the log only when it is sure that it didn't go, or when an undo has emptied its place in Clutter or finds it empty. An interrupted undo is finished by the next one, which then stops. Batches have numbers that are never used again, so an old review page can't undo a later one. A place in Clutter that the log still names is never given to another photo, even if it is empty, because undo would take one for the other.
 - **One library, not one path.** The log knows the library folder by its file number and the moment it was made (on Windows, by the disk's serial number). If another folder is at its path, such as another USB drive, undo refuses, says why and keeps the log. It looks again before every single move back; only a swap in the split second between that look and the move would go unnoticed. A folder restored from a backup counts as another one, too. Its photos stay in Clutter, where you can move them by hand. FAT and exFAT have no lasting numbers, so Spleen moves nothing there, on Linux as well.
@@ -106,7 +115,7 @@ The check of step 4 again, 2026-12-26, on 299 of the owner's photos that no mode
 - **People delete what is in Clutter.** That is what it is for. Undo brings back what is left, says how many photos are no longer there, and takes those off the log, so that earlier moves can still be undone. The trash counts as deleted, too, and Spleen never takes anything out of it. On Android, it asks the list of photos, because Android 13 to 16 rename a photo in the trash and Android 17 keeps it in another folder. A photo that later comes back from the phone's trash stays in Clutter.
 - **No move blocks the ones before it.** Undo starts with the newest move. If it brings nothing back, for whatever reason, that move goes behind all others and the next undo is about the one before. What couldn't go back stays in the log and gets its turn again. An undo that was interrupted keeps its place.
 - **Stay inside the folder.** Symlinks are not followed.
-- **Approval only on the page.** There is no approve command, and `review` never prints the page's private link. The link the browser is started with shows up in the process list, so it works once and leads to a second, secret address. This stops mistakes, not a hostile agent: one with your shell can move files without Spleen.
+- **Approval only on the page.** There is no command to approve a move or to delete, and `review` never prints the page's private link. The link the browser is started with shows up in the process list, so it works once and leads to a second, secret address. This stops mistakes, not a hostile agent: one with your shell can move files without Spleen.
 - **Pictures stay local.** Spleen gives the agent file names, types and scores, never pixels. File names do reach the agent's provider. Spleen cannot stop an agent that may read files from opening a photo itself; `--help` tells it not to. Before that line, 3 of 4 test sessions opened photos; after it, none of 12 did. The test pictures changed at the same time, so the line may not be the only reason.
 - **Dropping is visible.** The review page says how many suggestions were dropped before, so an agent cannot hide any unnoticed.
 
@@ -138,7 +147,7 @@ Each step ends with a check that has to pass before the next one starts.
 | Risk | What we do |
 |---|---|
 | Blood is pre-alpha, its repo is 11 days old, and it breaks compatibility freely | Pin one version, now 0.0.23. Upgrade only on purpose, with the full checks |
-| Its ownership checker accepts some unsafe programs | No C code except a small bridge to Java in the Android app, and `Unsafe` only for the folder dialog. `system.blood` calls two Linux and thirteen Windows functions directly. The dialog, in `dialog.blood`, is called by the addresses of its functions, which no compiler checks. It runs only after a double-click, before the scan, and hands over nothing but a path. File safety rests on the journal and tests, not on the compiler |
+| Its ownership checker accepts some unsafe programs | Two small pieces of C: a bridge to Java in the Android app, and `trash_windows.c`, 100 lines for the recycle bin, because Windows wants to call back an object there. `Unsafe` only for the folder dialog. `system.blood` calls two Linux and thirteen Windows functions directly, `desktop.blood` one of Windows. The dialog, in `dialog.blood`, is called by the addresses of its functions, which no compiler checks. It runs only after a double-click, before the scan, and hands over nothing but a path. File safety rests on the journal and tests, not on the compiler |
 | Other compiler bugs | Report them upstream (they take issues, not outside pull requests). Keep the Python test as a second opinion on results |
 | Few people know Blood | Accepted: it's part of the point |
 | `image` refuses valid files: PNGs with leftover data after their end, and by default anything over 32 megapixels | Both handled in `picture.blood`. Every file that cannot be read is reported and tried again in the next scan |

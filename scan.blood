@@ -372,6 +372,22 @@ pub fn libraries(folder: str, top: str) -> Vec<spleen.moves.Library> needs { std
     [spleen.moves.Library { root, within, records: std.path.join(state, MOVES_TO_TOP) }, own]
 }
 
+/// All libraries whose Clutter is in `top` itself, whichever folder below it their photos came from. A record says which
+/// folder its Clutter is in, so it doesn't matter that some of these are about other ones.
+pub fn sharing(top: str) -> Vec<spleen.moves.Library> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+    let own = library(top)?
+    let (root, state) = places(top)?
+    let all = std.path.parent(state) ?? "/"
+    let out: Vec<spleen.moves.Library> = [own.clone()]
+    for entry in (try std.sys.Fs.list(all)).ok() ?? [] {
+        for kept in [OWN_MOVES, MOVES_TO_TOP] {
+            let records = std.path.join(std.path.join(all, entry.name), kept)
+            if records != own.records && std.sys.Fs.exists(records)? { out.push(spleen.moves.Library { root: root.clone(), records }) }
+        }
+    }
+    move out
+}
+
 /// The photos that are in `folder` now.
 pub fn names(folder: str) -> Names needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
     let (root, _) = places(folder)?

@@ -31,7 +31,7 @@ import org.json.JSONObject;
 
 /** The window around Blood's screen, and the things that only Android's own classes can do: ask for access and move photos. */
 public final class Main extends Activity {
-    private static final int ACCESS_ANSWER = 1, MOVE_ANSWER = 2;
+    private static final int ACCESS_ANSWER = 1, MOVE_ANSWER = 2, TRASH_ANSWER = 3;
 
     private record Message(int code, byte[] data) {}
 
@@ -42,6 +42,8 @@ public final class Main extends Activity {
     /** What to do once the person agrees, and the chosen folder that this is about. */
     private List<Errand> errands = List.of();
     private String asked = "";
+    /** The photos that the person was asked to delete. */
+    private JSONObject unwanted;
     /** What Blood was told last: 0 for no photos, 1 for all of them, 2 for those the person chose. */
     private byte access;
     private final ArrayDeque<Message> waiting = new ArrayDeque<>();
@@ -171,8 +173,50 @@ public final class Main extends Activity {
         });
     }
 
+    /** Asks the person whether the photos in {@code json} may go to the trash. Android puts them there itself. */
+    void discard(String json) {
+        Engine.desk.execute(() -> {
+            try {
+                JSONObject order = new JSONObject(json);
+                JSONArray list = order.getJSONArray("photos");
+                List<Uri> photos = new ArrayList<>();
+                for (int i = 0; i < list.length(); i++) photos.add(Photos.uri(list.getString(i)));
+                PendingIntent question = photos.isEmpty() ? null : MediaStore.createTrashRequest(getContentResolver(), photos, true);
+                runOnUiThread(() -> {
+                    unwanted = order;
+                    try {
+                        if (question == null) discarded(true);
+                        else startIntentSenderForResult(question.getIntentSender(), TRASH_ANSWER, null, 0, 0, 0);
+                    } catch (IntentSender.SendIntentException e) {
+                        Log.e("Spleen", "Android did not ask", e);
+                        discarded(true);
+                    }
+                });
+            } catch (JSONException | RuntimeException e) {
+                Log.e("Spleen", "cannot ask for these photos", e);
+                say(Engine.PROBLEM, new byte[] {Engine.NO_FILE});
+            }
+        });
+    }
+
+    /** Lets Blood see what became of the photos. */
+    private void discarded(boolean agreed) {
+        try {
+            byte[] news = new JSONObject().put("order", unwanted).put("agreed", agreed).toString().getBytes(StandardCharsets.UTF_8);
+            byte[] folder = unwanted.getString("folder").getBytes(StandardCharsets.UTF_8);
+            Engine.desk.execute(() -> {
+                Engine.work(Engine.DISCARDED, 0, news);
+                Engine.work(Engine.LOOK, 0, folder);
+            });
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        unwanted = null;
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == TRASH_ANSWER && unwanted != null) discarded(result == RESULT_OK);
         // If Android ended the app meanwhile, the next scan sorts out what was left.
         if (request != MOVE_ANSWER || asked.isEmpty()) return;
         List<Errand> all = errands;

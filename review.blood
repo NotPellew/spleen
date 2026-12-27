@@ -15,6 +15,7 @@ const FINISH: u32 = 9
 const ICON: u32 = 10
 const STAY: u32 = 11
 const SHOW: u32 = 12
+const DELETE: u32 = 13
 const SECURITY: str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 @derive(Copy)
@@ -37,6 +38,7 @@ priv struct Shown {
     undo: Option<spleen.moves.Undoable>
     /// Whether there is a Clutter folder to open.
     clutter: bool
+    deletable: spleen.moves.Deletable
 }
 
 /// `id` is the offer's place in the view.
@@ -69,6 +71,13 @@ priv struct MoveOrder {
 @derive(std.Json, Copy)
 priv struct UndoOrder { batch: u64 }
 
+/// `id` stands for exactly the photos whose number the person saw.
+@derive(std.Json)
+priv struct DeleteOrder { id: str }
+
+@derive(std.Json)
+priv struct Answer { said: str }
+
 @derive(std.Json)
 priv struct Done {
     moved: u64
@@ -97,14 +106,17 @@ pub service Session {
 pub struct Totals {
     moved: u64
     put_back: u64
+    /// Those that went to the system's trash.
+    deleted: u64 = 0
 }
 
 /// `earlier` is what had been turned down before.
-pub layer Session.Page(move folder: str, move earlier: spleen.drops.Drops, move code: str, move secret: str): http.App, Session needs { std.sys.Fs, std.sys.Env, spleen.system.Names, spleen.desktop.Desktop } {
+pub layer Session.Page(move folder: str, move earlier: spleen.drops.Drops, move code: str, move secret: str): http.App, Session needs { std.sys.Fs, std.sys.Env, spleen.system.Names, spleen.desktop.Desktop, spleen.trash.Trash } {
     let opened: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
     let finished: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
     let moved: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let put_back: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let deleted: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let view: std.sync.Mutex<View> = std.sync.Mutex.new<View>(View { number: 0, offers: [] })
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -120,6 +132,7 @@ pub layer Session.Page(move folder: str, move earlier: spleen.drops.Drops, move 
         b.add(.Post, "/{secret}/move", MOVE)?
         b.add(.Post, "/{secret}/undo", UNDO)?
         b.add(.Post, "/{secret}/show", SHOW)?
+        b.add(.Post, "/{secret}/delete", DELETE)?
         b.add(.Post, "/{secret}/finish", FINISH)?
     }
 
@@ -146,13 +159,13 @@ pub layer Session.Page(move folder: str, move earlier: spleen.drops.Drops, move 
                 finished.store(true, .Release)
                 http.Response.no_content()
             },
-            _ => work(folder, earlier, view, moved, put_back, req),
+            _ => work(folder, earlier, view, moved, put_back, deleted, req),
         })
     }
 
     fn is_finished() -> bool { finished.load(.Acquire) }
 
-    fn totals() -> Totals { Totals { moved: moved.load(.Acquire), put_back: put_back.load(.Acquire) } }
+    fn totals() -> Totals { Totals { moved: moved.load(.Acquire), put_back: put_back.load(.Acquire), deleted: deleted.load(.Acquire) } }
 }
 
 /// The browser names the person's languages with every question, the most important one first.
@@ -190,7 +203,7 @@ needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, 
         }
         v.number
     }
-    Shown { folder: folder.clone(), view: number, offers: move shown, hidden, undo: library.newest()?, clutter: library.clutter()? is .Some(_) }
+    Shown { folder: folder.clone(), view: number, offers: move shown, hidden, undo: library.newest()?, clutter: library.clutter()? is .Some(_), deletable: spleen.moves.contents_of([library.clone()])?.deletable(spleen.moves.MOST) }
 }
 
 priv fn asked_for(view: std.sync.Mutex<View>, number: str, id: str, wants_better: bool) -> Option<spleen.moves.Stamp> {
@@ -238,19 +251,19 @@ needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, 
     let reserved = library.reserved()?
     let transfers: Vec<spleen.moves.Transfer> = []
     let left: Vec<Left> = []
-    // Each file once, with the offer it was shown for.
-    let files: Vec<(spleen.moves.Stamp, spleen.suggest.Suggestion)> = [(offer.file.clone(), offer.clone()) for offer in chosen]
+    // Each file once, with its better version and the offer it was shown for.
+    let files: Vec<(spleen.moves.Stamp, Option<spleen.moves.Stamp>, spleen.suggest.Suggestion)> = [(offer.file.clone(), offer.better.clone(), offer.clone()) for offer in chosen]
     let taken: Set<str> = Set.new<str>()
     for offer in ordered(view, order.view, order.better)? {
         let .Some(better) = offer.better else { fail .Outdated }
-        if taken.insert(better.path.clone()) { files.push((better.clone(), offer.clone())) }
+        if taken.insert(better.path.clone()) { files.push((better.clone(), .None, offer.clone())) }
     }
-    for (file, offer) in files {
+    for (file, better, offer) in files {
         if !current.contains(offer) {
             left.push(Left { path: file.path.clone(), why: .Changed })
             continue
         }
-        try { transfers.push(library.plan(offer.kind, file, mut reserved)?) } catch {
+        try { transfers.push(library.plan(offer.kind, file, better, mut reserved)?) } catch {
             std.NotFound { .. } => left.push(Left { path: file.path.clone(), why: .Missing }),
             std.sys.IoError { .. } => left.push(Left { path: file.path.clone(), why: .Refused }),
         }
@@ -273,8 +286,9 @@ priv fn work(
     view: std.sync.Mutex<View>,
     moved: std.sync.Atomic<u64>,
     put_back: std.sync.Atomic<u64>,
+    deleted: std.sync.Atomic<u64>,
     req: http.Request,
-) -> http.Response needs { std.sys.Fs, std.sys.Env, spleen.system.Names, spleen.desktop.Desktop } {
+) -> http.Response needs { std.sys.Fs, std.sys.Env, spleen.system.Names, spleen.desktop.Desktop, spleen.trash.Trash } {
     let language = language_of(req)
     try {
         match req.route_id() {
@@ -292,6 +306,11 @@ priv fn work(
                 let result = done(spleen.scan.library(folder)?.undo(.Some(req.json<UndoOrder>()?.batch))?, [])
                 let _ = put_back.fetch_add(result.moved, .AcqRel)
                 http.Response.json(200, result)
+            },
+            DELETE => {
+                let .Some(result) = spleen.scan.library(folder)?.delete(req.json<DeleteOrder>()?.id)? else { fail Refusal.Outdated }
+                let _ = deleted.fetch_add(result.gone, .AcqRel)
+                http.Response.json(200, Answer { said: spleen.trash.describe(result, language, .UntilEmptied) })
             },
             // Whatever the page sends, only this one folder is ever opened.
             SHOW => {
@@ -320,7 +339,7 @@ priv fn random_name() -> str needs { std.sys.Random } fails { std.os.Errno } {
 
 /// Opens the review page for `folder` in the browser and serves it until the page is finished or
 /// the program is interrupted.
-pub fn run(folder: str, words: spleen.window.Words) -> Totals needs { std.sys.Stdio, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, spleen.desktop.Desktop }
+pub fn run(folder: str, words: spleen.window.Words) -> Totals needs { std.sys.Stdio, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, spleen.desktop.Desktop, spleen.trash.Trash }
 fails { std.sys.IoError, std.os.Errno, http.RouteConflict, Problem, spleen.scan.Problem, spleen.moves.Problem } {
     let _ = spleen.scan.suggestions(folder)?
     let library = spleen.scan.library(folder)?

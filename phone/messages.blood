@@ -18,8 +18,11 @@ pub struct Looked {
     skipped: u64
     found: Vec<Found>
     undo: Option<spleen.moves.Undoable>
-    /// Whether there is a Clutter folder.
+    /// Whether there is something in the Clutter folder.
     clutter: bool
+    /// What can be deleted from there at once, and how many photos there are if Android would take more.
+    deletable: spleen.moves.Deletable
+    all_deletable: u64
 }
 
 @derive(Copy, Eq, Hash)
@@ -52,7 +55,8 @@ pub struct Decision {
     stays: bool
 }
 
-pub struct Approved { files: Vec<(spleen.moves.Kind, spleen.moves.Stamp)> }
+/// Each file with the better version that it is a copy of, if any.
+pub struct Approved { files: Vec<(spleen.moves.Kind, spleen.moves.Stamp, Option<spleen.moves.Stamp>)> }
 
 pub struct Settled {
     handled: Vec<spleen.moves.Handled>
@@ -72,6 +76,8 @@ pub enum Request {
     Look
     /// Show the Clutter folder in another app.
     OpenClutter
+    /// Put the photos that `id` stands for in the trash, and answer with `Deleted` and `Looked`.
+    Delete { id: str }
     Show { wish: Wish }
     Decide { decision: Decision }
     /// Move these files, then answer with `Settled` and `Looked`.

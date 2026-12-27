@@ -2,9 +2,9 @@
 
 # Spleen, the photo tidier
 
-**Gathers the screenshots, receipts and copies from among your photos in one folder, so that you can delete them all at once.** It runs on your own device, deletes nothing by itself, and has an undo button.
+**Gathers the screenshots, receipts and copies from among your photos in one folder, so that you can delete them all at once.** It runs on your own device, deletes nothing unless you press Delete, and has an undo button.
 
-By hand, you would open thousands of photos one by one. Spleen looks at all of them, sorts the clutter into three groups and marks it for you. You look it over, tap what should stay, and press one button. Then everything you might want to delete is in one place, the folder `Clutter`. *Open Clutter* shows it in your file manager, so that you can empty it when you like, or keep it.
+By hand, you would open thousands of photos one by one. Spleen looks at all of them, sorts the clutter into three groups and marks it for you. You look it over, tap what should stay, and press one button. Then everything you might want to delete is in one place, the folder `Clutter`. *Open Clutter* shows it in your file manager, and *Delete all* puts it in the trash when you like.
 
 Your spleen filters your blood. This one filters your photos, and it is written in [Blood](https://github.com/anomalyco/blood).
 
@@ -22,7 +22,8 @@ Your spleen filters your blood. This one filters your photos, and it is written 
 
 ## Your photos are safe
 
-- **You decide what gets deleted.** Spleen only moves clutter to the folder `Clutter`, and undo puts the last move back. Once you delete something there yourself, Spleen can't bring it back.
+- **Nothing is deleted unless you press Delete.** Until then, clutter only moves to the folder `Clutter`, and undo puts the last move back.
+- **Delete means the trash.** You are asked once more, with the number of photos. They go to the trash of your system, never away for good. Only photos go that Spleen itself moved to `Clutter` and that haven't changed since. A copy goes only while its better version is still there. Whatever stays, Spleen says how many and why. It can't take anything out of the trash again, but you can.
 - **Nothing is overwritten.** Each photo moves in a single step that fails if something has the name already. Where a disk can't promise that, Spleen refuses to move anything.
 - **Nothing is uploaded.** There is no account. The image model has 16 MB and runs on your device.
 - **Crashes are planned for.** The tests kill Spleen at 40 random moments while it works, and [a model of every step](PLAN.md) is checked for all possible orders of events.
@@ -57,8 +58,9 @@ If something goes wrong, the window stays open and says what to do. To undo a mo
 
 **Phones**
 - Android lets apps move photos only within `DCIM` and `Pictures`, so downloads and WhatsApp's own folder stay out of reach. Clutter goes to `DCIM/Clutter` or `Pictures/Clutter`.
-- Android asks you before the app may see your photos, and before each move.
-- *Open Clutter* opens Android's Files app, which deletes for good and says so. Most galleries have a trash instead, but show each folder in Clutter as an album of its own.
+- Android asks you before the app may see your photos, before each move and before each deletion.
+- *Delete all* puts up to 2,000 photos in the trash at a time, because Android takes no more in one question. Android deletes them for good after 30 days. Until then, a gallery app that shows Android's trash can bring them back.
+- *Open Clutter* opens Android's Files app, which deletes for good and says so. *Delete all* in Spleen uses the trash instead.
 - Keep the app open while it looks through your photos. In the background, Android slows it down or stops it. It goes on when you come back.
 
 **Cloud backups**
@@ -67,16 +69,21 @@ If something goes wrong, the window stays open and says what to do. To undo a mo
 - On a PC with Nextcloud's sync folder, the moves happen on the server too.
 - OneDrive on Windows: photos that are only online, or might be, are skipped and counted, never downloaded. To include them, choose *Always keep on this device* in Explorer and scan again.
 
+**Where it refuses to delete photos**
+- Places without a trash, such as many network drives. You can still open `Clutter` and delete there.
+- On Windows, when the recycle bin is switched off or nearly full, or a photo is too large for it, because Windows would delete something for good then.
+- Copies moved with a version of Spleen from before the delete button, because it didn't write down which better version they belong to.
+
 **Where it refuses to move photos**
 - Memory cards and USB sticks with FAT or exFAT on a PC, because files have no lasting numbers there, and Spleen could not tell after a crash which photo is which.
 - Network drives over NFS.
 - Undo works only in the very folder the photos were moved in, not in a copy of it from a backup.
 
-**Not tested yet:** Windows 10, a real OneDrive account, Dropbox, Google Drive, network drives on Windows, a real power cut.
+**Not tested yet:** Windows 10, a full recycle bin, a real OneDrive account, Dropbox, Google Drive, network drives on Windows, a real power cut.
 
 ## Use it with an AI agent
 
-Any agent with a shell can use Spleen: `spleen --help` tells it everything. It can scan, list and drop suggestions and open the review page, but only you can approve a move, on that page. Spleen gives the agent file names, types and scores, but no pictures. File names do reach the agent's provider. An agent that may read your files could also open the photos itself; the help tells it not to, but only the agent's own permissions can prevent it.
+Any agent with a shell can use Spleen: `spleen --help` tells it everything. It can scan, list and drop suggestions and open the review page, but only you can approve a move or delete anything, on that page. Spleen gives the agent file names, types and scores, but no pictures. File names do reach the agent's provider. An agent that may read your files could also open the photos itself; the help tells it not to, but only the agent's own permissions can prevent it.
 
 ## Develop
 
@@ -104,6 +111,7 @@ Needs Blood 0.0.23, Clang 16 or newer, and `uv` for the developer tools. On Wind
 | `picture.blood`, `exif.blood` | Turns a photo's bytes into what Spleen compares |
 | `review.blood`, `page.blood` | The private review page: its server, and its HTML, CSS and JavaScript |
 | `moves.blood` | Moves files, survives crashes, undoes moves. `moves_model_tests.blood` proves the steps |
+| `deleting.blood`, `trash.blood` | Decide what may go from Clutter to the trash, and put it there. `trash_windows.c` does the last step on Windows |
 | `system.blood`, `dialog.blood` | The few Linux and Windows functions that Blood's library lacks, and Windows' dialog for choosing a folder |
 | `phone/` | The phone app's screen |
 | `android/` | What connects that screen and the engine above with Android |

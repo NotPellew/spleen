@@ -27,7 +27,7 @@ test "folders to choose from are those with photos, and a whole only if it is mo
         let l = libraries("/phone/DCIM/Camera", "/phone/DCIM")?[0].clone()
         let reserved = l.reserved()?
         let transfers: Vec<spleen.moves.Transfer> = []
-        for path in ["a.jpg", "2024/b.jpg"] { transfers.push(l.plan(.Copy, at(path, std.sys.Fs.lstat("/phone/DCIM/Camera/$path")?).stamp(), mut reserved)?) }
+        for path in ["a.jpg", "2024/b.jpg"] { transfers.push(l.plan(.Copy, at(path, std.sys.Fs.lstat("/phone/DCIM/Camera/$path")?).stamp(), .None, mut reserved)?) }
         let _ = l.apply(transfers)?
         put("/phone/DCIM/New/e.jpg")?
         for is_there in [true, false] {
@@ -41,13 +41,13 @@ test "folders to choose from are those with photos, and a whole only if it is mo
         // The same for a top as a whole.
         let whole = library("/phone/DCIM")?
         reserved = whole.reserved()?
-        let _ = whole.apply([whole.plan(.Copy, at("Camera/a.jpg", std.sys.Fs.lstat("/phone/DCIM/Camera/a.jpg")?).stamp(), mut reserved)?])?
+        let _ = whole.apply([whole.plan(.Copy, at("Camera/a.jpg", std.sys.Fs.lstat("/phone/DCIM/Camera/a.jpg")?).stamp(), .None, mut reserved)?])?
         assert folders("/phone", ["DCIM"]) == [Folder { path: "DCIM", photos: 1 }, Folder { path: "DCIM/Camera", photos: 1 }]
 
         // Also if the system chose another name and Spleen was ended before it heard of that, until that photo is deleted.
         let photo = at("2024/b.jpg", std.sys.Fs.lstat("/phone/DCIM/Camera/2024/b.jpg")?).stamp()
         reserved = l.reserved()?
-        let _ = l.hand_over([l.plan(.Copy, photo, mut reserved)?])?
+        let _ = l.hand_over([l.plan(.Copy, photo, .None, mut reserved)?])?
         let renamed = "/phone/DCIM/Clutter/Copies/Camera/2024/another.jpg"
         std.sys.Fs.make_dir_all("/phone/DCIM/Clutter/Copies/Camera/2024")?
         std.sys.Fs.rename("/phone/DCIM/Camera/2024/b.jpg", renamed)?
@@ -70,13 +70,13 @@ test "Clutter goes to the folder at the top, and undo takes back older moves wit
         assert old.len() == 1 && libraries("/phone/DCIM", "/phone/DCIM")?.len() == 1
         let first = std.sys.Fs.lstat("$folder/$move_one")?
         let first_reserved = old[0].reserved()?
-        let _ = old[0].apply([old[0].plan(.Copy, at(move_one, first).stamp(), mut first_reserved)?])?
+        let _ = old[0].apply([old[0].plan(.Copy, at(move_one, first).stamp(), .None, mut first_reserved)?])?
         assert std.sys.Fs.exists("$folder/Clutter/Copies/$move_one")?
 
         let now = libraries(folder, "/phone/DCIM")?
         let second = std.sys.Fs.lstat("$folder/day/2.jpg")?
         let reserved = now[0].reserved()?
-        let _ = now[0].apply([now[0].plan(.Copy, at("day/2.jpg", second).stamp(), mut reserved)?])?
+        let _ = now[0].apply([now[0].plan(.Copy, at("day/2.jpg", second).stamp(), .None, mut reserved)?])?
         assert std.sys.Fs.read_text("/phone/DCIM/Clutter/Copies/Camera/day/2.jpg")? == "2"
         assert now[0].away()? == ["day/2.jpg"] && now[1].away()? == [move_one]
         assert names(folder)?.photos == ["day/3.jpg"]

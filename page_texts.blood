@@ -33,6 +33,13 @@ pub struct Words {
     // The folder with what was moved.
     clutter: str
     open: str
+    /// For one photo. Otherwise, {n} is their number.
+    delete_one: str
+    delete_all: str
+    sure: str
+    sure_help: str
+    deleting: str
+    cancel: str
     // The buttons below, and what became of it.
     move_photos: str
     undo: str
@@ -57,7 +64,7 @@ pub fn words(l: spleen.language.Language) -> Words {
         .English => Words {
             language: "en"
             plan: "Press Move, and photos marked red go to the folder Clutter, where you can delete them all at once."
-            help: "Click a photo to change that. One that you let stay will not be suggested again. Spleen itself deletes nothing, and you can undo a move."
+            help: "Click a photo to change that. One that you let stay will not be suggested again. Nothing is deleted unless you press Delete, and you can undo a move."
             loading: "Loading"
             finish: "Finish"
             larger_view: "Larger view"
@@ -80,6 +87,12 @@ pub fn words(l: spleen.language.Language) -> Words {
             none_left: "No suggestions left."
             clutter: "Everything you might want to delete is in the folder Clutter."
             open: "Open Clutter"
+            delete_one: "Delete 1 photo"
+            delete_all: "Delete all {n}"
+            sure: "Put {photos} in the trash?"
+            sure_help: "Until you empty the trash, you can get them back from there."
+            deleting: "Putting {photos} in the trash…"
+            cancel: "Cancel"
             move_photos: "Move {photos} to Clutter"
             undo: "Undo: put {photos} back"
             undo_nothing: "Undo: nothing of the last move is left in Clutter"
@@ -100,7 +113,7 @@ pub fn words(l: spleen.language.Language) -> Words {
         .German => Words {
             language: "de"
             plan: "Klick auf Verschieben, dann kommen rot markierte Fotos in den Ordner Clutter. Dort kannst du sie auf einmal löschen."
-            help: "Klick auf ein Foto, um das zu ändern. Was du behältst, schlägt Spleen nicht noch mal vor. Spleen selbst löscht nichts, und du kannst alles rückgängig machen."
+            help: "Klick auf ein Foto, um das zu ändern. Was du behältst, schlägt Spleen nicht noch mal vor. Gelöscht wird nur, wenn du auf Löschen klickst, und Verschieben kannst du rückgängig machen."
             loading: "Moment"
             finish: "Fertig"
             larger_view: "Große Ansicht"
@@ -123,6 +136,12 @@ pub fn words(l: spleen.language.Language) -> Words {
             none_left: "Keine Vorschläge mehr."
             clutter: "Alles, was du vielleicht löschen willst, liegt im Ordner Clutter."
             open: "Clutter öffnen"
+            delete_one: "1 Foto löschen"
+            delete_all: "Alle {n} löschen"
+            sure: "{photos} in den Papierkorb legen?"
+            sure_help: "Bis du den Papierkorb leerst, kannst du sie dort zurückholen."
+            deleting: "{photos} kommen in den Papierkorb…"
+            cancel: "Abbrechen"
             move_photos: "{photos} nach Clutter verschieben"
             undo: "Rückgängig: {photos} zurücklegen"
             undo_nothing: "Rückgängig: Vom letzten Mal ist nichts mehr in Clutter"

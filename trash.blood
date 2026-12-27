@@ -1,0 +1,190 @@
+/// The system's trash. Whatever Spleen deletes goes there, or it stays where it is.
+///
+/// On Linux that is the trash of freedesktop.org: a folder for the files and one with a note about each, on the same
+/// disk, so that a file gets there by getting another name. Windows has a function for it, which would delete for good
+/// what doesn't fit; `trash_windows.c` keeps it from that.
+namespace spleen.trash
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Refusal {
+    /// There is no trash for this disk, or it is switched off.
+    NoTrash
+    /// The trash would throw out what is in it.
+    NoRoom
+    /// Nobody can say whether it would.
+    UnknownRoom
+    NotAllowed
+}
+
+pub service Trash {
+    /// Fails unless files from `folder` can go to the trash, with `bytes` bytes in all.
+    fn check(folder: str, bytes: u64) fails { Refusal };
+    /// Gets ready for one file, and returns the path that it will have there, if that is known. This can take a while, so
+    /// the last look at the file comes after it.
+    fn expect(path: str) -> str fails { Refusal };
+    /// Puts the file there in one step.
+    fn take(path: str, target: str) fails { Refusal };
+    /// Takes back what `expect` did, because the file stays.
+    fn forget(target: str);
+    /// Makes sure that files from `folder` are still there after a power cut.
+    fn flush(folder: str);
+}
+
+@target(os: "windows")
+pub shareable extern service Bin {
+    /// 0 if the file is in the recycle bin now, 1 if it would have been deleted for good, and 2 if it could not be moved.
+    fn recycle(@ptr path: [u16]) -> i32 = "spleen_recycle";
+    /// How many bytes the recycle bin for `folder` has and may have. 1 if there is none, and 2 if Windows doesn't say.
+    fn room(@ptr folder: [u16], mut used: u64, mut most: u64) -> i32 = "spleen_bin_room";
+}
+
+/// A trash folder. `top` is where its disk begins, or "" for the one in the person's home folder.
+priv struct Place {
+    folder: str
+    top: str
+}
+
+const STICKY: u16 = 0o1000
+/// The bytes that a name may have so that its note can be called NAME.trashinfo.
+const LONGEST_NAME: u64 = 245
+
+priv fn disk_of(path: str) -> Option<u64> needs { std.sys.Fs } { .Some((try std.sys.Fs.stat(path)).ok()?.dev) }
+
+/// Where the disk with `folder` begins.
+priv fn top_of(folder: str, disk: u64) -> str needs { std.sys.Fs } {
+    let top = folder.clone()
+    while (try std.path.parent(top)).ok() is .Some(above) && above != top && disk_of(above) == .Some(disk) { top = above }
+    move top
+}
+
+/// Whether a disk is mounted at `top`. File managers look for a trash only there.
+priv fn is_mounted(top: str) -> bool needs { std.sys.Fs } {
+    let name = top.replace("\\", "\\134").replace(" ", "\\040").replace("\t", "\\011").replace("\n", "\\012")
+    ((try std.sys.Fs.read_text("/proc/self/mounts")).ok() ?? "").split("\n").any({ line => line.contains(" $name ") })
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.lstat(path)).ok() is .Some(st) { st.kind is .Dir } else { false } }
+
+/// Makes the trash at `place`, as far as it isn't there.
+priv fn is_ready(place: Place) -> bool needs { std.sys.Fs } {
+    for part in ["files", "info"] { let _ = try spleen.moves.make_lasting_folder("${place.folder}/$part") }
+    // A link to another disk would be of no use. In the home folder, people may have put their trash elsewhere.
+    (place.top.is_empty() || is_folder(place.folder)) && is_folder("${place.folder}/files") && is_folder("${place.folder}/info")
+}
+
+/// The trash for files in `folder`.
+priv fn find(folder: str) -> Option<Place> needs { std.sys.Fs, std.sys.Env } {
+    let disk = disk_of(folder)?
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let given = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
+    let data = if given.starts_with("/") { given } else if home.is_empty() { "" } else { "$home/.local/share" }
+    if !data.is_empty() {
+        let own = Place { folder: "$data/Trash", top: "" }
+        if is_ready(own) && disk_of("${own.folder}/files") == .Some(disk) { return .Some(move own) }
+    }
+    let user = std.os.current_euid()?
+    let top = top_of(folder, disk)
+    if !is_mounted(top) { return .None }
+    let shared = std.path.join(top, ".Trash")
+    if (try std.sys.Fs.lstat(shared)).ok() is .Some(st) && st.kind is .Dir && st.mode & STICKY != 0 {
+        let place = Place { folder: "$shared/$user", top: top.clone() }
+        if is_ready(place) { return .Some(move place) }
+    }
+    let own = Place { folder: std.path.join(top, ".Trash-$user"), top: top.clone() }
+    if is_ready(own) { .Some(move own) } else { .None }
+}
+
+/// What the trash knows about a file: where it was, and since when it is there, in the person's own time.
+priv fn note(place: Place, path: str) -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let time = (try std.time.local(now)).ok() ?? std.time.utc(now)
+    let shown = if place.top.is_empty() || place.top == "/" { path.clone() } else { path[place.top.len() + 1..path.len()].clone() }
+    let out = "[Trash Info]\nPath="
+    std.enc.push_percent(mut out, shown, .Path)
+    out.push("\nDeletionDate=${std.time.format_civil(time, "%Y-%m-%dT%H:%M:%S")}\n")
+    move out
+}
+
+/// Writes the note for a file. Fails if there is one with that name.
+priv fn write_note(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, text)?
+    std.sys.Fs.sync(file, .Stable)?
+}
+
+priv fn note_for(trash: str, name: str) -> str { "$trash/info/$name.trashinfo" }
+
+/// Finds a free name in the trash for the file at `path` and writes its note.
+priv fn announce(place: Place, path: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let text = note(place, path)
+    let whole = std.path.file_name(path) ?? "photo"
+    let extension = std.path.extension(whole) ?? ""
+    let end = if extension.is_empty() { "" } else { ".$extension" }
+    let stem = whole[0..whole.len() - end.len()].clone()
+    let copy: u64 = 1
+    loop {
+        let number = if copy == 1 { "" } else { ".$copy" }
+        let room = LONGEST_NAME - std.num.min<u64>(LONGEST_NAME, number.len() + end.len())
+        let name = "${stem[0..std.text.floor_char_boundary(stem, room)]}$number$end"
+        copy += 1
+        // Some trashes have files without a note.
+        if std.sys.Fs.exists_os(std.path.OsPath.from_str("${place.folder}/files/$name"))? { continue }
+        try {
+            write_note(note_for(place.folder, name), text)?
+            return "${place.folder}/files/$name"
+        } catch {
+            std.sys.IoError { kind, .. } if kind is .Exists => continue,
+            e => {
+                let _ = try std.sys.Fs.remove(note_for(place.folder, name))
+                fail e
+            },
+        }
+    }
+}
+
+/// The trash of freedesktop.org.
+pub layer InFolders: Trash needs { std.sys.Fs, std.sys.Env, std.sys.Clock, spleen.system.Names } {
+    fn check(folder: str, _bytes: u64) fails { Refusal } { if find(folder) is .None { fail .NoTrash } }
+    fn expect(path: str) -> str fails { Refusal } {
+        let .Some(place) = find(std.path.parent(path) ?? "/") else { fail .NoTrash }
+        (try announce(place, path)).ok() ?? fail .NotAllowed
+    }
+    fn take(path: str, target: str) fails { Refusal } {
+        if (try spleen.system.Names.rename(path, target)) is .Err(_) { fail .NotAllowed }
+    }
+    fn forget(target: str) {
+        let trash = std.path.parent(std.path.parent(target) ?? "") ?? ""
+        let _ = try std.sys.Fs.remove(note_for(trash, std.path.file_name(target) ?? ""))
+    }
+    fn flush(folder: str) {
+        let .Some(place) = find(folder) else { return }
+        for part in ["info", "files", ""] { let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("${place.folder}/$part")) }
+    }
+}
+
+/// Windows' recycle bin there, and the trash below everywhere else.
+pub layer OfSystem: Trash needs { Trash, Bin } {
+    fn check(folder: str, bytes: u64) fails { Refusal } {
+        if !(std.os.target() is .Windows) { return Trash.check(folder, bytes)? }
+        let (used, most) = (0u64, 0u64)
+        match Bin.room(std.sys.to_win32_wide_path(folder), mut used, mut most) {
+            0 => (),
+            1 => fail .NoTrash,
+            _ => fail .UnknownRoom,
+        }
+        // Another program may be filling it, too.
+        if used + bytes > most - most / 10 { fail .NoRoom }
+    }
+    fn expect(path: str) -> str fails { Refusal } { if std.os.target() is .Windows { "" } else { Trash.expect(path)? } }
+    fn forget(target: str) { if !(std.os.target() is .Windows) { Trash.forget(target) } }
+    fn take(path: str, target: str) fails { Refusal } {
+        if !(std.os.target() is .Windows) { return Trash.take(path, target)? }
+        match Bin.recycle(std.sys.utf8_to_utf16_nul(path.replace("/", "\\"))) {
+            0 => (),
+            1 => fail .NoTrash,
+            _ => fail .NotAllowed,
+        }
+    }
+    fn flush(folder: str) { if !(std.os.target() is .Windows) { Trash.flush(folder) } }
+}

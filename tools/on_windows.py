@@ -29,6 +29,20 @@ class Placeholder(ctypes.Structure):
                 ("identity_length", wintypes.DWORD), ("flags", wintypes.DWORD), ("result", ctypes.c_long), ("usn", ctypes.c_int64)]
 
 
+def in_bin(origin: Path) -> dict[Path, tuple[Path, Path]]:
+    """What is in this user's recycle bin from below `origin`: by its old path, the file and the note about it."""
+    user = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], check=True, capture_output=True, text=True, encoding="oem").stdout.strip().split(",")[1].strip('"')
+    found = {}
+    for note in (Path(origin.anchor) / "$Recycle.Bin" / user).glob("$I*"):
+        data = note.read_bytes()
+        # The version, the size, when it was deleted, and since Windows 10 the length of the path.
+        path = data[28:] if data[0] == 2 else data[24:]
+        old = Path(path.decode("utf-16-le").split("\0")[0])
+        if old.is_relative_to(origin):
+            found[old] = (note.with_name("$R" + note.name[2:]), note)
+    return found
+
+
 def speaks_german() -> bool:
     """Whether Windows shows its own texts in German."""
     return ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 7

@@ -11,6 +11,8 @@ Package {
         symbols: [
             "renameat2", "statfs", "CreateFileW", "FlushFileBuffers", "CloseHandle", "MoveFileExW", "RemoveDirectoryW", "FindFirstFileExW", "FindNextFileW", "FindClose",
             "GetLastError", "GetConsoleProcessList", "GetConsoleWindow", "GetModuleFileNameW", "GetUserDefaultUILanguage",
+            // For trash.blood.
+            "spleen_recycle", "spleen_bin_room",
             // For desktop.blood.
             "ShellExecuteW",
             // For dialog.blood.
@@ -18,6 +20,6 @@ Package {
             "RtlMoveMemory", "lstrcpynW", "SetProcessDPIAware",
         ]
         // Part of the program, because Windows doesn't come with VCRUNTIME140.dll.
-        windows: Link { libs: ["libvcruntime", "ole32", "shell32", "user32"] }
+        windows: Link { c_sources: ["trash_windows.c"], libs: ["libvcruntime", "ole32", "shell32", "user32", "advapi32"] }
     }
 }

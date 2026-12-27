@@ -10,7 +10,7 @@ fn suggested(path: str, kind: spleen.moves.Kind) -> spleen.suggest.Suggestion {
 /// A look that finds `paths`, all of them screenshots except the receipt. `dropped` was turned down before.
 fn seen(paths: Vec<str>, dropped: str) -> Looked {
     let found = [Found { suggestion: suggested(path, if path == "receipt" { .Paper } else { .Screenshot }), dropped: path == dropped } for path in paths]
-    Looked { folder: "Pictures", scanning: false, read: 9, photos: 9, skipped: 0, found, undo: .None, clutter: false }
+    Looked { folder: "Pictures", scanning: false, read: 9, photos: 9, skipped: 0, found, undo: .None, clutter: false, deletable: spleen.moves.Deletable { files: 0, id: "" }, all_deletable: 0 }
 }
 
 fn copy_of(path: str, better: str) -> Found {
@@ -38,7 +38,7 @@ test "what the person decided outlives the next look, and older refusals stay hi
 
     tap(mut m, .Move)
     let last = m.requests.pop()?
-    let files = match last { .Move { approved } => [file.path.clone() for (_, file) in approved.files], _ => [] }
+    let files = match last { .Move { approved } => [file.path.clone() for (_, file, _) in approved.files], _ => [] }
     assert files == ["shot 1", "receipt"]
 
     // Then the person deletes one of them in Clutter.
@@ -116,7 +116,7 @@ test "every photo in a group of copies can go, but the best one only if the pers
     assert names(m) == ["shot", "b stays", "a 1", "a 2", "d", "c 1"]
     tap(mut m, .Move)
     let last = m.requests.pop()?
-    let files = match last { .Move { approved } => [file.path.clone() for (_, file) in approved.files], _ => [] }
+    let files = match last { .Move { approved } => [file.path.clone() for (_, file, _) in approved.files], _ => [] }
     assert files == ["shot", "a 1", "a 2", "d", "c 1"]
 }
 

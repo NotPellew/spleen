@@ -1,5 +1,6 @@
 /// The two languages of what people see. Commands, their output, the records and the folders in Clutter stay English.
-/// The texts are in `phone/texts.blood`, `page_texts.blood` and `window_texts.blood`, one file for each place that shows them.
+/// The texts are in `phone/texts.blood`, `page_texts.blood` and `window_texts.blood`, one file for each place that shows them,
+/// and in `trash_texts.blood` for what becomes of deleted photos, which all places say alike.
 namespace spleen.language
 
 @derive(Copy, Eq, Hash, Show)
