@@ -16,7 +16,7 @@ priv fn App.list(a: App) -> ui.Id { ui.key("root").child("page").child(a.model.l
 priv fn App.hear(mut a: App, handle: u64, code: i32, data: [u8]) needs { ui.WindowHost } {
     let is_on = data.len() > 0 && data[0] == 1
     match code.to_u32() {
-        ACCESS => a.model.permit(is_on),
+        ACCESS => a.model.permit(if is_on { .Given } else if data.len() > 0 && data[0] == 2 { .Chosen } else { .Denied }),
         CHOSEN => a.model.start(std.text.from_utf8_lossy(data)),
         FOLDERS => if std.hot.try_box_into_inner<Vec<spleen.scan.Folder>>(number(data)) is .Some(folders) { a.model.offer_folders(move folders) },
         NIGHT => a.model.night = is_on,

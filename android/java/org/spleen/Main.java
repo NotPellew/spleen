@@ -40,7 +40,8 @@ public final class Main extends Activity {
     /** What to do once the person agrees, and the chosen folder that this is about. */
     private List<Errand> errands = List.of();
     private String asked = "";
-    private boolean hadAccess;
+    /** What Blood was told last: 0 for no photos, 1 for all of them, 2 for those the person chose. */
+    private byte access;
     private final ArrayDeque<Message> waiting = new ArrayDeque<>();
     private long askedAt;
 
@@ -55,10 +56,10 @@ public final class Main extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        boolean access = Photos.seesAll(this) || Photos.seesSome(this);
-        if (access == hadAccess && access) return;
-        hadAccess = access;
-        say(Engine.ACCESS, flag(access));
+        byte now = (byte) (Photos.seesAll(this) ? 1 : Photos.seesSome(this) ? 2 : 0);
+        if (now == access && now != 0) return;
+        access = now;
+        say(Engine.ACCESS, new byte[] {now});
     }
 
     @Override protected void onDestroy() {
@@ -101,6 +102,8 @@ public final class Main extends Activity {
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        // The person may have chosen other photos this time, so onResume has to tell Blood again.
+        access = 0;
         boolean refused = results.length > 0 && Arrays.stream(results).allMatch(one -> one != PackageManager.PERMISSION_GRANTED);
         // After two refusals Android says no by itself, faster than any person. Only its settings are left then.
         if (request == ACCESS_ANSWER && refused && SystemClock.elapsedRealtime() - askedAt < 400) {

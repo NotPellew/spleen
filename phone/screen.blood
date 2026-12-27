@@ -29,8 +29,9 @@ pub enum Msg {
     Choose { folder: u64 }
 }
 
+/// What Android lets the app see: no photos, only those the person chose, or all of them.
 @derive(Copy, Eq)
-pub enum Access { Unknown, Denied, Given }
+pub enum Access { Unknown, Denied, Chosen, Given }
 
 /// A photo that the person decides about.
 pub struct Offer {
@@ -211,10 +212,10 @@ pub fn Model.back(m: Model) -> Option<Msg> {
 /// Whether the phone's Back button stays in Spleen.
 pub fn Model.has_back(m: Model) -> bool { m.back() is .Some(_) }
 
-/// Android lets the app see the photos, or does not.
-pub fn Model.permit(mut m: Model, is_given: bool) {
-    m.access = if is_given { .Given } else { .Denied }
-    if is_given { m.requests.push(.Start) }
+/// Android said which photos the app may see.
+pub fn Model.permit(mut m: Model, access: Access) {
+    m.access = access
+    if !(access is .Denied) { m.requests.push(.Start) }
 }
 
 /// Goes on with the folder from last time, or lets the person choose one if `folder` is empty.
@@ -617,6 +618,10 @@ priv fn Model.bar(m: Model, mut v: ui.View<Msg>) {
     v.col("bar", ui.Box { gap: 10.0, style }) { mut v =>
         let status = m.status()
         if !status.is_empty() { v.text_box("status", status, .Fill, .Hug, text_style(mut v, 15.0, ui.FACE_REGULAR, look.ink)) }
+        if m.access is .Chosen && !m.scanning && !m.busy {
+            v.text_box("part", "Spleen sees only the photos you chose, so it can miss clutter and undo less.", .Fill, .Hug, text_style(mut v, 15.0, ui.FACE_REGULAR, look.ink))
+            push_button(mut v, "allow", "Allow access to all photos", .Fill, look.line, look.ink, .Allow)
+        }
         if m.picking { return }
         if m.scanning && m.photos > 0 {
             let width = m.width - 2.0 * MARGIN
@@ -626,7 +631,7 @@ priv fn Model.bar(m: Model, mut v: ui.View<Msg>) {
             }
         }
         if m.access is .Denied { push_button(mut v, "allow", "Allow access to all photos", .Fill, colour(RED), colour(0xffffff), .Allow) }
-        if m.access is .Given && !m.scanning && !m.busy && m.looked {
+        if !(m.access is .Unknown || m.access is .Denied) && !m.scanning && !m.busy && m.looked {
             v.row("buttons", ui.Box { gap: GAP }) { mut v =>
                 if m.undo is .Some(last) { push_button(mut v, "undo", "Undo", .Hug, look.line, look.ink, .Undo) }
                 if m.approved() > 0 {
