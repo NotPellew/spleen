@@ -19,6 +19,8 @@ const CHOSEN: u32 = 7
 const FOLDERS: u32 = 8
 /// The person's language, as a tag such as "de-AT".
 const LANGUAGE: u32 = 9
+/// The person is back in the app.
+const RETURNED: u32 = 10
 
 /// Something for the phone's log.
 const NOTE: u32 = 99
@@ -28,6 +30,8 @@ const NOTE: u32 = 99
 const ASK_ACCESS: u32 = 100
 /// Java shall move these files: an `Order` as JSON.
 const CARRY: u32 = 101
+/// Java shall show this folder in another app.
+const OPEN: u32 = 102
 /// Java shall repeat `LOOK` while this goes on, and once more afterwards.
 const SCAN: u32 = 110
 const LOOK: u32 = 111
@@ -114,6 +118,8 @@ fn forward(folder: str, move request: spleen.phone.Request) needs { Phone } {
         .Start => send(START, 0, ""),
         .Folders => send(LIST, 0, ""),
         .Scan => send(SCAN, 0, folder),
+        .Look => send(LOOK, 0, folder),
+        .OpenClutter => Phone.tell(OPEN, "${spleen.phone.top_of(folder)}/${spleen.moves.CLUTTER}"),
         .Show { wish } => send(SHOW, std.hot.box_new_shared<spleen.phone.Wish>(wish), ""),
         .Decide { decision } => send(DECIDE, std.hot.box_new_shared<spleen.phone.Decision>(decision), folder),
         .Move { approved } => send(MOVE, std.hot.box_new_shared<spleen.phone.Approved>(approved), folder),
@@ -163,6 +169,7 @@ fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
         skipped: names.unsupported
         found
         undo: match last_used(chosen)? { .Some(l) => l.newest()?, .None => .None }
+        clutter: libraries(chosen)?[0].clutter()? is .Some(_)
     }
 }
 

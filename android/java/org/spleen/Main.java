@@ -3,6 +3,7 @@ package org.spleen;
 import android.Manifest;
 import android.app.Activity;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.IntentSender;
@@ -12,6 +13,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.SystemClock;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Log;
@@ -58,7 +60,10 @@ public final class Main extends Activity {
     @Override protected void onResume() {
         super.onResume();
         byte now = (byte) (Photos.seesAll(this) ? 1 : Photos.seesSome(this) ? 2 : 0);
-        if (now == access && now != 0) return;
+        if (now == access && now != 0) {
+            say(Engine.RETURNED, new byte[0]);
+            return;
+        }
         access = now;
         say(Engine.ACCESS, new byte[] {now});
     }
@@ -113,6 +118,17 @@ public final class Main extends Activity {
         // After two refusals Android says no by itself, faster than any person. Only its settings are left then.
         if (request == ACCESS_ANSWER && refused && SystemClock.elapsedRealtime() - askedAt < 400) {
             startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null)));
+        }
+    }
+
+    /** Shows a folder of the phone's storage in Android's own Files app. Galleries can't be asked for a folder. */
+    void open(String folder) {
+        Uri place = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:" + folder);
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(place, DocumentsContract.Document.MIME_TYPE_DIR));
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Log.w("Spleen", "no app shows folders", e);
+            say(Engine.PROBLEM, new byte[] {Engine.NO_FILES_APP});
         }
     }
 

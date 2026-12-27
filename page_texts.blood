@@ -30,6 +30,9 @@ pub struct Words {
     the_copy: str
     hidden: str
     none_left: str
+    // The folder with what was moved.
+    clutter: str
+    open: str
     // The buttons below, and what became of it.
     move_photos: str
     undo: str
@@ -53,8 +56,8 @@ pub fn words(l: spleen.language.Language) -> Words {
     match l {
         .English => Words {
             language: "en"
-            plan: "Photos marked red go to a folder named Clutter when you press Move."
-            help: "Click a photo to change that. One that you let stay will not be suggested again. Nothing is deleted, and you can undo a move."
+            plan: "Press Move, and photos marked red go to the folder Clutter, where you can delete them all at once."
+            help: "Click a photo to change that. One that you let stay will not be suggested again. Spleen itself deletes nothing, and you can undo a move."
             loading: "Loading"
             finish: "Finish"
             larger_view: "Larger view"
@@ -75,6 +78,8 @@ pub fn words(l: spleen.language.Language) -> Words {
             the_copy: "The copy: {path}"
             hidden: "{photos} not shown, because the suggestion was dropped before. To see which: spleen list --dropped"
             none_left: "No suggestions left."
+            clutter: "Everything you might want to delete is in the folder Clutter."
+            open: "Open Clutter"
             move_photos: "Move {photos} to Clutter"
             undo: "Undo: put {photos} back"
             undo_nothing: "Undo: nothing of the last move is left in Clutter"
@@ -94,8 +99,8 @@ pub fn words(l: spleen.language.Language) -> Words {
         },
         .German => Words {
             language: "de"
-            plan: "Rot markierte Fotos kommen in den Ordner Clutter, wenn du auf Verschieben klickst."
-            help: "Klick auf ein Foto, um das zu ändern. Was du behältst, schlägt Spleen nicht noch mal vor. Gelöscht wird nichts, und du kannst alles rückgängig machen."
+            plan: "Klick auf Verschieben, dann kommen rot markierte Fotos in den Ordner Clutter. Dort kannst du sie auf einmal löschen."
+            help: "Klick auf ein Foto, um das zu ändern. Was du behältst, schlägt Spleen nicht noch mal vor. Spleen selbst löscht nichts, und du kannst alles rückgängig machen."
             loading: "Moment"
             finish: "Fertig"
             larger_view: "Große Ansicht"
@@ -116,6 +121,8 @@ pub fn words(l: spleen.language.Language) -> Words {
             the_copy: "Die Kopie: {path}"
             hidden: "{photos} nicht angezeigt, weil der Vorschlag schon abgelehnt wurde. Welche das sind, zeigt: spleen list --dropped"
             none_left: "Keine Vorschläge mehr."
+            clutter: "Alles, was du vielleicht löschen willst, liegt im Ordner Clutter."
+            open: "Clutter öffnen"
             move_photos: "{photos} nach Clutter verschieben"
             undo: "Rückgängig: {photos} zurücklegen"
             undo_nothing: "Rückgängig: Vom letzten Mal ist nichts mehr in Clutter"
@@ -148,6 +155,7 @@ pub enum Refusal {
     File { kind: str, path: str }
     NeverScanned
     NoFolder
+    NoFileManager { folder: str }
 }
 
 pub fn Refusal.text(r: Refusal, l: spleen.language.Language) -> str {
@@ -163,6 +171,7 @@ pub fn Refusal.text(r: Refusal, l: spleen.language.Language) -> str {
         .Halfway { path } => l.say("The disk failed halfway, so some photos may have moved and others not: $path. Undo puts back what moved.", "Das Laufwerk hat mittendrin gestreikt. Vielleicht sind manche Fotos verschoben und andere nicht: $path. Rückgängig legt zurück, was verschoben wurde."),
         .File { kind, path } => l.say("$kind: $path", "Problem mit einer Datei ($kind): $path"),
         .NeverScanned => l.say("Scan this folder again first.", "Lass Spleen diesen Ordner erst noch mal durchsehen."),
+        .NoFileManager { folder } => l.say("Your file manager did not open. The folder is here: $folder", "Dein Dateimanager ging nicht auf. Der Ordner ist hier: $folder"),
         .NoFolder => l.say("The folder is gone.", "Der Ordner ist weg."),
     }
 }

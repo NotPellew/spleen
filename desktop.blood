@@ -1,0 +1,43 @@
+/// What Spleen asks the person's desktop to show.
+namespace spleen.desktop
+
+@derive(Copy)
+pub struct Failed {}
+
+pub service Desktop {
+    /// Opens a link in the person's browser.
+    fn browse(link: str) fails { Failed };
+    /// Shows a folder in the system's file manager.
+    fn show(folder: str) fails { Failed };
+}
+
+@target(os: "windows")
+pub extern service Shell {
+    /// Not `rundll32` or `explorer`, because both take commas and spaces in a path for something else.
+    fn open(window: u64, @ptr verb: Option<[u16]>, @ptr file: [u16], @ptr with: Option<[u16]>, @ptr start: Option<[u16]>, how: i32) -> u64 = "ShellExecuteW";
+}
+
+const NORMAL: i32 = 1
+
+priv fn run(move program: str, move args: Vec<str>) needs { std.sys.Process } fails { Failed } {
+    let command = std.sys.Command { program, args, cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 10_000_000_000 }
+    let ended = (try std.sys.Process.run_status(command)).ok() ?? fail Failed {}
+    if !(ended.status is .Code(0)) { fail Failed {} }
+}
+
+priv fn xdg_open(what: str) needs { std.sys.Process } fails { Failed } {
+    run("sh", ["-c", "command -v xdg-open >/dev/null || exit 1; setsid xdg-open \"$$1\" >/dev/null 2>&1 &", "sh", what.clone()])?
+}
+
+pub layer OfSystem: Desktop needs { std.sys.Process, Shell } {
+    fn browse(link: str) fails { Failed } {
+        if std.os.target() is .Windows { run("rundll32", ["url.dll,FileProtocolHandler", link.clone()])? } else { xdg_open(link)? }
+    }
+    fn show(folder: str) fails { Failed } {
+        if std.os.target() is .Windows {
+            // Without the backslash at the end, Windows could start a program with the folder's name beside it.
+            let path = std.sys.utf8_to_utf16_nul("${folder.replace("/", "\\")}\\")
+            if Shell.open(0, .None, path, .None, .None, NORMAL) <= 32 { fail Failed {} }
+        } else { xdg_open(folder)? }
+    }
+}

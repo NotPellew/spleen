@@ -29,6 +29,7 @@ pub enum Msg {
     Allow
     Change
     Choose { folder: u64 }
+    OpenClutter
 }
 
 /// What Android lets the app see: no photos, only those the person chose, or all of them.
@@ -54,6 +55,8 @@ priv enum What {
     Heading { kind: spleen.moves.Kind, count: u64 }
     /// Photos next to each other, in a row with room for `across`.
     Photos { first: u64, count: u64, across: u64 }
+    /// What was moved, and what to do with it.
+    Clutter
     /// A folder to choose.
     Place { folder: u64 }
     /// A hint below the folders.
@@ -66,7 +69,8 @@ priv fn What.key(w: What) -> Option<u64> {
         .Title => .Some(0),
         .Hint => .Some(1),
         .Heading { kind, .. } => .Some(match kind { .Screenshot => 2, .Paper => 3, .Copy => 4 }),
-        .Place { folder } => .Some(5 + folder),
+        .Clutter => .Some(5),
+        .Place { folder } => .Some(6 + folder),
         .Photos { .. } => .None,
     }
 }
@@ -128,6 +132,8 @@ pub struct Model {
     /// What the person decided since the app started, by path.
     decided: Map<str, bool> = Map.new<str, bool>()
     undo: Option<spleen.moves.Undoable> = .None
+    /// Whether there is a Clutter folder.
+    priv clutter: bool = false
     /// The large view, if it is open.
     open: Option<Viewer> = .None
     /// Where the list shall be scrolled to, so that it shows the photo from the large view.
@@ -204,6 +210,7 @@ pub fn Model.arrange(mut m: Model) {
         m.show_rows(move rows)
         return
     }
+    if m.clutter { top = add_row(mut rows, .Clutter, top, m.height_of(.Clutter, 120.0)) }
     for kind in [spleen.moves.Kind.Screenshot, .Paper, .Copy] {
         let members = [i for i in 0..m.offers.len() if m.offers[i].kind == kind]
         if members.is_empty() { continue }
@@ -302,6 +309,7 @@ priv fn Model.choose(mut m: Model, folder: str) {
         m.offers = []
         m.decided = Map.new<str, bool>()
         m.undo = .None
+        m.clutter = false
     }
     if !m.scanning || is_new {
         m.said = .Nothing
@@ -320,6 +328,7 @@ pub fn Model.update(mut m: Model, move news: Looked) {
     m.photos = news.photos
     m.skipped = news.skipped
     m.undo = news.undo
+    m.clutter = news.clutter
     m.looked = true
     let offers: Vec<Offer> = []
     let groups: Vec<Vec<Offer>> = []
@@ -353,6 +362,9 @@ pub fn Model.update(mut m: Model, move news: Looked) {
     }
     m.arrange()
 }
+
+/// The person comes back from another app, where they may have deleted something.
+pub fn Model.returned(mut m: Model) { if m.looked && !m.scanning && !m.busy { m.requests.push(.Look) } }
 
 /// Says what went wrong. The job behind it is over.
 pub fn Model.trouble(mut m: Model, trouble: Trouble) {
@@ -683,6 +695,15 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
                 if kind is .Copy { v.text_box("note", m.words.best_stays(), .Fill, .Hug, m.text(mut v, 15.0, ui.FACE_REGULAR, look.soft)) }
             }
         },
+        .Clutter => {
+            let style = v.style(ui.Style { bg: .Some(look.card), border: .Some(look.line), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(14.0, 12.0) })
+            v.col_at("row", at, ui.Box { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+                v.col("clutter", ui.Box { gap: 10.0, style }) { mut v =>
+                    v.text_box("what", m.words.clutter(top_of(m.folder)), .Fill, .Hug, m.text(mut v, 15.0, ui.FACE_REGULAR, look.ink))
+                    m.button(mut v, "open", m.words.open_clutter(), .Fill, push(look.line, look.ink), .OpenClutter)
+                }
+            }
+        },
         .Place { folder } => m.place(mut v, at, folder),
         .Hint => {
             v.col_at("row", at, ui.Box { pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 12.0 } }) { mut v =>
@@ -881,6 +902,7 @@ impl ui.App<Msg> for Model {
                 m.choose(path)
             },
             .Allow => m.requests.push(.Access),
+            .OpenClutter => m.requests.push(.OpenClutter),
         }
     }
 }

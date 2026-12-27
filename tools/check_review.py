@@ -183,6 +183,16 @@ with sync_playwright() as playwright:
     check(sum(name.startswith("Clutter/") for name in after) == count - 1 and kept_path in after, "wrong photos moved")
     check(sorted(after.values()) == sorted(before.values()), "moving changed a file")
     check(page.locator(".frame[aria-pressed=false]:not(.best)").count() == 1, "the photo that stays was not remembered")
+    if unseen:
+        # Nothing can open there, so the page has to say where the folder is.
+        page.click("#open")
+        until(page, "document.querySelector('#status').textContent.startsWith('Your file manager did not open')")
+        check(Path(page.inner_text("#status").partition("here: ")[2]) == library / "Clutter", f"wrong folder: {page.inner_text('#status')}")
+        complaints.remove("Failed to load resource: the server responded with a status of 500 (Internal Server Error) show")
+    elif not windows:
+        (base / "link").unlink()
+        page.click("#open")
+        check(link_from(process) == str(library / "Clutter"), "the button opened another folder")
     if pictures:
         page.screenshot(path=pictures / "moved.png")
     page.click("#undo")

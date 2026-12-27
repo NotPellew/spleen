@@ -10,7 +10,7 @@ fn suggested(path: str, kind: spleen.moves.Kind) -> spleen.suggest.Suggestion {
 /// A look that finds `paths`, all of them screenshots except the receipt. `dropped` was turned down before.
 fn seen(paths: Vec<str>, dropped: str) -> Looked {
     let found = [Found { suggestion: suggested(path, if path == "receipt" { .Paper } else { .Screenshot }), dropped: path == dropped } for path in paths]
-    Looked { folder: "Pictures", scanning: false, read: 9, photos: 9, skipped: 0, found, undo: .None }
+    Looked { folder: "Pictures", scanning: false, read: 9, photos: 9, skipped: 0, found, undo: .None, clutter: false }
 }
 
 fn copy_of(path: str, better: str) -> Found {

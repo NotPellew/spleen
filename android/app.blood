@@ -21,6 +21,7 @@ priv fn App.hear(mut a: App, handle: u64, code: i32, data: [u8]) needs { ui.Wind
         FOLDERS => if std.hot.try_box_into_inner<Vec<spleen.scan.Folder>>(number(data)) is .Some(folders) { a.model.offer_folders(move folders) },
         NIGHT => a.model.night = is_on,
         LANGUAGE => a.model.words = spleen.phone.Words { language: spleen.language.of_tag(std.text.from_utf8_lossy(data)) },
+        RETURNED => a.model.returned(),
         PROBLEM => {
             let place = if data.len() > 0 { data[0].to_u64() } else { 0 }
             if place < spleen.phone.TROUBLES.len() { a.model.trouble(spleen.phone.TROUBLES[place]) }

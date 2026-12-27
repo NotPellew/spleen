@@ -3,9 +3,9 @@ namespace spleen.phone
 
 /// What went wrong. It travels through Java and C as its place in `TROUBLES`, which both use as well.
 @derive(Copy, Eq, Show)
-pub enum Trouble { Broken, NoSpace, NoFile, PhotoGone, NoFolder, NotInstalled, OtherFolder, Busy, Damaged, Halfway, NothingToUndo }
+pub enum Trouble { Broken, NoSpace, NoFile, PhotoGone, NoFolder, NotInstalled, OtherFolder, Busy, Damaged, Halfway, NothingToUndo, NoFilesApp }
 
-pub const TROUBLES: [Trouble; 11] = [.Broken, .NoSpace, .NoFile, .PhotoGone, .NoFolder, .NotInstalled, .OtherFolder, .Busy, .Damaged, .Halfway, .NothingToUndo]
+pub const TROUBLES: [Trouble; 12] = [.Broken, .NoSpace, .NoFile, .PhotoGone, .NoFolder, .NotInstalled, .OtherFolder, .Busy, .Damaged, .Halfway, .NothingToUndo, .NoFilesApp]
 
 /// How a move or an undo went.
 @derive(Copy, Eq, Show)
@@ -38,6 +38,7 @@ pub fn Words.trouble(w: Words, t: Trouble) -> str {
         .Damaged => w.say("Spleen's notes about the last move are damaged, so it leaves your photos alone.", "Spleens Notizen zum letzten Verschieben sind beschädigt. Deshalb lässt es deine Fotos in Ruhe."),
         .Halfway => w.say("Your phone could not finish a move. Try again.", "Dein Handy ist mit dem Verschieben nicht fertig geworden. Versuch es noch mal."),
         .NothingToUndo => w.say("There is nothing to put back.", "Es gibt nichts zurückzulegen."),
+        .NoFilesApp => w.say("No app on your phone can show this folder. Look for Clutter in your gallery.", "Keine App auf deinem Handy kann diesen Ordner zeigen. Schau in deiner Galerie nach Clutter."),
     }
 }
 
@@ -83,8 +84,10 @@ pub fn Words.uploads(w: Words) -> str { w.say("If Nextcloud's app uploads all of
 // The list of photos.
 pub fn Words.purpose(w: Words) -> str { w.say("Finds screenshots, papers and copies among your photos, and moves what you approve.", "Findet Screenshots, Belege und Kopien unter deinen Fotos und verschiebt, was du auswählst.") }
 pub fn Words.folders(w: Words) -> str { w.say("Folders", "Ordner") }
-pub fn Words.plan(w: Words, top: str) -> str { w.say("Photos marked red go to the folder $top/Clutter when you press Move.", "Rot markierte Fotos kommen in den Ordner $top/Clutter, wenn du auf Verschieben tippst.") }
-pub fn Words.help(w: Words) -> str { w.say("Tap a photo to change that. The magnifying glass shows it large. Nothing is deleted.", "Tipp auf ein Foto, um das zu ändern. Die Lupe zeigt es groß. Gelöscht wird nichts.") }
+pub fn Words.plan(w: Words, top: str) -> str { w.say("Press Move, and photos marked red go to $top/Clutter, where you can delete them all at once.", "Tipp auf Verschieben, dann kommen rot markierte Fotos nach $top/Clutter. Dort kannst du sie auf einmal löschen.") }
+pub fn Words.help(w: Words) -> str { w.say("Tap a photo to change that. The magnifying glass shows it large. Spleen itself deletes nothing.", "Tipp auf ein Foto, um das zu ändern. Die Lupe zeigt es groß. Spleen selbst löscht nichts.") }
+pub fn Words.clutter(w: Words, top: str) -> str { w.say("Everything you might want to delete is in $top/Clutter.", "Alles, was du vielleicht löschen willst, liegt in $top/Clutter.") }
+pub fn Words.open_clutter(w: Words) -> str { w.say("Open Clutter", "Clutter öffnen") }
 pub fn Words.kind(w: Words, kind: spleen.moves.Kind) -> str {
     match kind {
         .Screenshot => w.say("Screenshots", "Screenshots"),

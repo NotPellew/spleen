@@ -14,6 +14,7 @@ const UNDO: u32 = 8
 const FINISH: u32 = 9
 const ICON: u32 = 10
 const STAY: u32 = 11
+const SHOW: u32 = 12
 const SECURITY: str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 @derive(Copy)
@@ -34,6 +35,8 @@ priv struct Shown {
     /// How many suggestions were turned down before this page was opened, and are not on it.
     hidden: u64
     undo: Option<spleen.moves.Undoable>
+    /// Whether there is a Clutter folder to open.
+    clutter: bool
 }
 
 /// `id` is the offer's place in the view.
@@ -97,7 +100,7 @@ pub struct Totals {
 }
 
 /// `earlier` is what had been turned down before.
-pub layer Session.Page(move folder: str, move earlier: spleen.drops.Drops, move code: str, move secret: str): http.App, Session needs { std.sys.Fs, std.sys.Env, spleen.system.Names } {
+pub layer Session.Page(move folder: str, move earlier: spleen.drops.Drops, move code: str, move secret: str): http.App, Session needs { std.sys.Fs, std.sys.Env, spleen.system.Names, spleen.desktop.Desktop } {
     let opened: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
     let finished: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
     let moved: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
@@ -116,6 +119,7 @@ pub layer Session.Page(move folder: str, move earlier: spleen.drops.Drops, move 
         b.add(.Post, "/{secret}/stay", STAY)?
         b.add(.Post, "/{secret}/move", MOVE)?
         b.add(.Post, "/{secret}/undo", UNDO)?
+        b.add(.Post, "/{secret}/show", SHOW)?
         b.add(.Post, "/{secret}/finish", FINISH)?
     }
 
@@ -173,7 +177,7 @@ needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, 
         if earlier.has(s) { hidden += 1 } else { current.push(move s) }
     }
     let drops = spleen.scan.drops(folder)?
-    let undo = spleen.scan.library(folder)?.newest()?
+    let library = spleen.scan.library(folder)?
     let shown: Vec<ShownOffer> = []
     for i in 0..current.len() {
         let copy_of: Option<str> = match current[i].better { .Some(better) => .Some(better.path.clone()), .None => .None }
@@ -186,7 +190,7 @@ needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, 
         }
         v.number
     }
-    Shown { folder: folder.clone(), view: number, offers: move shown, hidden, undo }
+    Shown { folder: folder.clone(), view: number, offers: move shown, hidden, undo: library.newest()?, clutter: library.clutter()? is .Some(_) }
 }
 
 priv fn asked_for(view: std.sync.Mutex<View>, number: str, id: str, wants_better: bool) -> Option<spleen.moves.Stamp> {
@@ -268,7 +272,7 @@ priv fn work(
     moved: std.sync.Atomic<u64>,
     put_back: std.sync.Atomic<u64>,
     req: http.Request,
-) -> http.Response needs { std.sys.Fs, std.sys.Env, spleen.system.Names } {
+) -> http.Response needs { std.sys.Fs, std.sys.Env, spleen.system.Names, spleen.desktop.Desktop } {
     let language = language_of(req)
     try {
         match req.route_id() {
@@ -286,6 +290,12 @@ priv fn work(
                 let result = done(spleen.scan.library(folder)?.undo(.Some(req.json<UndoOrder>()?.batch))?, [])
                 let _ = put_back.fetch_add(result.moved, .AcqRel)
                 http.Response.json(200, result)
+            },
+            // Whatever the page sends, only this one folder is ever opened.
+            SHOW => {
+                let .Some(clutter) = spleen.scan.library(folder)?.clutter()? else { fail Refusal.Outdated }
+                if (try spleen.desktop.Desktop.show(clutter)) is .Err(_) { return refusal(500, language, .NoFileManager { folder: clutter }) }
+                http.Response.no_content()
             },
             _ => http.Response.json(200, show(folder, earlier, view)?),
         }
@@ -306,28 +316,9 @@ priv fn random_name() -> str needs { std.sys.Random } fails { std.os.Errno } {
     std.enc.hex_str(std.sys.Random.bytes(16)?)
 }
 
-priv fn open_browser(move link: str) needs { std.sys.Process } fails { std.sys.IoError, Problem } {
-    let started = std.sys.Process.run_status(if std.os.target() is .Windows { std.sys.Command {
-        program: "rundll32"
-        args: ["url.dll,FileProtocolHandler", link]
-        cwd: ""
-        stdout: .Null
-        stderr: .Null
-        timeout_ns: 10_000_000_000
-    } } else { std.sys.Command {
-        program: "sh"
-        args: ["-c", "command -v xdg-open >/dev/null || exit 1; setsid xdg-open \"$$1\" >/dev/null 2>&1 &", "sh", link]
-        cwd: ""
-        stdout: .Null
-        stderr: .Null
-        timeout_ns: 10_000_000_000
-    } })?
-    if !(started.status is .Code(0)) { fail .NoBrowser }
-}
-
 /// Opens the review page for `folder` in the browser and serves it until the page is finished or
 /// the program is interrupted.
-pub fn run(folder: str, words: spleen.window.Words) -> Totals needs { std.sys.Stdio, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process }
+pub fn run(folder: str, words: spleen.window.Words) -> Totals needs { std.sys.Stdio, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, spleen.desktop.Desktop }
 fails { std.sys.IoError, std.os.Errno, http.RouteConflict, Problem, spleen.scan.Problem, spleen.moves.Problem } {
     let _ = spleen.scan.suggestions(folder)?
     let library = spleen.scan.library(folder)?
@@ -338,7 +329,7 @@ fails { std.sys.IoError, std.os.Errno, http.RouteConflict, Problem, spleen.scan.
     defer { std.sys.Signals.close(move signals) ?? () }
     let listener = http.listen_on(http.LOOPBACK, 0)?
     defer { std.sys.Net.close(move listener) ?? () }
-    open_browser("http://127.0.0.1:${std.sys.Net.local_port(listener)?}/open/$code")?
+    if (try spleen.desktop.Desktop.browse("http://127.0.0.1:${std.sys.Net.local_port(listener)?}/open/$code")) is .Err(_) { fail .NoBrowser }
     std.sys.Stdio.eprintln(words.page_open())
     let options = http.ServeOptions { tick_ms: .Some(200), drain_ms: 1000 }
     provide { Session.Page(library.root.clone(), spleen.scan.drops(folder)?, move code, move secret) } {

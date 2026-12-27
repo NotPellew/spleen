@@ -4,7 +4,7 @@
 
 **Gathers the screenshots, receipts and copies from among your photos in one folder, so that you can delete them all at once.** It runs on your own device, deletes nothing by itself, and has an undo button.
 
-By hand, you would open thousands of photos one by one. Spleen looks at all of them, sorts the clutter into three groups and marks it for you. You look it over, tap what should stay, and press one button. Then everything you might want to delete is in one place, the folder `Clutter`. Empty it when you like, or keep it.
+By hand, you would open thousands of photos one by one. Spleen looks at all of them, sorts the clutter into three groups and marks it for you. You look it over, tap what should stay, and press one button. Then everything you might want to delete is in one place, the folder `Clutter`. *Open Clutter* shows it in your file manager, so that you can empty it when you like, or keep it.
 
 Your spleen filters your blood. This one filters your photos, and it is written in [Blood](https://github.com/anomalyco/blood).
 
@@ -58,6 +58,7 @@ If something goes wrong, the window stays open and says what to do. To undo a mo
 **Phones**
 - Android lets apps move photos only within `DCIM` and `Pictures`, so downloads and WhatsApp's own folder stay out of reach. Clutter goes to `DCIM/Clutter` or `Pictures/Clutter`.
 - Android asks you before the app may see your photos, and before each move.
+- *Open Clutter* opens Android's Files app, which deletes for good and says so. Most galleries have a trash instead, but show each folder in Clutter as an album of its own.
 - Keep the app open while it looks through your photos. In the background, Android slows it down or stops it. It goes on when you come back.
 
 **Cloud backups**

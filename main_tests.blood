@@ -25,7 +25,7 @@ test "after a double-click, every problem stays on the screen with what to do ab
             let words = spleen.window.Words { language }
             provide {
                 std.sys.MemFs, spleen.moves.SimNames, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/a"), ("LOCALAPPDATA", "/home/a")])?)
-                std.sys.Stdio.Capture, std.tasks.PoolTasks, spleen.scan.Endless, Answers(["", "/gone", "/photos of Jörg"])
+                std.sys.Stdio.Capture, std.tasks.PoolTasks, spleen.scan.Endless, Answers(["", "/gone", "/photos of Jörg"]), spleen.review.Window
             } {
                 std.sys.Fs.make_dir_all("/photos of Jörg")?
                 std.sys.Fs.make_dir_all("/program")?

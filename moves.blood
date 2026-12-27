@@ -277,6 +277,12 @@ priv fn folders_above(place: str) -> Vec<str> {
 
 priv fn Library.at(l: Library, place: str) -> str { std.path.join(l.root, place) }
 
+/// The Clutter folder, if there is something in it and it is no link to somewhere else.
+pub fn Library.clutter(l: Library) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = l.at(CLUTTER)
+    if look(path)? is .Some(st) && st.kind is .Dir && !std.sys.Fs.list(path)?.is_empty() { .Some(path) } else { .None }
+}
+
 /// Whether every existing folder above `place` is a real folder and not a symbolic link.
 priv fn Library.has_real_folders(l: Library, place: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     for folder in folders_above(place) {

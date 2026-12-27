@@ -17,6 +17,7 @@ pub fn html(w: Words) -> str {
 <p><strong>${w.plan}</strong> ${w.help}</p>
 <p id=hidden></p>
 </header>
+<section id=clutter hidden><p>${w.clutter}</p><button id=open type=button>${w.open}</button></section>
 <main></main>
 <footer>
 <p id=status role=status>${w.loading}</p>
@@ -188,6 +189,7 @@ async function load() {
   }));
   total();
   at('hidden').textContent = shown.hidden ? fill(words.hidden, { photos: count(shown.hidden) }) : '';
+  at('clutter').hidden = !shown.clutter;
   at('undo').hidden = !shown.undo;
   if (shown.undo) at('undo').textContent = shown.undo.files ? fill(words.undo, { photos: count(shown.undo.files) }) : words.undo_nothing;
   return shown.offers.length ? '' : words.none_left;
@@ -212,6 +214,7 @@ const report = (said, { moved, left, unsure }) => {
 at('move').onclick = () => step(async () => report(words.moved, await ask('move', { view: shown.view, photos: chosen().map(offer => offer.id),
   better: [...going].map(path => shown.offers.find(offer => offer.copy_of === path).id) })));
 at('undo').onclick = () => step(async () => report(words.put_back, await ask('undo', { batch: shown.undo.batch })));
+at('open').onclick = async () => { try { await ask('show', null); } catch (problem) { at('status').textContent = problem.message; } };
 at('finish').onclick = async () => {
   try { await ask('finish', null); } catch (problem) { at('status').textContent = problem.message; return; }
   document.body.replaceChildren(el('h1', { textContent: words.finished }), el('p', { textContent: words.close_tab }));

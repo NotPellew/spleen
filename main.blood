@@ -218,7 +218,7 @@ fn drop(o: Order, dropped: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.
     }
 }
 
-fn review(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio } {
+fn review(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, spleen.desktop.Desktop, std.sys.Stdio } {
     try {
         let totals = spleen.review.run(o.folder, o.words)?
         say(if o.json { std.json.encode(totals) } else { o.words.totals(totals.moved, totals.put_back) })?
@@ -295,7 +295,7 @@ fn has_work(folder: str) -> bool needs { std.sys.Fs, spleen.system.Names, std.sy
 
 /// Asks for a folder, looks through it and opens the review. Whether all of that worked and the person finished; if
 /// not, the window says why.
-fn tidy(beside: str, words: spleen.window.Words) -> bool needs { spleen.dialog.Dialog, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
+fn tidy(beside: str, words: spleen.window.Words) -> bool needs { spleen.dialog.Dialog, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, spleen.desktop.Desktop, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
     if (try spleen.scan.model_file(beside)) is .Err(problem) {
         let _ = complain(words.scanning(problem, ""))
         return false
@@ -325,7 +325,7 @@ fn tidy(beside: str, words: spleen.window.Words) -> bool needs { spleen.dialog.D
 }
 
 /// What a double-click does. Every problem stays on the screen until the person presses Enter or closes the window.
-fn guide(beside: str, words: spleen.window.Words) -> u8 needs { spleen.dialog.Dialog, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
+fn guide(beside: str, words: spleen.window.Words) -> u8 needs { spleen.dialog.Dialog, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, spleen.desktop.Desktop, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
     std.sys.Stdio.eprintln("${words.purpose()}\n")
     let typed = std.bytes.Bytes.new()
     loop {
@@ -374,7 +374,7 @@ fn asks_for_help(args: Vec<str>) -> bool {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, spleen.system.Kernel, spleen.system.Renaming, spleen.system.RealNames, spleen.system.Files } {
+    provide { std.sys.Host, std.os.Libc, spleen.system.Kernel, spleen.system.Renaming, spleen.system.RealNames, spleen.system.Files, spleen.desktop.Shell, spleen.desktop.OfSystem } {
         let args = std.os.args()
         let beside = spleen.system.program_folder() ?? ""
         if args.is_empty() && spleen.system.has_own_window() {
