@@ -1,35 +1,78 @@
-# Spleen
+![A small, cracked, purple spleen with a monocle beside a receipt for a toaster, in candlelight](docs/banner.jpg)
 
-Filters the clutter out of your photos. Written in [Blood](https://github.com/anomalyco/blood).
+# Spleen, the photo tidier
 
-**Status:** early, tested on made-up folders only. `spleen scan FOLDER` finds clutter, and `spleen review FOLDER` opens a page where you choose what moves to `FOLDER/Clutter`. Nothing is ever deleted: the page's Undo button or `spleen undo FOLDER` puts the last move back. Spleen refuses to move photos on disks that can't rename a file without the risk of overwriting another, such as NFS, or that give files no lasting numbers, such as FAT and exFAT on memory cards and USB sticks. Undo works only in the very folder the photos were moved in, not in a copy of it from a backup. Photos you let stay are not suggested again. The scan needs the image model at `~/.local/share/spleen/kinds-1.spleen` (16 MB; [elsewhere on Windows](#on-windows)), made with `tools/train/`. See the [plan](PLAN.md).
+**Finds the screenshots, receipts and copies among your photos, and moves them out of the way at once.** It runs on your own device, never deletes anything, and has an undo button.
+
+By hand, you would open thousands of photos one by one. Spleen looks at all of them, sorts the clutter into three groups and marks it for you. You look it over, tap what should stay, and press one button.
+
+Your spleen filters your blood. This one filters your photos, and it is written in [Blood](https://github.com/anomalyco/blood).
+
+## Can and can't
+
+| Can | Can't |
+|---|---|
+| Find screenshots, photographed papers and receipts, and copies of the same photo | Find blurry photos, similar shots or memes |
+| Read JPEG, PNG and WebP | Read HEIC, AVIF, TIFF, DNG or videos |
+| Look at 1,000 photos in about 24 seconds on a Pixel 7a, and only at new ones the next time | Run on a Mac or an iPhone |
+| Keep the best one of several copies | Always be right |
+
+**How often is it right?** On 299 of the author's own photos it recognised 59 of 62 screenshots, all 8 papers and all 28 copies. Of 2,000 ordinary public photos, it wrongly suggested 13. That is why nothing moves until you say so.
+
+## Your photos are safe
+
+- **Nothing is deleted.** Clutter moves to a folder named `Clutter`, and undo puts the last move back.
+- **Nothing is overwritten.** Each photo moves in a single step that fails if something has the name already. Where a disk can't promise that, Spleen refuses to move anything.
+- **Nothing is uploaded.** There is no account. The image model has 16 MB and runs on your device.
+- **Crashes are planned for.** The tests kill Spleen at 40 random moments while it works, and [a model of every step](PLAN.md) is checked for all possible orders of events.
+
+Spleen is new, though, so keep a backup, as you should anyway.
+
+## Install
+
+Everything is on the [releases page](https://github.com/NotPellew/spleen/releases).
+
+### Android 13 or newer
+
+Download `spleen.apk` on the phone and open it. Android asks whether your browser may install apps. Then choose a folder.
+
+### Linux
+
+1. Download `spleen` and make it executable: `chmod +x spleen`
+2. Put `kinds-1.spleen`, the image model, in `~/.local/share/spleen/`.
+3. Run `./spleen scan ~/Pictures`, then `./spleen review ~/Pictures`. The review opens in your browser.
+
+### Windows 10 or 11
+
+1. Put `spleen.exe` in a folder of your choice, and `kinds-1.spleen`, the image model, in `%LOCALAPPDATA%\spleen`. Paste that into Explorer's address bar, and create the folder if it is missing.
+2. Right-click in the folder with `spleen.exe` and choose *Open in Terminal*.
+3. Run `.\spleen scan "$HOME\Pictures"`, then `.\spleen review "$HOME\Pictures"`. The review opens in your browser.
+
+`spleen.exe` is not signed, so Windows may warn that it protected your PC. *More info* and *Run anyway* start it. It needs an Intel Haswell, AMD Zen or newer processor. A double-click only makes a window flash up, because Spleen needs a command.
+
+## Good to know
+
+**Phones**
+- Android lets apps move photos only within `DCIM` and `Pictures`, so downloads and WhatsApp's own folder stay out of reach. Clutter goes to `DCIM/Clutter` or `Pictures/Clutter`.
+- Android asks you before the app may see your photos, and before each move.
+- Keep the app open while it looks through your photos. In the background, Android slows it down or stops it. It goes on when you come back.
+
+**Cloud backups**
+- Google Photos, Immich and Nextcloud's phone app keep what they already have, so the clutter stays in the cloud.
+- If Nextcloud's app uploads all of `DCIM` or `Pictures`, it uploads moved photos a second time.
+- On a PC with Nextcloud's sync folder, the moves happen on the server too.
+- OneDrive on Windows: photos that are only online, or might be, are skipped and counted, never downloaded. To include them, choose *Always keep on this device* in Explorer and scan again.
+
+**Where it refuses to move photos**
+- Memory cards and USB sticks with FAT or exFAT on a PC, because files have no lasting numbers there, and Spleen could not tell after a crash which photo is which.
+- Network drives over NFS.
+- Undo works only in the very folder the photos were moved in, not in a copy of it from a backup.
+
+**Not tested yet:** Windows 10, a real OneDrive account, Dropbox, Google Drive, network drives on Windows, a real power cut.
 
 ## Use it with an AI agent
 
 Any agent with a shell can use Spleen: `spleen --help` tells it everything. It can scan, list and drop suggestions and open the review page, but only you can approve a move, on that page. Spleen gives the agent file names, types and scores, but no pictures. File names do reach the agent's provider. An agent that may read your files could also open the photos itself; the help tells it not to, but only the agent's own permissions can prevent it.
-
-## On Windows
-
-For Windows 10 and 11 with an Intel Haswell, AMD Zen or newer processor. You need `spleen.exe`, which works without installing anything else, and the image model:
-
-1. Put `spleen.exe` in a folder of your choice, and `kinds-1.spleen` in `%LOCALAPPDATA%\spleen` (paste that into Explorer's address bar; create the folder if it is missing).
-2. Open a terminal in the folder with `spleen.exe`: right-click in it and choose *Open in Terminal*.
-3. Run `.\spleen scan "$HOME\Pictures"`, then `.\spleen review "$HOME\Pictures"`. Ctrl+C in the terminal ends the review as well.
-
-`spleen.exe` is not signed, so Windows may warn that it protected your PC. *More info* and *Run anyway* start it. A double-click only makes a window flash up: Spleen needs a command.
-
-- **OneDrive:** photos that are only online, or might be, are skipped and counted, never downloaded. To include them, choose *Always keep on this device* in Explorer and scan again.
-- **Photos that another program has open**, or in folders you may not write to, may refuse to move. They stay where they are, and you can try again.
-- **Memory cards and USB sticks:** Spleen moves nothing on FAT and exFAT, because files have no lasting numbers there and it could not tell after a crash which photo is which.
-- **Not tested:** a real OneDrive account (only folders set up through the same Windows functions), other cloud drives, network drives, ReFS, a power cut, Windows 10.
-
-## On an Android phone
-
-A first test version for Android 13 and newer. You choose a folder in `DCIM` or `Pictures`, or everything in one of them. Android doesn't let apps move photos anywhere else, so downloads and WhatsApp's own folder stay out of reach. The app looks through the folder, shows what it found, and moves what you approve to `DCIM/Clutter` or `Pictures/Clutter`. The magnifying glass on a photo opens it over the whole screen, where you swipe through all suggestions and zoom in. Android asks you before the app may see your photos and before each move. Undo works as on the PC, and an album stays in the list while its photos are in Clutter.
-
-A Pixel 7a looks at about 40 photos a second, and only new ones the next time. Keep the app open meanwhile: in the background Android slows it down or stops it, and then it goes on when you come back. Backup apps such as Google Photos, Immich and Nextcloud keep what they already have, so the clutter stays in the cloud. If Nextcloud's app uploads all of `DCIM` or `Pictures`, it uploads moved photos a second time. On a PC with Nextcloud's sync folder, the moves happen on the server too.
-
-The app is Blood too, except for the window, permissions and the moves themselves, which only Android's Java classes can do. Build it with `tools/build_android.py`, which says what it needs.
 
 ## Develop
 
@@ -64,4 +107,4 @@ Needs Blood 0.0.23, Clang 16 or newer, and `uv` for the developer tools. On Wind
 
 ## Licence
 
-[MIT](LICENSE)
+Spleen's code is under the [MIT licence](LICENSE). The image model started from [TinyCLIP](https://github.com/wkcn/TinyCLIP) (MIT) and learned from [OpenAI's CLIP](https://github.com/openai/CLIP) (its repository is under MIT and doesn't mention the model files separately), with made-up pictures and public ones listed under CC BY 2.0 or 4.0, Apache 2.0, MIT or CDLA-Permissive 1.0. [`tools/train/pictures.py`](tools/train/pictures.py) names every collection.
