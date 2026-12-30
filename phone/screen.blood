@@ -811,7 +811,7 @@ priv fn Model.large(m: Model, mut v: ui.View<Msg>, view: Viewer) {
             v.space()
             if view.at + 1 < count { v.button_box("after", next, .Fixed(side), .Fixed(high), style, .Turn(1)) } else { v.spacer("after", .Fixed(side), .Fixed(high)) }
         }
-        let slide = view.pull + view.from * (view.lets_go.to_f32() - v.spring("slide", view.lets_go.to_f32(), ui.motion.SNAP))
+        let slide = view.pull + view.from * (view.lets_go.to_f32() - v.spring("slide", view.lets_go.to_f32(), motion.SNAP))
         v.stack("stage", ui.Box { h: .Fixed(height), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             v.describe(0, o.file.path)
             for at in (if view.at > 0 { view.at - 1 } else { 0 })..std.num.min<u64>(count, view.at + 2) {

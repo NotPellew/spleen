@@ -148,7 +148,7 @@ Each step ends with a check that has to pass before the next one starts.
 
 | Risk | What we do |
 |---|---|
-| Blood is pre-alpha, its repo is 11 days old, and it breaks compatibility freely | Pin one version, now 0.0.23. Upgrade only on purpose, with the full checks |
+| Blood is pre-alpha, its repo is 11 days old, and it breaks compatibility freely | Pin one version, now 0.0.26. Upgrade only on purpose, with the full checks |
 | Its ownership checker accepts some unsafe programs | Two small pieces of C: a bridge to Java in the Android app, and `trash_windows.c`, 100 lines for the recycle bin, because Windows wants to call back an object there. `Unsafe` only for the folder dialog. `system.blood` calls two Linux and thirteen Windows functions directly, `desktop.blood` one of Windows. The dialog, in `dialog.blood`, is called by the addresses of its functions, which no compiler checks. It runs only after a double-click, before the scan, and hands over nothing but a path. File safety rests on the journal and tests, not on the compiler |
 | Other compiler bugs | Report them upstream (they take issues, not outside pull requests). Keep the Python test as a second opinion on results |
 | Few people know Blood | Accepted: it's part of the point |
@@ -176,6 +176,6 @@ So since 2026-12-26 the phone app always uses `DCIM/Clutter` or `Pictures/Clutte
 
 ## Still to check
 
-- Upgrade Blood before the release. By its own advisories, the compiler of 0.0.23 misses some uses of freed memory. Tried on 2026-12-30 with 0.0.26: the engine and its 67 tests pass unchanged; the phone's screen needs `motion.SNAP` instead of `ui.motion.SNAP`, and `motion` as a dependency. Not tried: the Android app, Windows, and the check scripts.
+- Blood 0.0.26 on a real phone and on Windows. The upgrade of 2026-12-30 closed the known gaps of 0.0.23, whose compiler misses some uses of freed memory. Passed on Linux: all tests, `check_scan.py` and `check_review.py`; the model's answers are the same to the last digit, and each version undoes the other's moves. Passed in the emulator with Android 17: scan, refuse, move, undo, end the app during a move, delete, and the large view. Not tried: the faster library for newer phones, which the emulator can't run, and anything on Windows.
 - That sharing the small model is fine. It started from TinyCLIP (MIT) and learned from OpenAI's CLIP, whose MIT-licensed repository doesn't mention the model files' licence separately. Its pictures are listed under CC BY 2.0 or 4.0, Apache 2.0, MIT or CDLA-Permissive 1.0, by those who published the collections. Name all sources with the model. OpenAI's model card also calls any deployed use of CLIP itself out of scope, as advice, not as a licence. And for the website screenshots, the licence is that of whoever collected them, not of the websites.
 - Trademarks and web addresses for the name Spleen. A pixel font on GitHub already uses it.

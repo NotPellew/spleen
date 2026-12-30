@@ -48,9 +48,7 @@ The first script downloads about 18 GB of public pictures and keeps 3 GB. The se
 
 ### 2. The program
 
-Spleen needs exactly Blood 0.0.23, because Blood still changes a lot between versions. If you already have a newer one, set `BLOOD_TOOLCHAIN=0.0.23` and `BLOOD_TOOLCHAIN_AUTO=1`, and it gets the right one by itself on Linux.
-
-Blood 0.0.23 has [known security gaps](https://github.com/anomalyco/blood/security/advisories): its compiler can miss some memory errors. Blood 0.0.26, which no longer has them, accepts the code of the command line unchanged. The upgrade is planned before the first release.
+Spleen needs exactly Blood 0.0.26, because Blood still changes a lot between versions. If you already have a newer one, set `BLOOD_TOOLCHAIN_AUTO=1`, and it gets the right one by itself on Linux.
 
 #### Linux
 
@@ -58,7 +56,7 @@ You need an Intel Haswell, AMD Zen or newer processor, `git`, `curl` and Clang 1
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.23
+sh install.sh --version 0.0.26
 export PATH="$HOME/.blood/bin:$PATH"
 
 git clone https://github.com/NotPellew/spleen && cd spleen
@@ -70,7 +68,7 @@ Put `kinds-1.spleen` beside `spleen` or in `~/.local/share/spleen/`. If both hav
 
 #### Windows 11
 
-You need an Intel Haswell, AMD Zen or newer processor, Clang 16 or newer with `lld-link` (both part of LLVM), the Visual Studio Build Tools with a Windows SDK, and [Blood 0.0.23 for Windows](https://github.com/anomalyco/blood/releases/tag/v0.0.23).
+You need an Intel Haswell, AMD Zen or newer processor, Clang 16 or newer with `lld-link` (both part of LLVM), the Visual Studio Build Tools with a Windows SDK, and [Blood 0.0.26 for Windows](https://github.com/anomalyco/blood/releases/tag/v0.0.26).
 
 ```powershell
 blood pkg fetch
@@ -140,7 +138,7 @@ Any agent with a shell can use Spleen: `spleen --help` tells it everything. It c
 | `blood build spleen.main --release -o spleen` | Build the program. On Windows, `-o spleen.exe` |
 | `blood check` | Type-check |
 | `blood lint` | Style advice. It lists some known warnings and then ends with status 1 |
-| `BLOOD_TEST_VM=1 blood test` | All tests. The setting runs the phone screen's tests without Blood's window code, which doesn't compile for tests on Linux in Blood 0.0.23 |
+| `blood test` | All tests |
 | `tools/check_scan.py`, `tools/check_review.py` | Check a built `spleen` on a made-up folder, the second one in Google Chrome. Both take `./spleen CACHE_DIR` and run with `uv run --script`, on Windows too. `CACHE_DIR` needs `kinds-1.spleen` and a folder `images` with some photos |
 | `tools/check_agent.py` | Lets Claude Code tidy a made-up folder. Uses your Claude account |
 | `tools/build_android.py MODEL OUTPUT.apk` | Builds the Android app. With `--test`, it also opens over the lock screen |
