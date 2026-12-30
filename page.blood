@@ -30,7 +30,7 @@ pub fn html(w: Words) -> str {
 "
 }
 
-pub const ICON: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path fill='#a3202c' d='M10 3c9-2 17 4 17 13 0 8-6 13-13 13-4 0-5-3-3-6 3-4 3-6 0-9-4-4-5-10-1-11z'/></svg>
+pub const ICON: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 800'><rect width='800' height='800' rx='176' fill='#ffc34b'/><path fill='#7a2f9b' stroke='#220e36' stroke-width='18' d='M77 467C108 394 184 329 254 259c17-17 32-15 45 7l17 32q7 11 11-6l22-76c9-31 25-35 42-11l24 40q7 13 12-7l18-61q7-26 36-28c165-16 272 98 252 261-20 161-178 274-328 231-62-18-83-35-140-10C114 697 13 608 77 467z'/><circle cx='284' cy='451' r='112' fill='#3b1552' stroke='#ffbd39' stroke-width='34'/><g fill='#fff4df' stroke='#220e36' stroke-width='9'><path transform='translate(284 448)' d='M-80-23Q0-42 80-23C80 60-80 60-80-23z'/><path transform='translate(523 418)scale(1.14)' d='M-80-23Q0-42 80-23C80 60-80 60-80-23z'/></g><g fill='#220e36'><ellipse cx='264' cy='448' rx='25' ry='34'/><ellipse cx='500' cy='418' rx='28' ry='38'/></g></svg>
 "
 
 pub const STYLE: str = ":root{color-scheme:light dark;font:16px/1.45 system-ui,sans-serif;--mark:#a3202c}

@@ -75,7 +75,10 @@ You need an Intel Haswell, AMD Zen or newer processor, Clang 16 or newer with `l
 ```powershell
 blood pkg fetch
 blood build spleen.main --release -o spleen.exe
+python tools/windows_icon.py spleen.exe
 ```
+
+The last line gives the program its icon and needs Python. You can leave it out.
 
 1. Put `kinds-1.spleen` beside `spleen.exe`, or in `%LOCALAPPDATA%\spleen`. The one beside it goes first.
 2. Double-click `spleen.exe` and choose the folder with your photos. A window shows how far Spleen is.
@@ -141,6 +144,8 @@ Any agent with a shell can use Spleen: `spleen --help` tells it everything. It c
 | `tools/check_scan.py`, `tools/check_review.py` | Check a built `spleen` on a made-up folder, the second one in Google Chrome. Both take `./spleen CACHE_DIR` and run with `uv run --script`, on Windows too. `CACHE_DIR` needs `kinds-1.spleen` and a folder `images` with some photos |
 | `tools/check_agent.py` | Lets Claude Code tidy a made-up folder. Uses your Claude account |
 | `tools/build_android.py MODEL OUTPUT.apk` | Builds the Android app. With `--test`, it also opens over the lock screen |
+| `tools/windows_icon.py spleen.exe` | Puts the icon into a built `spleen.exe`, on Windows |
+| `tools/make_icons.py` | Makes the icons for Android and Windows from `docs/icon.svg` and `docs/icon-one-colour.svg`. Needs Google Chrome. Run it with `uv run --script` |
 | `tools/train/pictures.py`, then `tools/train/train.py` | Make the image model. Needs an Nvidia card with 16 GB |
 | `tools/train/compare.py` | Compares that model with the big one it learned from, on folders of your own |
 | `spleen judge MODEL PHOTO...` | Says how well each photo fits each kind, and how long that took |
