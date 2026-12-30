@@ -11,3 +11,6 @@ __pycache__/
 /android/blood/
 *.apk
 *.apk.idsig
+# The image model, and what it is made from.
+/kinds-1.spleen
+/model/

@@ -1,6 +1,6 @@
 """Build the Android app. Usage: build_android.py MODEL OUTPUT.apk [--test]
 
-Needs `blood`, `git` and `java` on the PATH, ANDROID_NDK_HOME, and ANDROID_HOME with a platform and build tools.
+Run `blood pkg fetch` first. Needs `blood`, `git` and `java` on the PATH, ANDROID_NDK_HOME, and ANDROID_HOME with a platform and build tools.
 MODEL is the image model, kinds-1.spleen. --test lets the app open over the lock screen.
 """
 import os

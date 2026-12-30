@@ -176,5 +176,6 @@ So since 2026-12-26 the phone app always uses `DCIM/Clutter` or `Pictures/Clutte
 
 ## Still to check
 
-- That sharing the small model is fine. It started from TinyCLIP (MIT) and learned from OpenAI's CLIP, whose MIT-licensed repository doesn't mention the model files' licence separately. Its pictures are listed under CC BY 2.0 or 4.0, Apache 2.0, MIT or CDLA-Permissive 1.0, by those who published the collections. Name all sources with the model.
+- Upgrade Blood before the release. By its own advisories, the compiler of 0.0.23 misses some uses of freed memory. Tried on 2026-12-30 with 0.0.26: the engine and its 67 tests pass unchanged; the phone's screen needs `motion.SNAP` instead of `ui.motion.SNAP`, and `motion` as a dependency. Not tried: the Android app, Windows, and the check scripts.
+- That sharing the small model is fine. It started from TinyCLIP (MIT) and learned from OpenAI's CLIP, whose MIT-licensed repository doesn't mention the model files' licence separately. Its pictures are listed under CC BY 2.0 or 4.0, Apache 2.0, MIT or CDLA-Permissive 1.0, by those who published the collections. Name all sources with the model. OpenAI's model card also calls any deployed use of CLIP itself out of scope, as advice, not as a licence. And for the website screenshots, the licence is that of whoever collected them, not of the websites.
 - Trademarks and web addresses for the name Spleen. A pixel font on GitHub already uses it.

@@ -32,7 +32,7 @@ PHOTO, SCREENSHOT, PAPER, MEME, UNKNOWN = 0, 1, 2, 3, -1
 OPEN_IMAGES = "https://open-images-dataset.s3.amazonaws.com/tar/validation.tar.gz"
 PHOTOS = 16_000
 # Collections on Hugging Face: the files, their kind, a short name for the report. By their own pages, all are under
-# CC BY 4.0, Apache 2.0, MIT or CDLA-Permissive 1.0.
+# CC BY 4.0, Apache 2.0, MIT or CDLA-Permissive 1.0. Only this copy of TextVQA doesn't say; facebook/textvqa says CC BY 4.0.
 COLLECTIONS = [
     ("rootsautomation/RICO-Screen2Words", "data/train-*", SCREENSHOT, "rico"),
     ("rootsautomation/RICO-Screen2Words", "data/test-*", SCREENSHOT, "ricotest"),
