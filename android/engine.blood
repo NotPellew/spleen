@@ -51,6 +51,8 @@ const LEARNING: u32 = 120
 /// Java shall do these two on the thread of the scans, and `LOOK` afterwards.
 const LEARN: u32 = 121
 const FORGET: u32 = 122
+/// Java shall look through the folder again, unless it is doing that by then, or has another one to look through.
+const AGAIN: u32 = 123
 
 /// Questions to Java about Android's list of photos: the number of the one at a path, and the path of the one with a
 /// number. The answer to the second is empty if there is none with this number, and `TRASH` if it is in Android's trash.
@@ -62,6 +64,8 @@ const ALL: u32 = 3
 const TRASHED: u32 = 4
 /// Opens the photo at a path, which may be in the trash. The answer is the number of the open file, for Blood to close.
 const OPEN: u32 = 5
+/// The numbers of the photos in the trash, one per line.
+const TRASHED_NUMBERS: u32 = 6
 
 extern service Phone { fn tell(code: u32, data: [u8]) = "spleen_tell"; }
 
@@ -70,6 +74,12 @@ shareable extern service Turn {
     fn reached(done: u32, all: u32) = "spleen_reached";
     /// What `reached` heard last: `done` in the upper half, `all` in the lower one.
     fn progress() -> u64 = "spleen_progress";
+    /// Remembers the note that Android asks its person about, 0 for none.
+    fn ask_about(note: u64) = "spleen_ask_about";
+    fn asked_about() -> u64 = "spleen_asked_about";
+    /// Remembers that `LEARN` is on its way. The end of that job takes it back, in bridge.c.
+    fn will_learn() = "spleen_will_learn";
+    fn is_learning() -> i32 = "spleen_is_learning";
 }
 
 /// Writes the answer into `out` and returns its length, or less than 0 if there is none.
@@ -129,6 +139,11 @@ layer NoMoves: spleen.system.Names needs { std.sys.Fs, std.os.Libc, Photos } {
         // Spelled like the folder of a library, if there is something.
         .At((try std.sys.Fs.resolve(listed)).ok() ?? listed)
     }
+    fn trashed() -> Option<Set<str>> {
+        let out: Set<str> = Set.new<str>()
+        for number in move paths(TRASHED_NUMBERS)? { let _ = out.insert(number) }
+        .Some(move out)
+    }
 }
 
 /// Photos for the trash, or to bring back from there, by Android's numbers for them. The others are those that the person
@@ -137,8 +152,6 @@ layer NoMoves: spleen.system.Names needs { std.sys.Fs, std.os.Libc, Photos } {
 priv struct Order {
     folder: str
     is_undo: bool
-    /// The number of the note about these photos.
-    note: u64
     photos: Vec<str>
     unlisted: u64 = 0
     changed: u64 = 0
@@ -170,12 +183,7 @@ fn forward(folder: str, move request: spleen.phone.Request) needs { Phone } {
         .Show { wish } => send(SHOW, std.hot.box_new_shared<spleen.phone.Wish>(wish), ""),
         .Decide { decision } => send(DECIDE, std.hot.box_new_shared<spleen.phone.Decision>(decision), folder),
         .Memes { wanted } => send(MEMES, if wanted { 1 } else { 0 }, folder),
-        .Learning { wanted } => {
-            send(LEARNING, if wanted { 1 } else { 0 }, folder)
-            // A scan that runs now may still write down what it learns. So this waits for its end.
-            if !wanted { send(FORGET, 0, folder) }
-        },
-        .Learn => send(LEARN, 0, folder),
+        .Learning { wanted } => send(LEARNING, if wanted { 1 } else { 0 }, folder),
         .Back { note } => send(BACK, note, folder),
     }
 }
@@ -245,7 +253,7 @@ fails { std.sys.IoError, spleen.scan.Problem } {
     let reached = Turn.progress()
     spleen.phone.Looked {
         folder: chosen.clone()
-        scanning
+        scanning: scanning || Turn.is_learning() != 0
         read
         photos: names.photos.len()
         skipped: names.unsupported
@@ -257,7 +265,7 @@ fails { std.sys.IoError, spleen.scan.Problem } {
         reached: reached >> 32
         to_reach: reached & 0xffff_ffff
         // That takes a while, and nobody can undo anything during a scan.
-        undo: if scanning { .None } else { notes().newest() }
+        undo: if scanning { .None } else { notes().tidy(Turn.asked_about())? }
     }
 }
 
@@ -308,11 +316,15 @@ fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem, spleen.visio
         LOOK => send(LOOKED, std.hot.box_new_shared<spleen.phone.Looked>(look(chosen, number == 1)?), ""),
         MEMES => if number == 1 { std.sys.Fs.write_atomic(memes(), "")? } else if std.sys.Fs.exists(memes())? { std.sys.Fs.remove(memes())? },
         LEARN => learn(chosen)?,
-        LEARNING => if number == 1 { if std.sys.Fs.exists(unlearned())? { std.sys.Fs.remove(unlearned())? } } else { std.sys.Fs.write_atomic(unlearned(), "")? },
+        LEARNING => if number == 1 { if std.sys.Fs.exists(unlearned())? { std.sys.Fs.remove(unlearned())? } } else {
+            std.sys.Fs.write_atomic(unlearned(), "")?
+            // A scan that runs now may still write down what it learns. So this waits for its end.
+            send(FORGET, 0, chosen)
+        },
         FORGET => {
             spleen.scan.forget()?
             // It was switched on again meanwhile, so Spleen starts over.
-            if !std.sys.Fs.exists(unlearned())? { send(SCAN, 0, chosen) }
+            if !std.sys.Fs.exists(unlearned())? { send(AGAIN, 0, chosen) }
         },
         SHOW => if std.hot.try_box_into_inner<spleen.phone.Wish>(number) is .Some(wish) { show(move wish) },
         DECIDE => if std.hot.try_box_into_inner<spleen.phone.Decision>(number) is .Some(d) { spleen.scan.decide(folder, d.suggestions, d.stays)? },
@@ -320,10 +332,11 @@ fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem, spleen.visio
             let .Some(choices) = std.hot.try_box_into_inner<Vec<spleen.bin.Choice>>(number) else { return }
             let picked = spleen.bin.pick(std.sys.Fs.resolve(folder)?, choices)
             let note = if picked.photos.is_empty() { 0u64 } else { notes().add(picked.photos)? }
-            order(Order { folder: chosen.clone(), is_undo: false, note, photos: picked.photos.clone(), unlisted: picked.unlisted, changed: picked.changed, lonely: picked.lonely })
+            Turn.ask_about(note)
+            order(Order { folder: chosen.clone(), is_undo: false, photos: picked.photos.clone(), unlisted: picked.unlisted, changed: picked.changed, lonely: picked.lonely })
         },
         // The number of the note about the photos to bring back.
-        BACK => order(Order { folder: chosen.clone(), is_undo: true, note: number, photos: notes().trashed(number) }),
+        BACK => order(Order { folder: chosen.clone(), is_undo: true, photos: notes().trashed(number) }),
         // Whatever Android says, only its list tells where the photos are.
         ANSWERED => {
             let answer = std.json.decode<Answer>(chosen)?
@@ -331,8 +344,12 @@ fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem, spleen.visio
             let done = [true for photo in o.photos if match spleen.system.Names.find(photo) { .Trashed => !o.is_undo, .At { .. } => o.is_undo, _ => false }].len()
             let report = spleen.phone.Report { is_undo: o.is_undo }
             if answer.agreed { report = spleen.phone.Report { is_undo: o.is_undo, done, refused: o.photos.len() - done + o.unlisted, changed: o.changed, lonely: o.lonely } }
-            notes().settle(o.note)?
+            Turn.ask_about(0)
+            // The screen waits for this one like for a scan, because it may mark more photos.
+            let learns = answer.agreed && !o.is_undo && done > 0 && !std.sys.Fs.exists(unlearned())?
+            if learns { Turn.will_learn() }
             send(REPORTED, std.hot.box_new_shared<spleen.phone.Report>(report), "")
+            if learns { send(LEARN, 0, o.folder) }
         },
         _ => (),
     }

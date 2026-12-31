@@ -30,6 +30,11 @@ layer SimNames: spleen.system.Names needs { std.sys.Fs } {
         }
         .Gone
     }
+    fn trashed() -> Option<Set<str>> {
+        let out: Set<str> = Set.new<str>()
+        for entry in (try std.sys.Fs.list("/trash")).ok() ?? [] { if (try std.sys.Fs.lstat("/trash/${entry.name}")).ok() is .Some(st) { let _ = out.insert("${st.inode}") } }
+        .Some(move out)
+    }
 }
 
 /// Changes the file at `path` without giving it another number.

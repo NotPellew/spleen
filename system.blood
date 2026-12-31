@@ -94,6 +94,8 @@ pub shareable service Names {
     fn number(path: str) -> Option<str>;
     /// Where the photo with this number is.
     fn find(number: str) -> Whereabouts;
+    /// The numbers of all photos in the system's trash, or nothing if it can't say.
+    fn trashed() -> Option<Set<str>>;
 }
 
 priv fn check(succeeded: i32, path: str) needs { Kernel } fails { std.sys.IoError } {
@@ -150,6 +152,7 @@ pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
     }
     fn number(_path: str) -> Option<str> { .None }
     fn find(_number: str) -> Whereabouts { .Unknown }
+    fn trashed() -> Option<Set<str>> { .None }
 }
 
 /// What an entry with these attributes is for Spleen. A file is `.Other` unless its contents are certain to be

@@ -28,7 +28,7 @@ fn tap(mut m: Model, msg: Msg) {
 
 /// The photos that a tap on Delete asks for.
 fn ordered(mut m: Model) -> Vec<str> fails { NotFound } {
-    tap(mut m, .Delete)
+    tap(mut m, .Delete { sight: m.sight })
     let last = m.requests.pop()?
     match last { .Delete { choices } => [c.file.path.clone() for c in choices], _ => [] }
 }
@@ -38,7 +38,7 @@ test "what the person decided outlives the next look, and older refusals stay hi
     m.update(seen(["receipt", "shot 1", "shot 2", "old"], "old"))
     assert names(m) == ["shot 1", "shot 2", "receipt"]
 
-    tap(mut m, .Flip(1))
+    tap(mut m, .Flip { offer: 1, sight: m.sight })
     m.update(seen(["receipt", "shot 1", "shot 2"], "shot 2"))
     assert names(m) == ["shot 1", "shot 2 stays", "receipt"]
     assert m.approved() == 2
@@ -46,7 +46,7 @@ test "what the person decided outlives the next look, and older refusals stay hi
     assert ordered(mut m)? == ["shot 1", "receipt"]
     // Android is asked about these by now.
     let asked = m.requests.len()
-    for msg in [Msg.Flip(0), .All { group: .Sure(.Screenshot), stays: true }, .Delete, .Undo] { tap(mut m, msg) }
+    for msg in [Msg.Flip { offer: 0, sight: m.sight }, .All { group: .Sure(.Screenshot), stays: true, sight: m.sight }, .Delete { sight: m.sight }, .Undo] { tap(mut m, msg) }
     assert m.requests.len() == asked && names(m) == ["shot 1", "shot 2 stays", "receipt"]
     m.report(Report { is_undo: false, done: 1, changed: 1 })
     assert m.status() == "1 photo is in the trash. Android deletes it for good after 30 days. 1 photo stayed because it changed meanwhile."
@@ -89,10 +89,10 @@ test "a new folder starts empty, and news about the one before no longer count" 
     assert m.wishes().is_empty()
     assert !m.picking && m.folder == "Pictures"
     m.update(seen(["shot 1", "receipt"], ""))
-    tap(mut m, .Flip(0))
+    tap(mut m, .Flip { offer: 0, sight: m.sight })
 
     // Back leads from a photo to its folder, then to the list of folders, and only from there out of Spleen.
-    tap(mut m, .Open(0))
+    tap(mut m, .Open { offer: 0, sight: m.sight })
     for _ in 0..2u64 {
         assert m.has_back()
         if m.back() is .Some(msg) { tap(mut m, msg) }
@@ -123,15 +123,34 @@ test "everything is chosen from the start, also in other apps' folders, except w
     news.found[0].suggestion.doubtful = true
     m.update(news.clone())
     assert names(m) == ["Android/media/chat/b.jpg", "receipt", "Android/media/chat/a.jpg stays"]
-    tap(mut m, .All { group: .Doubtful, stays: false })
+    tap(mut m, .All { group: .Doubtful, stays: false, sight: m.sight })
     m.update(news.clone())
     assert names(m) == ["Android/media/chat/b.jpg", "receipt", "Android/media/chat/a.jpg"]
+    // Nor what they brought back from the trash.
+    m.report(Report { is_undo: true, done: 1 })
+    m.update(news.clone())
+    assert names(m) == ["Android/media/chat/b.jpg", "receipt", "Android/media/chat/a.jpg stays"]
+    tap(mut m, .All { group: .Doubtful, stays: false, sight: m.sight })
+    // A tap on what was there before the last look does nothing, and what Android is asked about stays in sight.
+    let seen_before = m.sight
+    m.update(news.clone())
+    m.requests = []
+    for msg in [Msg.Flip { offer: 0, sight: seen_before }, .Open { offer: 0, sight: seen_before }, .Delete { sight: seen_before }] { tap(mut m, msg) }
+    assert m.requests.is_empty() && m.open is .None && !m.busy && m.approved() == 3
+    m.busy = true
+    m.update(seen([], ""))
+    assert m.approved() == 3
+    m.busy = false
     // Another photo at the same path is not what the person chose, and looks different.
     let before = m.wishes()
     news.found[0].suggestion.file.inode = 2
     m.update(news)
     assert names(m) == ["Android/media/chat/b.jpg", "receipt", "Android/media/chat/a.jpg stays"]
     assert m.wishes()[2] != before[2]
+    // The folder goes away under the large view.
+    tap(mut m, .Open { offer: 0, sight: m.sight })
+    m.start("Pictures")
+    assert m.open is .None && m.wishes().is_empty()
 }
 
 test "every photo in a group of copies can go, but the best one only if the person chose it" {
@@ -140,11 +159,11 @@ test "every photo in a group of copies can go, but the best one only if the pers
     for (path, better) in [("a 1", "b"), ("c 1", "d"), ("a 2", "b")] { news.found.push(copy_of(path, better)) }
     m.update(news.clone())
     assert names(m) == ["shot", "b stays", "a 1", "a 2", "d stays", "c 1"]
-    tap(mut m, .All { group: .Sure(.Copy), stays: true })
-    tap(mut m, .All { group: .Sure(.Copy), stays: false })
+    tap(mut m, .All { group: .Sure(.Copy), stays: true, sight: m.sight })
+    tap(mut m, .All { group: .Sure(.Copy), stays: false, sight: m.sight })
     assert names(m) == ["shot", "b stays", "a 1", "a 2", "d stays", "c 1"]
 
-    tap(mut m, .Flip(4))
+    tap(mut m, .Flip { offer: 4, sight: m.sight })
     m.update(news)
     assert names(m) == ["shot", "b stays", "a 1", "a 2", "d", "c 1"]
     assert ordered(mut m)? == ["shot", "a 1", "a 2", "d", "c 1"]
@@ -174,7 +193,7 @@ fn sees(m: Model) -> u64 { if m.open is .Some(view) { view.at } else { 99 } }
 test "in the large view a swipe leads to the next photo, and a zoomed photo moves instead" {
     let m = Model { width: 400.0, height: 800.0, folder: "Pictures" }
     m.update(seen(["shot 1", "shot 2", "shot 3"], ""))
-    tap(mut m, .Open(0))
+    tap(mut m, .Open { offer: 0, sight: m.sight })
     let middle = Spot { x: 0.0, y: 0.0 }
     let left = Spot { x: -150.0, y: 0.0 }
     let right = Spot { x: 150.0, y: 0.0 }
@@ -225,10 +244,10 @@ test "all other photos are there to look through, sorted and folded, and what is
 
     tap(mut m, .Fold(.Camera))
     assert listed(m) == ["shot", "b", "a 1", "maybe", "beach", "sea"]
-    tap(mut m, .Open(5))
+    tap(mut m, .Open { offer: 5, sight: m.sight })
     // Folded photos are not next to the last one in the list.
     assert m.wishes().len() == 2
-    tap(mut m, .Flip(5))
+    tap(mut m, .Flip { offer: 5, sight: m.sight })
     tap(mut m, .Close)
     tap(mut m, .Fold(.Camera))
     tap(mut m, .Fold(.Screenshot))
@@ -304,12 +323,14 @@ test "after a deletion Spleen learns from it, but only if it may" {
     m.update(news.clone())
     m.requests = []
     m.report(Report { is_undo: false, done: 1 })
-    assert m.requests.len() == 1 && m.requests[0] is .Learn
+    // The engine learns by itself. Until then, no photo gets marked unseen.
+    assert m.scanning && m.requests.is_empty()
+    m.update(news.clone())
     tap(mut m, .Learn)
-    assert !m.learns && m.requests[1] is .Learning { wanted } && !wanted && m.requests[2] is .Look
+    assert !m.learns && m.requests[0] is .Learning { wanted } && !wanted && m.requests[1] is .Look
     m.requests = []
     m.report(Report { is_undo: false, done: 1 })
-    assert m.requests.is_empty()
+    assert !m.scanning && m.requests.is_empty()
     tap(mut m, .Learn)
     assert m.learns && m.requests[1] is .Scan
     // All photos are sorted already, but Spleen has to read them again to learn.

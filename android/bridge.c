@@ -15,7 +15,8 @@ static JavaVM *vm;
 static jclass engine;
 static jmethodID told, asked;
 static atomic_int over;
-static _Atomic uint64_t progress;
+static _Atomic uint64_t progress, asked_about;
+static atomic_int learning;
 
 // Nothing but this may be asked of Java after something went wrong there. Says whether it did.
 static int failed(JNIEnv *env) {
@@ -69,6 +70,12 @@ int32_t spleen_is_over(void) { return atomic_load(&over); }
 void spleen_reached(uint32_t done, uint32_t all) { atomic_store(&progress, (uint64_t)done << 32 | all); }
 uint64_t spleen_progress(void) { return atomic_load(&progress); }
 
+// What Android asks its person about, and whether Spleen is about to learn from the answer, for whoever looks meanwhile.
+void spleen_ask_about(uint64_t note) { atomic_store(&asked_about, note); }
+uint64_t spleen_asked_about(void) { return atomic_load(&asked_about); }
+void spleen_will_learn(void) { atomic_store(&learning, 1); }
+int32_t spleen_is_learning(void) { return atomic_load(&learning); }
+
 static void end(JNIEnv *env, jclass class, jboolean now) {
     (void)env, (void)class;
     atomic_store(&over, now);
@@ -81,6 +88,8 @@ static void work(JNIEnv *env, jclass class, jint job, jlong number, jbyteArray f
     if (!name) return;
     spleen_work((uint32_t)job, (uint64_t)number, (const uint8_t *)name, (size_t)(*env)->GetArrayLength(env, folder));
     (*env)->ReleaseByteArrayElements(env, folder, name, JNI_ABORT);
+    // LEARN in engine.blood, whatever came of it.
+    if (job == 121) atomic_store(&learning, 0);
     if (!blood_last_trap_code()) return;
     __android_log_print(ANDROID_LOG_ERROR, "Spleen", "job %d stopped: %s", job, blood_last_trap_msg());
     // PROBLEM, and the place of Broken in TROUBLES, texts.blood.

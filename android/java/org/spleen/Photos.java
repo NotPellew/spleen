@@ -70,6 +70,24 @@ final class Photos {
         }
     }
 
+    /** The numbers of all photos in the trash, one per line, or null if Android can't say. */
+    static String trashed(Context app) {
+        // Without access to all photos, a missing one says nothing.
+        if (!seesAll(app)) return null;
+        Bundle which = new Bundle();
+        which.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY);
+        try (Cursor c = app.getContentResolver().query(ALL, new String[] {MediaStore.Images.Media._ID}, which, null)) {
+            if (c == null) return null;
+            String version = version(app);
+            StringBuilder out = new StringBuilder();
+            while (c.moveToNext()) out.append(c.getLong(0)).append('@').append(version).append('\n');
+            return out.toString();
+        } catch (RuntimeException refused) {
+            Log.w("Spleen", "Android does not say what is in its trash", refused);
+            return null;
+        }
+    }
+
     /** Opens the photo at {@code path}, also one in the trash, for someone else to close. Less than 0 if that fails. */
     static int open(Context app, String path) {
         Bundle which = new Bundle();

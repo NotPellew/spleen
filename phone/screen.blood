@@ -21,8 +21,10 @@ const BELOW_PHOTO: u64 = 1_000_000
 
 @derive(Copy, Eq)
 pub enum Msg {
-    Flip { offer: u64 }
-    All { group: Group, stays: bool }
+    /// What is about photos comes with the `Model.sight` that the person saw them in. After the next look, the same place
+    /// can hold another photo.
+    Flip { offer: u64, sight: u64 }
+    All { group: Group, stays: bool, sight: u64 }
     /// A finger on the knob beside the list. `y` is its place on the screen.
     Slide { touch: Touch, y: f32 }
     /// Turns the suggestion of memes on or off.
@@ -33,12 +35,12 @@ pub enum Msg {
     Rest
     /// Unfolds or folds the photos of this sort.
     Fold { sort: spleen.suggest.Sort }
-    Open { offer: u64 }
+    Open { offer: u64, sight: u64 }
     Close
     /// A finger on the large photo, at `now` in nanoseconds.
     Finger { touch: Touch, spot: Spot, now: u64 }
     Turn { by: i64 }
-    Delete
+    Delete { sight: u64 }
     Undo
     Allow
     Change
@@ -171,6 +173,8 @@ pub struct Model {
     priv said: Said = .Nothing
     /// Those of folded groups come last.
     offers: Vec<Offer> = []
+    /// Goes up whenever `offers` changes its order or gets new ones.
+    sight: u64 = 0
     /// How many of `offers` are in the list, and which sorts of the rest are unfolded.
     priv shown: u64 = 0
     priv unfolded: Vec<spleen.suggest.Sort> = []
@@ -261,6 +265,7 @@ priv fn Model.sort_out(mut m: Model, offers: Vec<Offer>) {
         if !folded { m.shown = out.len() }
     }
     m.offers = move out
+    m.sight += 1
 }
 
 /// Where the group of copies with this offer starts and ends. The best version comes first.
@@ -395,6 +400,7 @@ priv fn Model.choose(mut m: Model, folder: str) {
         m.photos = 0
         m.skipped = 0
         m.offers = []
+        m.open = .None
         m.shown = 0
         m.unfolded = []
         m.decided = Map.new<str, Decided>()
@@ -423,6 +429,8 @@ pub fn Model.update(mut m: Model, move news: Looked) {
     if news.folder != m.folder { return }
     let shown: Option<str> = if m.open is .Some(view) { .Some(m.offers[view.at].file.path.clone()) } else { .None }
     m.scanning = news.scanning
+    // What Android is asked about stays in sight. There is another look after the answer.
+    if m.busy { return }
     m.read = news.read
     m.photos = news.photos
     m.skipped = news.skipped
@@ -494,7 +502,14 @@ pub fn Model.report(mut m: Model, report: Report) {
     if report.is_undo && report.done > 0 {
         m.scanning = true
         m.requests.push(.Scan)
-    } else if report.done > 0 && m.learns { m.requests.push(.Learn) }
+        // Who takes photos back does not want them to go with the next ones.
+        for key in m.decided.keys() { if m.decided.get_cloned(key) is .Some(d) && !d.stays { let _ = m.decided.remove(key) } }
+    } else if report.done > 0 && m.learns {
+        // Until Spleen has learned from it. That may mark more photos.
+        m.scanning = true
+        m.reached = 0
+        m.to_reach = 0
+    }
 }
 
 pub fn Model.approved(m: Model) -> u64 {
@@ -794,7 +809,7 @@ priv fn Model.photo(m: Model, mut v: ui.View<Msg>, offer: u64, across: u64) {
     let edge = if moves { colour(RED) } else { look.line }
     let frame = v.style(ui.Style { bg: .Some(look.card), radius: 10.0, clip_children: true })
     v.stack("photo$offer", ui.Box { w: .Fixed(w), h: .Fixed(h), style: frame }) { mut v =>
-        v.on_click(.Flip(offer))
+        v.on_click(.Flip { offer, sight: m.sight })
         v.describe(0, wish.path)
         if m.slots.get_cloned(wish) is .Some(slot) {
             match slot {
@@ -826,7 +841,7 @@ priv fn Model.photo(m: Model, mut v: ui.View<Msg>, offer: u64, across: u64) {
                 // Nobody sees this label, but screen readers read it.
                 let clear = ui.Color.from_rgb(0x000000, 0.0)
                 let unseen = v.style(ui.Style { font: font(1.0, ui.FACE_REGULAR), color: .Some(clear), bg: .Some(clear), pressed_bg: .Some(clear) })
-                v.button_box("label", m.words.larger(), .Fixed(48.0), .Fixed(48.0), unseen, .Open(offer))
+                v.button_box("label", m.words.larger(), .Fixed(48.0), .Fixed(48.0), unseen, .Open { offer, sight: m.sight })
                 v.canvas_static("glass", ui.Size { w: 48.0, h: 48.0 }) { mut c =>
                     let back = ui.canvas.StrokeStyle { width: 32.0, ink: ui.Color.from_rgb(0x000000, 0.55), caps: ui.CAP_ROUND }
                     let line = ui.canvas.StrokeStyle { width: 2.2, ink: colour(0xffffff), caps: ui.CAP_ROUND }
@@ -910,7 +925,7 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
                 m.beside(mut v, "line", fits) { mut v =>
                     v.text_box("kind", name, .Fill, .Hug, style)
                     v.describe_heading()
-                    m.button(mut v, "all", label, .Hug, link(look), .All { group, stays: any_moves })
+                    m.button(mut v, "all", label, .Hug, link(look), .All { group, stays: any_moves, sight: m.sight })
                 }
                 let note = if group is .Doubtful { m.words.look_first() } else if group == .Sure(.Copy) { m.words.best_stays() } else if group == .Sure(.Habit) { m.words.from_you() } else { "" }
                 if !note.is_empty() { v.text_box("note", note, .Fill, .Hug, m.text(mut v, 15.0, ui.FACE_REGULAR, look.soft)) }
@@ -951,7 +966,7 @@ priv fn Model.bar(m: Model, mut v: ui.View<Msg>) {
         if !(m.access is .Unknown || m.access is .Denied) && !m.scanning && !m.busy && m.looked {
             let red = push(colour(RED), colour(0xffffff))
             let quiet = push(look.line, look.ink)
-            let (key, label, msg) = if m.approved() > 0 { ("delete", m.words.delete(m.approved()), Msg.Delete) } else { ("next", m.words.choose_folder(), Msg.Change) }
+            let (key, label, msg) = if m.approved() > 0 { ("delete", m.words.delete(m.approved()), Msg.Delete { sight: m.sight }) } else { ("next", m.words.choose_folder(), Msg.Change) }
             let wide = if m.undo is .Some(_) { m.width_of(mut v, m.words.undo(), quiet) } else { 0.0 }
             let fits = m.fits(mut v, label, red.size, 2.0 * red.side + wide)
             m.beside(mut v, "buttons", fits) { mut v =>
@@ -1044,7 +1059,7 @@ priv fn Model.large(m: Model, mut v: ui.View<Msg>, view: Viewer) {
             let fits = m.fits(mut v, flip, red.size, 2.0 * red.side + wide)
             m.beside(mut v, "buttons", fits) { mut v =>
                 m.button(mut v, "close", close, if fits { .Hug } else { .Fill }, push(grey, white), .Close)
-                m.button(mut v, "flip", flip, .Fill, red, .Flip(view.at))
+                m.button(mut v, "flip", flip, .Fill, red, .Flip { offer: view.at, sight: m.sight })
             }
         }
     }
@@ -1107,10 +1122,11 @@ impl ui.App<Msg> for Model {
     fn on(mut m: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         match msg {
             // What Android is asked about is settled by then.
-            .Flip { .. } | .All { .. } | .Delete | .Undo if m.busy => (),
-            .Flip { offer } => m.decide([offer], !m.offers[offer].stays),
+            .Flip { .. } | .All { .. } | .Delete { .. } | .Undo if m.busy => (),
+            .Flip { sight, .. } | .All { sight, .. } | .Open { sight, .. } | .Delete { sight } if sight != m.sight => (),
+            .Flip { offer, .. } => m.decide([offer], !m.offers[offer].stays),
             // "Mark all" means the suggestions, so the best version of a group of copies stays.
-            .All { group, stays } => m.decide([i for i in 0..m.offers.len() if m.offers[i].group == group && (stays || m.offers[i].suggestion is .Some(_))], stays),
+            .All { group, stays, .. } => m.decide([i for i in 0..m.offers.len() if m.offers[i].group == group && (stays || m.offers[i].suggestion is .Some(_))], stays),
             .Slide { touch, y } => if m.rail() is .Some(rail) {
                 match touch {
                     .Down => m.grip = .Some(y - rail.knob(m.offset)),
@@ -1145,7 +1161,7 @@ impl ui.App<Msg> for Model {
                 m.sort_out(offers)
                 m.arrange()
             },
-            .Open { offer } => m.open = .Some(Viewer { at: offer }),
+            .Open { offer, .. } => m.open = .Some(Viewer { at: offer }),
             .Finger { touch, spot, now } => if m.open is .Some(view) {
                 let next = view
                 next.touch(touch, spot, now, m.stage(view.at))
@@ -1159,7 +1175,7 @@ impl ui.App<Msg> for Model {
                 m.follow()
             },
             .Close => m.open = .None,
-            .Delete => {
+            .Delete { .. } => {
                 let choices: Vec<spleen.bin.Choice> = []
                 for o in m.offers { if !o.stays && choices.len() < AT_ONCE {
                     choices.push(spleen.bin.Choice { file: o.file.clone(), better: if o.suggestion is .Some(s) { s.better.clone() } else { .None } })

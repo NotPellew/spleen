@@ -55,17 +55,17 @@ pub fn pick(root: str, choices: Vec<Choice>) -> Picked needs { std.sys.Fs, splee
         // The number has to lead back, because the system's list can be behind.
         if spleen.system.Names.number(path) is .Some(photo) && leads_to(photo, path) { listed.push((i, photo)) } else { out.unlisted += 1 }
     }
-    // All that took a while. So the better versions are read only now, and everything else is asked again.
+    // All that took a while, so everything is asked again: first what takes long, and the disk last, because it answers
+    // at once.
+    let is_listed = [leads_to(photo, std.path.join(root, choices[i].file.path)) for (i, photo) in listed]
     let read: Map<str, bool> = Map.new<str, bool>()
-    for (i, photo) in listed {
-        let c = choices[i]
-        let needs: Option<spleen.moves.Better> = if c.better is .Some(b) && !chosen.contains(b.file.path) { .Some(b.clone()) } else { .None }
-        let stood = if needs is .Some(b) { stands(root, b, mut read) } else { true }
-        let is_listed = leads_to(photo, std.path.join(root, c.file.path))
-        // Only the disk from here on, because it answers at once.
-        if !stood || needs is .Some(b) && !is_there(root, b.file) { out.lonely += 1 }
-        else if !is_there(root, c.file) { out.changed += 1 }
-        else if is_listed { out.photos.push(photo.clone()) }
+    let needs: Vec<Option<spleen.moves.Better>> = [if choices[i].better is .Some(b) && !chosen.contains(b.file.path) { .Some(b.clone()) } else { .None } for (i, _) in listed]
+    let stood = [if better is .Some(b) { stands(root, b, mut read) } else { true } for better in needs]
+    for n in 0..listed.len() {
+        let (i, photo) = listed[n].clone()
+        if !stood[n] || needs[n] is .Some(b) && !is_there(root, b.file) { out.lonely += 1 }
+        else if !is_there(root, choices[i].file) { out.changed += 1 }
+        else if is_listed[n] { out.photos.push(photo) }
         else { out.unlisted += 1 }
     }
     move out
@@ -100,35 +100,28 @@ pub fn Notes.add(n: Notes, photos: Vec<str>) -> u64 needs { std.sys.Fs } fails {
     number
 }
 
-/// Once the system is done with the photos of this note, only those that are in the trash stay on it. If one of the
-/// others gets there later, somebody else put it there, and an undo in Spleen is not about it.
-pub fn Notes.settle(n: Notes, number: u64) needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
-    let photos = n.photos(number)
-    let rest = [photo.clone() for photo in photos if spleen.system.Names.find(photo) is .Trashed | .Unknown]
-    if rest.len() == photos.len() { return }
-    if rest.is_empty() { std.sys.Fs.remove(n.path(number))? } else { std.sys.Fs.write_durable(n.path(number), std.json.encode(rest), .Stable)? }
-}
-
-/// The newest note with a photo that is in the trash now, for an undo. Older ones without any are thrown away. The newest
-/// of all stays, because the system may still be asking its person about it.
-pub fn Notes.newest(n: Notes) -> Option<u64> needs { std.sys.Fs, spleen.system.Names } {
-    let numbers = n.numbers()
-    for i in 0..numbers.len() {
-        let number = numbers[numbers.len() - 1 - i]
-        let is_known = true
-        for photo in n.photos(number) {
-            match spleen.system.Names.find(photo) {
-                .Trashed => return .Some(number),
-                .Unknown => is_known = false,
-                .At { .. } | .Gone => (),
-            }
+/// The newest note with a photo that is in the trash now, for an undo. All others leave their notes: if one of them gets
+/// there later, somebody else put it there. So this has to be called whenever something may have changed. The system may
+/// still be asking its person about the note `asking`, so that one has to wait.
+pub fn Notes.tidy(n: Notes, asking: u64) -> Option<u64> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
+    let there = spleen.system.Names.trashed()?
+    let newest: Option<u64> = .None
+    for number in n.numbers() {
+        if number == asking { continue }
+        let photos = n.photos(number)
+        let rest = [photo.clone() for photo in photos if there.contains(photo)]
+        if rest.is_empty() {
+            std.sys.Fs.remove(n.path(number))?
+            continue
         }
-        if i > 0 && is_known { let _ = try std.sys.Fs.remove(n.path(number)) }
+        if rest.len() < photos.len() { std.sys.Fs.write_durable(n.path(number), std.json.encode(rest), .Stable)? }
+        newest = .Some(number)
     }
-    .None
+    newest
 }
 
 /// The photos of this note that are in the trash now.
 pub fn Notes.trashed(n: Notes, number: u64) -> Vec<str> needs { std.sys.Fs, spleen.system.Names } {
-    [photo.clone() for photo in n.photos(number) if spleen.system.Names.find(photo) is .Trashed]
+    let there = spleen.system.Names.trashed() ?? Set.new<str>()
+    [photo.clone() for photo in n.photos(number) if there.contains(photo)]
 }

@@ -75,7 +75,8 @@ pub enum Request {
     Scan
     /// Only answer with `Looked`.
     Look
-    /// Put these photos in the trash, and answer with a `Report` and `Looked`.
+    /// Put these photos in the trash, and answer with a `Report` and `Looked`. If Spleen may learn from that, it does so
+    /// first, and there is another `Looked` afterwards.
     Delete { choices: Vec<spleen.bin.Choice> }
     Show { wish: Wish }
     Decide { decision: Decision }
@@ -83,8 +84,6 @@ pub enum Request {
     Memes { wanted: bool }
     /// From now on, learn from the person, or forget everything about them.
     Learning { wanted: bool }
-    /// Learn from what is in the trash now, and answer with `Looked`.
-    Learn
     /// Bring these back from the trash, and answer in the same way.
     Back { note: u64 }
 }
