@@ -57,7 +57,6 @@ priv enum Standing { Free, Lonely, Unnoted }
 
 /// All that is in one Clutter folder.
 pub struct Contents {
-    /// Any of the libraries that share it.
     priv library: Library
     priv known: Vec<Entry>
     priv residents: Vec<Resident>
@@ -113,8 +112,7 @@ priv fn Library.holds(l: Library, home: str, sha: str, mut read: Map<str, bool>)
     answer
 }
 
-/// How many files a person sees in the Clutter folder. What the phone's system hides there is in its trash. Folders that
-/// can't be read are somebody else's.
+/// How many files a person sees in the Clutter folder. Folders that can't be read are somebody else's.
 priv fn Library.visible(l: Library) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     let count: u64 = 0
     let open: Vec<str> = []
@@ -133,53 +131,44 @@ pub fn Library.clutter(l: Library) -> Option<str> needs { std.sys.Fs } fails { s
     if l.visible()? > 0 { .Some(l.at(CLUTTER)) } else { .None }
 }
 
-/// Whether the photo of `e` is in Clutter, unchanged. An older Spleen could write down a place outside, where another
-/// app had taken the photo.
+/// Whether the photo of `e` is in Clutter, unchanged. Whatever a record says, nothing outside goes.
 priv fn Library.is_in_clutter(l: Library, e: Entry) -> bool needs { std.sys.Fs } { e.clutter.starts_with("$CLUTTER/") && l.see(e.clutter, e) is .Same }
 
-/// Looks at the Clutter folder that `all` share. Photos on their way there or back are nobody's yet.
-pub fn contents_of(all: Vec<Library>) -> Contents needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
+/// Looks at the Clutter folder. Photos on their way there or back are nobody's yet.
+pub fn Library.contents(l: Library) -> Contents needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     let known: Vec<Entry> = []
     let there: Vec<(Entry, str)> = []
-    for l in all {
-        if look(l.records)? is .None { continue }
-        for number in l.numbers()? {
-            // What an unreadable record is about stays, like all that Spleen knows nothing of.
-            let batch = try { l.load(number)? } catch { Problem.Damaged { .. } => continue, e => fail e }
-            if !l.is_home_of(batch) { continue }
-            batch.renumber(l.folder()?)
-            for e in batch.entries {
-                known.push(e.clone())
-                if batch.stage is .Gone && l.is_in_clutter(e) { there.push((e.clone(), batch.mark.clone())) }
-            }
+    let numbers = if look(l.records)? is .None { [] } else { l.numbers()? }
+    for number in numbers {
+        // What an unreadable record is about stays, like all that Spleen knows nothing of.
+        let batch = try { l.load(number)? } catch { Problem.Damaged { .. } => continue, e => fail e }
+        if !l.is_home_of(batch) { continue }
+        batch.renumber(l.folder()?)
+        for e in batch.entries {
+            known.push(e.clone())
+            if batch.stage is .Gone && l.is_in_clutter(e) { there.push((e.clone(), batch.mark.clone())) }
         }
     }
-    let library = all[0].clone()
-    let residents = [Resident { entry: e.clone(), mark: mark.clone(), ground: library.standing(e, known) } for (e, mark) in there]
-    let visible = library.visible()?
-    Contents { library, known, residents, visible }
+    let residents = [Resident { entry: e.clone(), mark: mark.clone(), ground: l.standing(e, known) } for (e, mark) in there]
+    let visible = l.visible()?
+    Contents { library: l.clone(), known, residents, visible }
 }
 
 /// Whether a person sees any file there.
 pub fn Contents.has_visible(c: Contents) -> bool { c.visible > 0 }
 
-/// Those that can be deleted, at most `most`.
-priv fn Contents.free(c: Contents, most: u64) -> Vec<Resident> {
-    let out: Vec<Resident> = []
-    for r in c.residents { if r.ground is .Free && out.len() < most { out.push(Resident { entry: r.entry.clone(), mark: r.mark.clone(), ground: .Free }) } }
-    move out
+/// Those that can be deleted.
+priv fn Contents.free(c: Contents) -> Vec<Resident> {
+    [Resident { entry: r.entry.clone(), mark: r.mark.clone(), ground: .Free } for r in c.residents if r.ground is .Free]
 }
 
-/// How many photos can be deleted now, at most `most` of them.
-pub fn Contents.deletable(c: Contents, most: u64) -> Deletable {
+/// How many photos can be deleted now.
+pub fn Contents.deletable(c: Contents) -> Deletable {
     let all = ""
-    let free = c.free(most)
+    let free = c.free()
     for r in free { all.push("${r.entry.clutter}\n${std.json.encode(r.entry.file)}\n") }
     Deletable { files: free.len(), id: std.enc.hex_str(std.crypto.sha256(all)) }
 }
-
-/// How many could be deleted if there were no limit.
-pub fn Contents.all_deletable(c: Contents) -> u64 { c.free(c.residents.len()).len() }
 
 /// Why files are in Clutter that a deletion leaves there.
 pub fn Contents.staying(c: Contents) -> Deleted {
@@ -225,9 +214,9 @@ pub fn Library.delete(l: Library, id: str) -> Option<Deleted> needs { std.sys.Fs
     let lock = l.take()?
     defer std.sys.Fs.close_quiet(move lock)
     let _ = l.recover_taken()?
-    let found = contents_of([l.clone()])?
-    let free = found.free(MOST)
-    if found.deletable(MOST).id != id { return .None }
+    let found = l.contents()?
+    let free = found.free()
+    if found.deletable().id != id { return .None }
     let left: u64 = 0
     for r in free { left += r.entry.file.bytes }
     let (gone, refused, altered, strangers, why) = (0u64, 0u64, 0u64, 0u64, spleen.trash.Refusal.NotAllowed)
@@ -270,12 +259,9 @@ pub fn Library.delete(l: Library, id: str) -> Option<Deleted> needs { std.sys.Fs
         }
     }
     if !free.is_empty() { l.make_deleted_last(free[(free.len() - 1) / AT_ONCE * AT_ONCE..free.len()])? }
-    let now = contents_of([l.clone()])?.staying()
+    let now = l.contents()?.staying()
     .Some(Deleted { gone, refused, why, strangers, lonely: now.lonely + altered, ..now })
 }
-
-/// More than anybody has.
-pub const MOST: u64 = 0xFFFF_FFFF
 
 /// Whether what the trash has at `there` is the photo of `e`. "" if the trash doesn't say where it is.
 priv fn is_photo(there: str, e: Entry) -> bool needs { std.sys.Fs } {
@@ -295,46 +281,4 @@ priv fn Library.return_stranger(l: Library, there: str, e: Entry) -> bool needs 
 priv fn Library.make_deleted_last(l: Library, some: [Resident]) needs { std.sys.Fs, spleen.trash.Trash } fails { std.sys.IoError } {
     spleen.trash.Trash.flush(l.at(CLUTTER))
     l.sync_all([r.entry.clutter.clone() for r in some])?
-}
-
-/// The system's numbers for photos that it shall delete itself, and why others of those that were asked for stay.
-pub struct Chosen {
-    photos: Vec<str>
-    /// Photos in Clutter that the system has no number for.
-    unlisted: u64 = 0
-    /// Copies whose better version has other contents now.
-    altered: u64 = 0
-}
-
-/// Chooses the photos that `id` stands for, at most `most`. Nothing if Clutter holds others by now.
-pub fn Contents.choose(c: Contents, id: str, most: u64) -> Option<Chosen> needs { std.sys.Fs, spleen.system.Names } {
-    if c.deletable(most).id != id { return .None }
-    let out = Chosen { photos: [] }
-    let read: Map<str, bool> = Map.new<str, bool>()
-    let free = c.free(most)
-    // Places in `free`, with the numbers there.
-    let listed: Vec<(u64, Option<str>)> = []
-    for i in 0..free.len() {
-        match c.ask(free[i], mut read) {
-            .Goes => listed.push((i, spleen.system.Names.number(c.library.at(free[i].entry.clutter)))),
-            .Altered => out.altered += 1,
-            .Stays => (),
-        }
-    }
-    // That took a while, so everything is read again.
-    let again: Map<str, bool> = Map.new<str, bool>()
-    let answers = [c.ask(free[i], mut again) for (i, _) in listed]
-    // A number may be the one of a file that was at the photo's place for a moment. Then it leads elsewhere now.
-    let leads_back = [photo is .Some(n) && spleen.system.Names.find(n) is .At(path) && path == c.library.at(free[i].entry.clutter) for (i, photo) in listed]
-    // Only the disk is asked from here on, because the system's answers take long enough for a photo to leave.
-    for n in 0..listed.len() {
-        match answers[n] {
-            .Goes => if c.ask(free[listed[n].0], mut again) is .Goes {
-                if leads_back[n] && listed[n].1 is .Some(photo) { out.photos.push(photo.clone()) } else { out.unlisted += 1 }
-            },
-            .Altered => out.altered += 1,
-            .Stays => (),
-        }
-    }
-    .Some(move out)
 }

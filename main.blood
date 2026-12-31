@@ -123,7 +123,7 @@ fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.St
 
 fn scan(o: Order, beside: str) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience, spleen.scan.Catalog } {
     try {
-        let report = spleen.scan.run(o.folder, "", beside, o.words)?
+        let report = spleen.scan.run(o.folder, beside, o.words)?
         let drops = spleen.scan.drops(o.folder)?
         let result = ScanResult {
             photos: report.photos, read: report.read, unreadable: report.unreadable.clone(), unsupported: report.unsupported

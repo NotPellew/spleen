@@ -203,7 +203,7 @@ needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, 
         }
         v.number
     }
-    Shown { folder: folder.clone(), view: number, offers: move shown, hidden, undo: library.newest()?, clutter: library.clutter()? is .Some(_), deletable: spleen.moves.contents_of([library.clone()])?.deletable(spleen.moves.MOST) }
+    Shown { folder: folder.clone(), view: number, offers: move shown, hidden, undo: library.newest()?, clutter: library.clutter()? is .Some(_), deletable: library.contents()?.deletable() }
 }
 
 priv fn asked_for(view: std.sync.Mutex<View>, number: str, id: str, wants_better: bool) -> Option<spleen.moves.Stamp> {

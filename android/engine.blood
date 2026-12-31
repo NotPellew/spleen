@@ -270,7 +270,7 @@ priv fn order(o: Order) needs { Phone } { Phone.tell(ORDER, std.json.encode(o)) 
 
 /// Does one job about the folder `chosen`. `number` is a box from the screen, or what the job says.
 priv fn perform(job: u32, number: u64, chosen: str) needs { Turn, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience, spleen.scan.Catalog, spleen.system.Names, Phone }
-fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem, spleen.vision.BadWeights, std.json.Bad } {
+fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem, spleen.vision.BadWeights, std.json.Bad } {
     let folder = full(chosen)
     // Some apps remove an album once it is empty.
     if (job == SCAN || job == LOOK) && !std.sys.Fs.exists(folder)? {
@@ -288,7 +288,7 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
             Turn.reached(0, 0)
             std.sys.Fs.write_atomic(choice(), chosen)?
             send(COUNTED, spleen.scan.names(folder, .Phone)?.photos.len(), chosen)
-            let _ = try { spleen.scan.run(folder, "", "", spleen.window.Words {}, .Phone, !std.sys.Fs.exists(unlearned())?)? } catch {
+            let _ = try { spleen.scan.run(folder, "", spleen.window.Words {}, .Phone, !std.sys.Fs.exists(unlearned())?)? } catch {
                 spleen.scan.Stopped {} => return,
                 e => fail e,
             }

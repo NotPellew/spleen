@@ -20,11 +20,11 @@ fn move_copy(l: Library, place: str, better: str) needs { std.sys.Fs, spleen.sys
     let _ = l.apply([l.plan(.Copy, stamp(l, place)?, original, mut reserved)?])?
 }
 
-fn ready_to_go(l: Library) -> u64 needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } { contents_of([l.clone()])?.deletable(MOST).files }
+fn ready_to_go(l: Library) -> u64 needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } { l.contents()?.deletable().files }
 
 /// Deletes all that can be deleted now.
 fn delete_all(l: Library) -> Deleted needs { std.sys.Fs, spleen.system.Names, spleen.trash.Trash } fails { std.sys.IoError, Problem } {
-    l.delete(contents_of([l.clone()])?.deletable(MOST).id)? ?? Deleted { why: .NoTrash }
+    l.delete(l.contents()?.deletable().id)? ?? Deleted { why: .NoTrash }
 }
 
 /// The contents of all files in the trash, in order.
@@ -45,7 +45,7 @@ test "only photos that Spleen moved and that are still the same go to the trash,
         let reserved = l.reserved()?
         let _ = l.apply([l.plan(.Paper, stamp(l, place)?, .None, mut reserved)? for place in ["trip/c.jpg", "trip/day 1/b.jpg"]])?
         assert ready_to_go(l)? == 3
-        let outdated = contents_of([l.clone()])?.deletable(MOST).id
+        let outdated = l.contents()?.deletable().id
         edit_in_place("${l.root}/Clutter/Papers/trip/c.jpg")?
         assert l.delete(outdated)? is .None && trashed()?.is_empty()
         put("${l.root}/Clutter/mine.jpg", "somebody else's")?
@@ -103,7 +103,7 @@ test "a copy goes only while its better version is there, or gone because the pe
         move_copy(l, "B.jpg", "A.jpg")?
         assert ready_to_go(l)? == 2
         std.sys.Fs.rename("${l.root}/A.jpg", "/aside.jpg")?
-        assert ready_to_go(l)? == 0 && contents_of([l.clone()])?.staying().lonely == 2
+        assert ready_to_go(l)? == 0 && l.contents()?.staying().lonely == 2
         std.sys.Fs.rename("/aside.jpg", "${l.root}/A.jpg")?
         assert delete_all(l)?.gone == 2 && std.sys.Fs.exists("${l.root}/A.jpg")?
 
@@ -142,6 +142,13 @@ test "what changes between the count and the deletion counts, and older records 
         move_copy(l, "copy.jpg", "best.jpg")?
         move_copy(l, "other.jpg", "")?
         assert ready_to_go(l)? == 2
+        // Whatever a record says, only what is in Clutter goes.
+        let moved = std.sys.Fs.read_text("${l.records}/2.json")?
+        std.sys.Fs.rename("${l.root}/Clutter/Copies/other.jpg", "${l.root}/family.jpg")?
+        std.sys.write_text("${l.records}/2.json", moved.replace("Clutter/Copies/other.jpg", "family.jpg"))?
+        assert ready_to_go(l)? == 1
+        std.sys.Fs.rename("${l.root}/family.jpg", "${l.root}/Clutter/Copies/other.jpg")?
+        std.sys.write_text("${l.records}/2.json", moved)?
         let result = provide { Hasty("${l.root}/best.jpg") } { delete_all(l)? }
         assert result == Deleted { gone: 1, lonely: 1 } && trashed()? == ["other.jpg"]
 
@@ -149,6 +156,11 @@ test "what changes between the count and the deletion counts, and older records 
         forget_grounds(l, 1)?
         assert l.load(1)?.entries[0].ground is .Unnoted
         assert delete_all(l)? == Deleted { unnoted: 1 }
+        // Until 2026-12-31, records also had room for a phone's number of the photo.
+        let record = "${l.records}/1.json"
+        let text = std.sys.Fs.read_text(record)?.replace("\"file\":", "\"photo\":\"\",\"file\":")
+        assert text.contains("photo")
+        std.sys.write_text(record, text)?
         assert outcomes(l.undo()?) == [.Missing] && outcomes(l.undo()?) == [.Moved] && std.sys.Fs.read_text("${l.root}/copy.jpg")? == "copy.jpg"
     }
 }
@@ -286,115 +298,6 @@ test "in any order of events, one photo of each group survives unless the person
     }
 }
 
-/// What another app does while Spleen asks the system for the numbers of photos.
-@derive(Copy, Eq, Show)
-enum Meddling {
-    Removes
-    /// Writes other contents into the better version, with the same size and time.
-    Alters
-    /// Puts its own file in the photo's place. After so many questions, the photo is back.
-    Replaces { until: u64 }
-    /// Takes the photo to another folder while Spleen asks where the number of the next one leads.
-    Leaves
-}
-
-/// It begins with the first question, which is about `/photos/Clutter/Copies/copy.jpg`.
-layer Meddles(what: Meddling): spleen.system.Names needs { spleen.system.Names, std.sys.Fs } {
-    let calls: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
-    let followed: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
-
-    fn find(number: str) -> spleen.system.Whereabouts {
-        if followed.fetch_add(1, .Relaxed) == 1 && what is .Leaves {
-            let _ = try { std.sys.Fs.rename("/photos/Clutter/Copies/copy.jpg", "/photos/family.jpg")? }
-        }
-        spleen.system.Names.find(number)
-    }
-    fn number(path: str) -> Option<str> {
-        let call = calls.fetch_add(1, .Relaxed) + 1
-        let _ = try { if call == 1 { match what {
-            .Removes => std.sys.Fs.remove("/photos/best.jpg")?,
-            .Alters => write_over("/photos/best.jpg", "BEST.JPG")?,
-            .Replaces { .. } => {
-                std.sys.Fs.rename(path, "/aside.jpg")?
-                put(path, "foreign")?
-            },
-            .Leaves => (),
-        } } }
-        let answer = spleen.system.Names.number(path)
-        if what is .Replaces { until } && call == until {
-            let _ = try {
-                std.sys.Fs.rename("/photos/Clutter/Copies/copy.jpg", "/photos/foreign.jpg")?
-                std.sys.Fs.rename("/aside.jpg", "/photos/Clutter/Copies/copy.jpg")?
-            }
-        }
-        answer
-    }
-    ..
-}
-
-test "the system gets only the numbers of photos that still can go when all numbers are there" {
-    for what in [Meddling.Removes, .Alters, .Replaces { until: 1 }, .Replaces { until: 2 }, .Replaces { until: 3 }, .Replaces { until: 9 }, .Leaves] {
-        provide { std.sim.SimDisk, std.sys.SimFs, SimNames } {
-            let l = library()
-            for place in ["best.jpg", "copy.jpg", "other.jpg"] { put("${l.root}/$place", place)? }
-            move_copy(l, "copy.jpg", "best.jpg")?
-            move_copy(l, "other.jpg", "")?
-            let found = contents_of([l.clone()])?
-            let id = found.deletable(MOST).id
-            let other = spleen.system.Names.number("${l.root}/Clutter/Copies/other.jpg") ?? ""
-            let chosen = provide { Meddles(what) } { found.choose(id, MOST) } ?? Chosen { photos: [] }
-            if chosen.photos != [other] || chosen.altered != (if what is .Alters { 1 } else { 0 }) { std.test.fail_msg("$what: ${chosen.photos}, ${chosen.altered} altered") }
-            // Only what is in Clutter at every look can stay for want of a number.
-            if chosen.unlisted != (if what is .Replaces { until } && until < 3 { 1 } else { 0 }) { std.test.fail_msg("$what: ${chosen.unlisted} unlisted") }
-        }
-    }
-}
-
-/// Lets the system move `place` on a phone, as a copy of `better` if that is given. Another app takes it on to `then`.
-fn system_takes(l: Library, place: str, better: str, then: str) needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, NotFound, Problem } {
-    let reserved = l.reserved()?
-    let original: Option<Better> = if better.is_empty() { .None } else { .Some(better_version(l, better)?) }
-    let going = l.hand_over([l.plan(.Copy, stamp(l, place)?, original, mut reserved)?])?
-    system_moves(l, going, "")?
-    if !then.is_empty() {
-        std.sys.Fs.make_dir_all(std.path.parent("${l.root}/$then") ?? "/")?
-        std.sys.Fs.rename("${l.root}/${going[0].to}", "${l.root}/$then")?
-        l.landed([Landed { photo: going[0].photo.clone(), real: then.clone() }])?
-    }
-    let _ = l.settle()?
-}
-
-test "on a phone, a photo goes only from Clutter, whatever its record says, and as what it was when it moved" {
-    provide { std.sim.SimDisk, std.sys.SimFs, SimNames } {
-        let l = library()
-        for place in ["best.jpg", "copy.jpg", "one.jpg", "two.jpg"] { put("${l.root}/$place", place)? }
-        // Another app takes it out of Clutter before the system reports where it is.
-        system_takes(l, "one.jpg", "", "Family/one.jpg")?
-        assert ready_to_go(l)? == 0 && l.newest()? is .None
-        // The record of an older Spleen, which wrote that place down.
-        system_takes(l, "two.jpg", "", "")?
-        assert ready_to_go(l)? == 1
-        let number = newest_number(l)?
-        std.sys.Fs.rename("${l.root}/Clutter/Copies/two.jpg", "${l.root}/Family/two.jpg")?
-        std.sys.write_text("${l.records}/$number.json", std.sys.Fs.read_text("${l.records}/$number.json")?.replace("Clutter/Copies/two.jpg", "Family/two.jpg"))?
-        assert ready_to_go(l)? == 0
-        std.sys.Fs.remove("${l.records}/$number.json")?
-        // An old copy without a note is moved within Clutter, and the person turns down an undo. Its record has the new
-        // place then, whichever Spleen did that.
-        system_takes(l, "copy.jpg", "best.jpg", "")?
-        let copied = newest_number(l)?
-        std.sys.Fs.make_dir_all("${l.root}/Clutter/Papers")?
-        for place in ["Clutter/copy.jpg", "Clutter/Papers/copy.jpg"] {
-            std.sys.Fs.rename("${l.root}/${l.load(copied)?.entries[0].clutter}", "${l.root}/$place")?
-            let _ = l.hand_back(copied)?
-            let _ = l.settle()?
-            if l.load(copied)?.entries[0].ground is .CopyOf { .. } { forget_grounds(l, copied)? }
-            assert l.load(copied)?.entries[0].clutter == place
-            assert ready_to_go(l)? == 0 && contents_of([l.clone()])?.staying() == Deleted { unnoted: 1 }
-        }
-    }
-}
-
 layer Unreadable(path: str): std.sys.Fs needs { std.sys.Fs } {
     fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
         if dir == path { fail std.sys.io_of(std.os.EACCES, dir) }
@@ -422,9 +325,7 @@ test "other contents with the same size and time count as another version, and s
         move_copy(l, "other.jpg", "")?
         put("${l.root}/Clutter/private/x.jpg", "x")?
         write_over("${l.root}/best.jpg", "BEST.JPG")?
-        let found = contents_of([l.clone()])?
-        assert found.deletable(MOST).files == 3
-        assert found.choose(found.deletable(MOST).id, MOST) is .Some(chosen) && chosen.photos.len() == 1 && chosen.altered == 2
+        assert ready_to_go(l)? == 3
         let result = provide { Unreadable("${l.root}/Clutter/private") } { delete_all(l)? }
         assert result == Deleted { gone: 1, lonely: 2 } && trashed()? == ["other.jpg"]
         write_over("${l.root}/best.jpg", "best.jpg")?

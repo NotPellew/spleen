@@ -54,9 +54,8 @@ pub struct Names {
     only_online: u64
 }
 
-/// Where in its place a library keeps the records of its moves, and where those are whose Clutter is further up.
-const OWN_MOVES: str = "moves-2"
-const MOVES_TO_TOP: str = "moves-to-top-2"
+/// Where in its place a library keeps the records of its moves.
+const MOVES: str = "moves-2"
 
 /// A folder to choose, and how many photos Spleen can read in it.
 @derive(Eq, Show)
@@ -401,13 +400,12 @@ pub fn forget() needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Probl
     for file in [looks_file(place), memory_file(place), taste_file(place)] { if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? } }
 }
 
-/// Reads all photos of the library in `folder` that are new or have changed. `top` is as for `libraries`, and
-/// `beside` as for `model_file`. For someone who wants Spleen to learn, it also keeps the photos' looks.
-pub fn run(folder: str, top: str = "", beside: str = "", words: spleen.window.Words = spleen.window.Words {}, device: Device = .Computer, learns: bool = false) -> Report needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience, Catalog }
+/// Reads all photos of the library in `folder` that are new or have changed. `beside` is as for `model_file`. For someone who wants Spleen to learn, it also keeps the photos' looks.
+pub fn run(folder: str, beside: str = "", words: spleen.window.Words = spleen.window.Words {}, device: Device = .Computer, learns: bool = false) -> Report needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience, Catalog }
 fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights, Stopped } {
     let (root, state) = places(folder)?
     // On a phone nothing is moved.
-    let all: Vec<spleen.moves.Library> = if device is .Phone { [] } else { libraries(folder, top)? }
+    let all: Vec<spleen.moves.Library> = if device is .Phone { [] } else { [library(folder)?] }
     for l in all { recover(l, words)? }
     std.sys.Fs.make_dir_all(state)?
     let known = remembered(state)?
@@ -515,7 +513,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, Patience, Catalog } fails { 
 /// The library in `folder`, for moving its files.
 pub fn library(folder: str) -> spleen.moves.Library needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
     let (root, state) = places(folder)?
-    spleen.moves.Library { root, records: std.path.join(state, OWN_MOVES) }
+    spleen.moves.Library { root, records: std.path.join(state, MOVES) }
 }
 
 /// Says what became of a move that was interrupted, if there was one.
@@ -530,36 +528,6 @@ pub fn recover(l: spleen.moves.Library, words: spleen.window.Words) needs { std.
     for h in handled {
         if h.outcome is .Unsure { std.sys.Stdio.eprintln(words.unsure(std.path.OsPath.from_str(h.path).display_safe())) }
     }
-}
-
-/// The libraries for moving photos out of `folder` when their Clutter goes to `top`, a folder further up. The
-/// first one is for new moves. The second one has its Clutter in `folder` itself, as it was for all moves before
-/// 2026-12-26, so its moves are always older. Both are the same, and there is only one, if `top` is empty or not
-/// above `folder`.
-pub fn libraries(folder: str, top: str) -> Vec<spleen.moves.Library> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
-    let own = library(folder)?
-    if top.is_empty() { return [own] }
-    let root = std.sys.Fs.resolve(top)?
-    if !own.root.starts_with("$root/") { return [own] }
-    let within = own.root[root.len() + 1..own.root.len()].clone()
-    let (_, state) = places(folder)?
-    [spleen.moves.Library { root, within, records: std.path.join(state, MOVES_TO_TOP) }, own]
-}
-
-/// All libraries whose Clutter is in `top` itself, whichever folder below it their photos came from. A record says which
-/// folder its Clutter is in, so it doesn't matter that some of these are about other ones.
-pub fn sharing(top: str) -> Vec<spleen.moves.Library> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
-    let own = library(top)?
-    let (root, state) = places(top)?
-    let all = std.path.parent(state) ?? "/"
-    let out: Vec<spleen.moves.Library> = [own.clone()]
-    for entry in (try std.sys.Fs.list(all)).ok() ?? [] {
-        for kept in [OWN_MOVES, MOVES_TO_TOP] {
-            let records = std.path.join(std.path.join(all, entry.name), kept)
-            if records != own.records && std.sys.Fs.exists(records)? { out.push(spleen.moves.Library { root: root.clone(), records }) }
-        }
-    }
-    move out
 }
 
 /// The photos that are in `folder` now.
