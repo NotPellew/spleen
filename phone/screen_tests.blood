@@ -138,7 +138,9 @@ test "everything is chosen from the start, also in other apps' folders, except w
     for msg in [Msg.Flip { offer: 0, sight: seen_before }, .Open { offer: 0, sight: seen_before }, .Delete { sight: seen_before }] { tap(mut m, msg) }
     assert m.requests.is_empty() && m.open is .None && !m.busy && m.approved() == 3
     m.busy = true
-    m.update(seen([], ""))
+    let empty = seen([], "")
+    empty.folder = spleen.scan.WHOLE
+    m.update(empty)
     assert m.approved() == 3
     m.busy = false
     // Another photo at the same path is not what the person chose, and looks different.

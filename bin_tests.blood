@@ -53,6 +53,16 @@ layer Loses: spleen.system.Names needs { spleen.system.Names, std.sys.Fs } {
     ..
 }
 
+/// Another program removes the best photo right after it was read.
+layer Snatches: std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        let bytes = std.sys.Fs.read(path)?
+        if path == "/phone/best.jpg" { std.sys.Fs.remove(path)? }
+        bytes
+    }
+    ..
+}
+
 /// A phone that makes its list anew after this many questions about it.
 layer Renumbers(after: u64): spleen.system.Names needs { spleen.system.Names } {
     let asked: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
@@ -84,6 +94,9 @@ test "only what the person saw goes, and a copy only while its better version st
         assert pick("/phone", [again.clone()]).photos.len() == 1
         assert provide { Forges } { pick("/phone", [again.clone()]) } == Picked { photos: [], lonely: 1 }
         // The best one goes away while the phone looks for the next photo.
+        put("/phone/best.jpg", "best")?
+        let last = choice("chat/copy.jpg", "best.jpg")?
+        assert provide { Snatches } { pick("/phone", [last.clone()]) } == Picked { photos: [], lonely: 1 }
         put("/phone/best.jpg", "best")?
         assert provide { Loses } { pick("/phone", [choice("chat/copy.jpg", "best.jpg")?, shot.clone()]) } == Picked { photos: [numbers[0].clone()], lonely: 1 }
     }
