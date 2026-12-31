@@ -90,6 +90,9 @@ priv fn has_extension(name: str, among: [str]) -> bool {
     false
 }
 
+/// Stands for the whole phone among its folders.
+pub const WHOLE: str = "."
+
 priv fn is_clutter(name: str) -> bool { spleen.system.is_same_name(name, spleen.moves.CLUTTER) }
 
 /// Whether `found` is all that is in a Clutter folder made by Spleen.
@@ -100,9 +103,14 @@ priv fn is_ours(found: [std.sys.DirEntry]) -> bool {
     found.len() > 0
 }
 
-/// Every photo below `root`, without hidden files and symbolic links. Clutter stays out: the one of
-/// this folder, and those that Spleen made in folders further down.
-priv fn walk(root: str) -> Names needs { std.sys.Fs } {
+/// What a scan runs on. A phone has no Clutter: what an older Spleen moved there counts like any other photo.
+@derive(Copy, Eq)
+pub enum Device { Computer, Phone }
+
+/// Every photo below `root`, without hidden files and symbolic links. On a computer Clutter stays out: the one of
+/// this folder, and those that Spleen made in folders further down. On a phone, folders that apps mark as no photo
+/// albums stay out, for example those with stickers. Android's own list leaves them out as well.
+priv fn walk(root: str, device: Device) -> Names needs { std.sys.Fs } {
     let out = Names { photos: [], unsupported: 0, unreachable: 0, only_online: 0 }
     let open: Vec<str> = [""]
     while (try open.pop()).ok() is .Some(folder) {
@@ -111,7 +119,10 @@ priv fn walk(root: str) -> Names needs { std.sys.Fs } {
             out.unreachable += 1
             continue
         }
-        if !folder.is_empty() && is_clutter(std.path.file_name(folder) ?? "") && is_ours(found.entries) { continue }
+        if !folder.is_empty() && match device {
+            .Computer => is_clutter(std.path.file_name(folder) ?? "") && is_ours(found.entries),
+            .Phone => found.entries.any({ entry => entry.name == ".nomedia" }),
+        } { continue }
         out.unreachable += found.invalid.len()
         for entry in found.entries {
             if entry.hidden || entry.name.starts_with(".") { continue }
@@ -121,7 +132,7 @@ priv fn walk(root: str) -> Names needs { std.sys.Fs } {
             }
             let place = if folder.is_empty() { entry.name.clone() } else { "$folder/${entry.name}" }
             match entry.kind {
-                .Dir => if !is_clutter(place) { open.push(place) },
+                .Dir => if device is .Phone || !is_clutter(place) { open.push(place) },
                 .File => {
                     if has_extension(entry.name, LATER) { out.unsupported += 1 }
                     if has_extension(entry.name, READABLE) { out.photos.push(place) }
@@ -134,48 +145,28 @@ priv fn walk(root: str) -> Names needs { std.sys.Fs } {
     move out
 }
 
-/// The folders in the folder `root` that photos were moved out of and can go back to, also if they are gone.
-/// The Clutter is in `root` itself, as `libraries` has it. "" stands for `root` as a whole.
-priv fn emptied(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, spleen.system.Names } {
-    let out: Vec<str> = []
-    let state = (try home_for("XDG_STATE_HOME", ".local/state")).ok() ?? ""
-    if (spleen.moves.Library { root: root.clone(), records: std.path.join(std.path.join(state, name_for(root)), OWN_MOVES) }).has_records() { out.push("") }
-    for entry in (try std.sys.Fs.list(state)).ok() ?? [] {
-        let l = spleen.moves.Library { root: root.clone(), records: std.path.join(std.path.join(state, entry.name), MOVES_TO_TOP) }
-        // The place doesn't say which folder it is for, but the photos do.
-        let homes = (try l.away()).ok() ?? []
-        if homes.is_empty() { continue }
-        let name = homes[0][0..homes[0].find("/") ?? 0].clone()
-        if !name.is_empty() && name_for(std.path.join(root, name)) == entry.name { out.push(name) }
-    }
-    move out
+/// The album that the photo at `path` in a phone's storage belongs to: `DCIM/Camera` with all that is in it, or `Download`.
+/// Under `Android`, where each app has its own folders, it is the very folder that holds the photo.
+priv fn album_of(path: str) -> str {
+    let parts = path.split("/")
+    let folders = parts.len() - 1
+    let deep = if parts[0] == "Android" { folders } else { std.num.min<u64>(2, folders) }
+    std.text.join([part.clone() for part in parts[0..deep]], "/")
 }
 
-/// The folders in `storage` that a person can choose from: each of `tops` as a whole, then the folders
-/// in it that hold photos or did before Spleen moved them, by name. One that is all there is to its top stands for both.
-pub fn folders(storage: str, tops: [str]) -> Vec<Folder> needs { std.sys.Fs, std.sys.Env, spleen.system.Names } {
-    let out: Vec<Folder> = []
-    for top in tops {
-        let photos = walk(std.path.join(storage, top)).photos
-        let inside: Map<str, u64> = Map.new<str, u64>()
-        for photo in photos {
-            if (try photo.find("/")).ok() is .Some(end) {
-                let name = "$top/${photo[0..end]}"
-                inside.insert(name.clone(), (inside.get_cloned(name) ?? 0) + 1)
-            }
-        }
-        let with_photos = inside.keys().len()
-        let has_moves = false
-        for name in emptied((try std.sys.Fs.resolve(std.path.join(storage, top))).ok() ?? "") {
-            if name.is_empty() { has_moves = true } else if inside.get_cloned("$top/$name") is .None { inside.insert("$top/$name", 0) }
-        }
-        let names = inside.keys()
-        names.sort()
-        let parts = [Folder { path: name.clone(), photos: inside.get_cloned(name) ?? 0 } for name in names]
-        let is_one = with_photos == 1 && parts.any({ part => part.photos == photos.len() })
-        if has_moves || photos.len() > 0 && !is_one { out.push(Folder { path: top.clone(), photos: photos.len() }) }
-        out.append_move(move parts)
+/// What a person can choose from in a phone's `storage`: all of it, then its albums by name. Nothing if it has no photos.
+pub fn albums(storage: str) -> Vec<Folder> needs { std.sys.Fs } {
+    let inside: Map<str, u64> = Map.new<str, u64>()
+    let photos = walk(storage, .Phone).photos
+    if photos.is_empty() { return [] }
+    for photo in photos {
+        let album = album_of(photo)
+        if !album.is_empty() { inside.insert(album.clone(), (inside.get_cloned(album) ?? 0) + 1) }
     }
+    let names = inside.keys()
+    names.sort()
+    let out: Vec<Folder> = [Folder { path: WHOLE.clone(), photos: photos.len() }]
+    for name in names { out.push(Folder { path: name.clone(), photos: inside.get_cloned(name) ?? 0 }) }
     move out
 }
 
@@ -240,13 +231,15 @@ pub fn model_file(beside: str) -> str needs { std.sys.Fs, std.sys.Env } fails { 
 
 /// Reads all photos of the library in `folder` that are new or have changed. `top` is as for `libraries`, and
 /// `beside` as for `model_file`.
-pub fn run(folder: str, top: str = "", beside: str = "", words: spleen.window.Words = spleen.window.Words {}) -> Report needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience }
+pub fn run(folder: str, top: str = "", beside: str = "", words: spleen.window.Words = spleen.window.Words {}, device: Device = .Computer) -> Report needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience }
 fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights, Stopped } {
     let (root, state) = places(folder)?
-    let all = libraries(folder, top)?
+    // On a phone nothing is moved.
+    let all: Vec<spleen.moves.Library> = if device is .Phone { [] } else { libraries(folder, top)? }
     for l in all { recover(l, words)? }
+    std.sys.Fs.make_dir_all(state)?
     let known = remembered(state)?
-    let names = walk(root)
+    let names = walk(root, device)
     let photos: Vec<spleen.suggest.Seen> = []
     let fresh: Vec<u64> = []
     for path in names.photos {
@@ -389,9 +382,9 @@ pub fn sharing(top: str) -> Vec<spleen.moves.Library> needs { std.sys.Fs, std.sy
 }
 
 /// The photos that are in `folder` now.
-pub fn names(folder: str) -> Names needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+pub fn names(folder: str, device: Device = .Computer) -> Names needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
     let (root, _) = places(folder)?
-    walk(root)
+    walk(root, device)
 }
 
 /// What the last scan of `folder` saw, or the running one so far, without photos that changed or

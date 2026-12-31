@@ -17,12 +17,8 @@ pub struct Looked {
     /// Photos in formats Spleen does not know yet.
     skipped: u64
     found: Vec<Found>
-    undo: Option<spleen.moves.Undoable>
-    /// Whether there is something in the Clutter folder.
-    clutter: bool
-    /// What can be deleted from there at once, and how many photos there are if Android would take more.
-    deletable: spleen.moves.Deletable
-    all_deletable: u64
+    /// What an undo would bring back from the trash, if there is something.
+    undo: Option<u64>
 }
 
 @derive(Copy, Eq, Hash)
@@ -55,13 +51,6 @@ pub struct Decision {
     stays: bool
 }
 
-/// Each file with the better version that it is a copy of, if any.
-pub struct Approved { files: Vec<(spleen.moves.Kind, spleen.moves.Stamp, Option<spleen.moves.Better>)> }
-
-pub struct Settled {
-    handled: Vec<spleen.moves.Handled>
-}
-
 /// All but the first three are about the chosen folder.
 pub enum Request {
     /// Ask the person for access to the photos.
@@ -74,14 +63,10 @@ pub enum Request {
     Scan
     /// Only answer with `Looked`.
     Look
-    /// Show the Clutter folder in another app.
-    OpenClutter
-    /// Put the photos that `id` stands for in the trash, and answer with `Deleted` and `Looked`.
-    Delete { id: str }
+    /// Put these photos in the trash, and answer with a `Report` and `Looked`.
+    Delete { choices: Vec<spleen.bin.Choice> }
     Show { wish: Wish }
     Decide { decision: Decision }
-    /// Move these files, then answer with `Settled` and `Looked`.
-    Move { approved: Approved }
-    /// Put this batch back, and answer in the same way.
-    Back { batch: u64 }
+    /// Bring these back from the trash, and answer in the same way.
+    Back { note: u64 }
 }

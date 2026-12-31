@@ -10,10 +10,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
-import android.system.ErrnoException;
-import android.system.Os;
-import android.system.OsConstants;
-import android.system.StructStat;
 import android.util.Log;
 import java.io.File;
 import java.util.concurrent.CountDownLatch;
@@ -85,16 +81,6 @@ final class Photos {
 
     /** Whether the person chose some photos for Spleen. The answer about all photos is no then, because the manifest asks for both. */
     static boolean seesSome(Context app) { return app.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED; }
-
-    /** Whether there is a regular file with this number at {@code file}. */
-    static boolean isFile(File file, long inode) {
-        try {
-            StructStat found = Os.lstat(file.getPath());
-            return OsConstants.S_ISREG(found.st_mode) && found.st_ino == inode;
-        } catch (ErrnoException nothing) {
-            return false;
-        }
-    }
 
     private static String version(Context app) { return MediaStore.getVersion(app, MediaStore.VOLUME_EXTERNAL_PRIMARY); }
 }

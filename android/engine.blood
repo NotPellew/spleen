@@ -2,7 +2,7 @@
 /// with a message for the screen or for Java.
 namespace spleen.android
 
-/// Messages for the screen. `LOOKED`, `PICTURE` and `SETTLED` carry the number of a `std.hot` box with
+/// Messages for the screen. `LOOKED`, `PICTURE` and `REPORTED` carry the number of a `std.hot` box with
 /// the value of that name, because only bytes get through Java.
 const LOOKED: u32 = 1
 const PICTURE: u32 = 2
@@ -10,10 +10,11 @@ const PICTURE: u32 = 2
 const PROBLEM: u32 = 3
 /// Whether the app may see the photos, as one byte.
 const ACCESS: u32 = 4
-const SETTLED: u32 = 5
+/// The number of a box with a `spleen.phone.Report`.
+const REPORTED: u32 = 5
 /// Whether the phone is in dark mode, as one byte.
 const NIGHT: u32 = 6
-/// The folder chosen last time, or nothing.
+/// The folder chosen last time, or nothing if it is gone.
 const CHOSEN: u32 = 7
 /// The number of a box with the folders to choose from.
 const FOLDERS: u32 = 8
@@ -21,8 +22,6 @@ const FOLDERS: u32 = 8
 const LANGUAGE: u32 = 9
 /// The person is back in the app.
 const RETURNED: u32 = 10
-/// The number of a box with a `spleen.moves.Deleted`.
-const REPORTED: u32 = 11
 
 /// Something for the phone's log.
 const NOTE: u32 = 99
@@ -30,37 +29,25 @@ const NOTE: u32 = 99
 /// Requests to Java. Those from `SCAN` on are jobs that Java gives back to `work` on another thread.
 /// They carry a number and the folder they are about.
 const ASK_ACCESS: u32 = 100
-/// Java shall move these files: an `Order` as JSON.
-const CARRY: u32 = 101
-/// Java shall show this folder in another app.
-const OPEN: u32 = 102
-/// Java shall ask the person whether these photos may go to the trash: a `Discard` as JSON.
-const DISCARD: u32 = 103
+/// Java shall ask the person whether these photos may go to the trash, or back from there: an `Order` as JSON.
+const ORDER: u32 = 101
 /// Java shall repeat `LOOK` while this goes on, and once more afterwards.
 const SCAN: u32 = 110
 const LOOK: u32 = 111
 const SHOW: u32 = 112
 const DECIDE: u32 = 113
-const MOVE: u32 = 114
+const DELETE: u32 = 114
 const BACK: u32 = 115
-/// Follows `CARRY`.
-const SETTLE: u32 = 116
+/// Follows `ORDER`, with an `Answer` as JSON in place of the folder.
+const ANSWERED: u32 = 116
 const START: u32 = 117
 const LIST: u32 = 118
-/// Comes with `News` as JSON in place of the folder.
-const LANDED: u32 = 119
-const DELETE: u32 = 120
-/// Follows `DISCARD`, with a `Discarded` as JSON in place of the folder.
-const DISCARDED: u32 = 121
 
 /// Questions to Java about Android's list of photos: the number of the one at a path, and the path of the one with a
 /// number. The answer to the second is empty if there is none with this number, and `TRASH` if it is in Android's trash.
 const NUMBER: u32 = 1
 const PATH: u32 = 2
 const TRASH: str = "/trash"
-
-/// Where Android lets an app move photos.
-const TOPS: [str; 2] = ["DCIM", "Pictures"]
 
 extern service Phone { fn tell(code: u32, data: [u8]) = "spleen_tell"; }
 
@@ -78,7 +65,7 @@ fn ask(question: u32, about: str) -> Option<str> needs { Photos } {
 /// Java ends a scan when the person chooses another folder.
 layer Impatient: spleen.scan.Patience needs { Turn } { fn is_over() -> bool { Turn.is_over() != 0 } }
 
-/// On a phone, only the system may move photos.
+/// On a phone, only the system changes names.
 layer NoMoves: spleen.system.Names needs { std.sys.Fs, std.os.Libc, Photos } {
     fn rename(_from: str, to: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, to) }
     fn remove_folder(path: str) fails { std.sys.IoError } {
@@ -96,34 +83,21 @@ layer NoMoves: spleen.system.Names needs { std.sys.Fs, std.os.Libc, Photos } {
     }
 }
 
-/// Errands are relative to `base`, and `folder` is the chosen folder that they are about.
+/// Photos for the trash, or to bring back from there, by Android's numbers for them. The others are those that the person
+/// chose as well, as `spleen.phone.Report` has them.
 @derive(std.Json)
 priv struct Order {
     folder: str
-    base: str
-    errands: Vec<spleen.moves.Errand>
-}
-
-/// Where Android has photos that it was asked to move. The places are in the phone's storage.
-@derive(std.Json)
-priv struct News {
-    folder: str
-    photos: Vec<spleen.moves.Landed>
-}
-
-/// Photos to delete, by Android's numbers for them, and how many Android has no number for, or whose better version
-/// has other contents now.
-@derive(std.Json)
-priv struct Discard {
-    folder: str
+    is_undo: bool
     photos: Vec<str>
-    unlisted: u64
-    altered: u64
+    unlisted: u64 = 0
+    changed: u64 = 0
+    lonely: u64 = 0
 }
 
 @derive(std.Json)
-priv struct Discarded {
-    order: Discard
+priv struct Answer {
+    order: Order
     agreed: bool
 }
 
@@ -142,12 +116,10 @@ fn forward(folder: str, move request: spleen.phone.Request) needs { Phone } {
         .Folders => send(LIST, 0, ""),
         .Scan => send(SCAN, 0, folder),
         .Look => send(LOOK, 0, folder),
-        .Delete { id } => send(DELETE, std.hot.box_new_shared<str>(id), folder),
-        .OpenClutter => Phone.tell(OPEN, "${spleen.phone.top_of(folder)}/${spleen.moves.CLUTTER}"),
+        .Delete { choices } => send(DELETE, std.hot.box_new_shared<Vec<spleen.bin.Choice>>(choices), folder),
         .Show { wish } => send(SHOW, std.hot.box_new_shared<spleen.phone.Wish>(wish), ""),
         .Decide { decision } => send(DECIDE, std.hot.box_new_shared<spleen.phone.Decision>(decision), folder),
-        .Move { approved } => send(MOVE, std.hot.box_new_shared<spleen.phone.Approved>(approved), folder),
-        .Back { batch } => send(BACK, batch, folder),
+        .Back { note } => send(BACK, note, folder),
     }
 }
 
@@ -158,18 +130,24 @@ fn send(code: u32, number: u64, folder: str) needs { Phone } {
     Phone.tell(code, bytes.view_of())
 }
 
-/// The full path of `folder`, which is relative to the phone's storage.
-priv fn full(folder: str) -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var_non_empty("SPLEEN_STORAGE") ?? "", folder) }
+/// The full path of `folder`, which is relative to the phone's storage or stands for all of it.
+priv fn full(folder: str) -> str needs { std.sys.Env } {
+    let storage = std.sys.Env.var_non_empty("SPLEEN_STORAGE") ?? ""
+    if folder == spleen.scan.WHOLE { storage } else { std.path.join(storage, folder) }
+}
 
 /// Where the choice of folder is kept.
-priv fn choice() -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var_non_empty("HOME") ?? "", "folder") }
+priv fn choice() -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var_non_empty("HOME") ?? "", "place") }
+
+/// Where Spleen writes down what went to the trash.
+priv fn notes() -> spleen.bin.Notes needs { std.sys.Env } { spleen.bin.Notes { folder: std.path.join(std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? "", "trash") } }
 
 priv fn complain(trouble: spleen.phone.Trouble) needs { Phone } {
     for i in 0..spleen.phone.TROUBLES.len() { if spleen.phone.TROUBLES[i] == trouble { Phone.tell(PROBLEM, [i.to_u8()]) } }
 }
 
 priv fn look(chosen: str, scanning: bool) -> spleen.phone.Looked needs { std.sys.Fs, spleen.system.Names, std.sys.Env }
-fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
+fails { std.sys.IoError, spleen.scan.Problem } {
     let folder = full(chosen)
     let known = try {
         spleen.scan.unchanged(folder)?
@@ -184,8 +162,7 @@ fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
         let dropped = drops.has(suggestion)
         found.push(spleen.phone.Found { suggestion, dropped })
     }
-    let names = spleen.scan.names(folder)?
-    let clutter = clutter_of(chosen)?
+    let names = spleen.scan.names(folder, .Phone)?
     spleen.phone.Looked {
         folder: chosen.clone()
         scanning
@@ -193,35 +170,10 @@ fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
         photos: names.photos.len()
         skipped: names.unsupported
         found
-        undo: match last_used(chosen)? { .Some(l) => l.newest()?, .None => .None }
-        clutter: clutter.has_visible()
-        deletable: clutter.deletable(spleen.phone.MOST_MOVES)
-        all_deletable: clutter.all_deletable()
+        // That takes a while, and nobody can undo anything during a scan.
+        undo: if scanning { .None } else { notes().newest() }
     }
 }
-
-/// The libraries for the folder `chosen`. All Clutter goes to `DCIM` or `Pictures` itself, because backup apps
-/// that upload a folder inside, such as the camera's, would upload moved photos again if it were in there.
-priv fn libraries(chosen: str) -> Vec<spleen.moves.Library> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem } {
-    spleen.scan.libraries(full(chosen), full(spleen.phone.top_of(chosen)))?
-}
-
-/// What is in the Clutter folder that `chosen` shares with the other folders beside it.
-priv fn clutter_of(chosen: str) -> spleen.moves.Contents needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
-    spleen.moves.contents_of(spleen.scan.sharing(full(spleen.phone.top_of(chosen)))?)?
-}
-
-/// The library with the move out of the folder `chosen` that an undo is about.
-priv fn last_used(chosen: str) -> Option<spleen.moves.Library> needs { std.sys.Fs, spleen.system.Names, std.sys.Env } fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem } {
-    spleen.moves.first_to_undo(libraries(chosen)?)?
-}
-
-priv fn carry(chosen: str, l: spleen.moves.Library, move errands: Vec<spleen.moves.Errand>) needs { Phone } {
-    Phone.tell(CARRY, std.json.encode(Order { folder: chosen.clone(), base: base_of(chosen, l), errands }))
-}
-
-/// The folder in the phone's storage that places in `l` are relative to.
-priv fn base_of(chosen: str, l: spleen.moves.Library) -> str { if l.within.is_empty() { chosen.clone() } else { spleen.phone.top_of(chosen) } }
 
 /// Makes the picture that `wish` is about.
 priv fn show(move wish: spleen.phone.Wish) needs { std.sys.Fs, std.sys.Env, Phone } {
@@ -235,22 +187,27 @@ priv fn show(move wish: spleen.phone.Wish) needs { std.sys.Fs, std.sys.Env, Phon
     send(PICTURE, std.hot.box_new_shared<spleen.phone.Picture>(spleen.phone.Picture { wish, image: made }), "")
 }
 
+priv fn order(o: Order) needs { Phone } { Phone.tell(ORDER, std.json.encode(o)) }
+
 /// Does one job about the folder `chosen`. `number` is a box from the screen, or what the job says.
 priv fn perform(job: u32, number: u64, chosen: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience, spleen.system.Names, Phone }
 fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem, spleen.vision.BadWeights, std.json.Bad } {
     let folder = full(chosen)
-    // Some apps remove an album once it is empty. Undo needs it again.
-    if (job == SCAN || job == LOOK) && !std.sys.Fs.exists(folder)? { std.sys.Fs.make_dir_all(folder)? }
+    // Some apps remove an album once it is empty.
+    if (job == SCAN || job == LOOK) && !std.sys.Fs.exists(folder)? {
+        Phone.tell(CHOSEN, "")
+        return
+    }
     match job {
         START => {
-            let last = (try std.sys.Fs.read_text(choice())).ok() ?? ""
+            let last = (try std.sys.Fs.read_text(choice())).ok() ?? spleen.scan.WHOLE
             let is_there = if (try std.sys.Fs.stat(full(last))).ok() is .Some(st) { st.kind is .Dir } else { false }
             Phone.tell(CHOSEN, if is_there { last } else { "" })
         },
-        LIST => send(FOLDERS, std.hot.box_new_shared<Vec<spleen.scan.Folder>>(spleen.scan.folders(full(""), TOPS)), ""),
+        LIST => send(FOLDERS, std.hot.box_new_shared<Vec<spleen.scan.Folder>>(spleen.scan.albums(full(spleen.scan.WHOLE))), ""),
         SCAN => {
             std.sys.Fs.write_atomic(choice(), chosen)?
-            let _ = try { spleen.scan.run(folder, full(spleen.phone.top_of(chosen)))? } catch {
+            let _ = try { spleen.scan.run(folder, "", "", spleen.window.Words {}, .Phone)? } catch {
                 spleen.scan.Stopped {} => return,
                 e => fail e,
             }
@@ -259,54 +216,22 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
         LOOK => send(LOOKED, std.hot.box_new_shared<spleen.phone.Looked>(look(chosen, number == 1)?), ""),
         SHOW => if std.hot.try_box_into_inner<spleen.phone.Wish>(number) is .Some(wish) { show(move wish) },
         DECIDE => if std.hot.try_box_into_inner<spleen.phone.Decision>(number) is .Some(d) { spleen.scan.decide(folder, d.suggestions, d.stays)? },
-        MOVE => {
-            let .Some(approved) = std.hot.try_box_into_inner<spleen.phone.Approved>(number) else { return }
-            let l = libraries(chosen)?[0].clone()
-            let reserved = l.reserved()?
-            let transfers: Vec<spleen.moves.Transfer> = []
-            for (kind, file, better) in approved.files { transfers.push(l.plan(kind, file, better, mut reserved)?) }
-            carry(chosen, l, l.hand_over(transfers)?)
-        },
-        // The number of the batch to put back.
-        BACK => {
-            let .Some(l) = last_used(chosen)? else { fail spleen.moves.Problem.NothingToUndo }
-            carry(chosen, l, l.hand_back(number)?)
-        },
         DELETE => {
-            let .Some(id) = std.hot.try_box_into_inner<str>(number) else { return }
-            let clutter = clutter_of(chosen)?
-            if clutter.choose(id, spleen.phone.MOST_MOVES) is .Some(chosen_ones) {
-                let (unlisted, altered) = (chosen_ones.unlisted, chosen_ones.altered)
-                Phone.tell(DISCARD, std.json.encode(Discard { folder: chosen.clone(), photos: move chosen_ones.photos, unlisted, altered }))
-            } else {
-                complain(.OtherClutter)
-                send(LOOK, 0, chosen)
-            }
+            let .Some(choices) = std.hot.try_box_into_inner<Vec<spleen.bin.Choice>>(number) else { return }
+            let picked = spleen.bin.pick(std.sys.Fs.resolve(folder)?, choices)
+            if !picked.photos.is_empty() { notes().add(picked.photos)? }
+            order(Order { folder: chosen.clone(), is_undo: false, photos: picked.photos.clone(), unlisted: picked.unlisted, changed: picked.changed, lonely: picked.lonely })
         },
-        // Whatever Android says, only what its list has in the trash counts as deleted.
-        DISCARDED => {
-            let news = std.json.decode<Discarded>(chosen)?
-            let result = spleen.moves.Deleted {}
-            if news.agreed {
-                let gone = [true for photo in news.order.photos if spleen.system.Names.find(photo) is .Trashed].len()
-                result = clutter_of(news.order.folder)?.staying()
-                result.gone = gone
-                result.refused = news.order.photos.len() - gone + news.order.unlisted
-                result.lonely += news.order.altered
-            }
-            send(REPORTED, std.hot.box_new_shared<spleen.moves.Deleted>(result), "")
-        },
-        LANDED => {
-            let news = std.json.decode<News>(chosen)?
-            for l in libraries(news.folder)? {
-                let base = "${base_of(news.folder, l)}/"
-                l.landed([spleen.moves.Landed { photo: p.photo.clone(), real: p.real[base.len()..p.real.len()].clone() } for p in news.photos if p.real.starts_with(base)])?
-            }
-        },
-        SETTLE => {
-            let handled: Vec<spleen.moves.Handled> = []
-            for l in libraries(chosen)? { handled.append_move(l.settle()?) }
-            send(SETTLED, std.hot.box_new_shared<spleen.phone.Settled>(spleen.phone.Settled { handled }), "")
+        // The number of the note about the photos to bring back.
+        BACK => order(Order { folder: chosen.clone(), is_undo: true, photos: notes().trashed(number) }),
+        // Whatever Android says, only its list tells where the photos are.
+        ANSWERED => {
+            let answer = std.json.decode<Answer>(chosen)?
+            let o = answer.order
+            let done = [true for photo in o.photos if match spleen.system.Names.find(photo) { .Trashed => !o.is_undo, .At { .. } => o.is_undo, _ => false }].len()
+            let report = spleen.phone.Report { is_undo: o.is_undo }
+            if answer.agreed { report = spleen.phone.Report { is_undo: o.is_undo, done, refused: o.photos.len() - done + o.unlisted, changed: o.changed, lonely: o.lonely } }
+            send(REPORTED, std.hot.box_new_shared<spleen.phone.Report>(report), "")
         },
         _ => (),
     }
@@ -328,11 +253,9 @@ pub fn work(job: u32, number: u64, folder: [u8]) {
             spleen.scan.Problem.NoHome | spleen.scan.Problem.NoModel { .. } | spleen.scan.Problem.NeverScanned
             | spleen.vision.BadWeights.WrongSize { .. } | spleen.vision.BadWeights.WrongFormat => complain(.NotInstalled),
             std.json.Bad { .. } => Phone.tell(NOTE, "Java sent something else"),
-            spleen.moves.Problem.OtherFolder => complain(.OtherFolder),
-            spleen.moves.Problem.Busy => complain(.Busy),
-            spleen.moves.Problem.Damaged { .. } => complain(.Damaged),
-            spleen.moves.Problem.Halfway { .. } => complain(.Halfway),
-            spleen.moves.Problem.NothingToUndo => complain(.NothingToUndo),
+            // Only moves have these.
+            spleen.moves.Problem.OtherFolder | spleen.moves.Problem.Busy | spleen.moves.Problem.Damaged { .. } | spleen.moves.Problem.Halfway { .. }
+            | spleen.moves.Problem.NothingToUndo => complain(.Broken),
         }
     }
 }

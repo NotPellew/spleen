@@ -10,7 +10,7 @@ fn suggested(path: str, kind: spleen.moves.Kind) -> spleen.suggest.Suggestion {
 /// A look that finds `paths`, all of them screenshots except the receipt. `dropped` was turned down before.
 fn seen(paths: Vec<str>, dropped: str) -> Looked {
     let found = [Found { suggestion: suggested(path, if path == "receipt" { .Paper } else { .Screenshot }), dropped: path == dropped } for path in paths]
-    Looked { folder: "Pictures", scanning: false, read: 9, photos: 9, skipped: 0, found, undo: .None, clutter: false, deletable: spleen.moves.Deletable { files: 0, id: "" }, all_deletable: 0 }
+    Looked { folder: "Pictures", scanning: false, read: 9, photos: 9, skipped: 0, found, undo: .None }
 }
 
 fn copy_of(path: str, better: str) -> Found {
@@ -26,6 +26,13 @@ fn tap(mut m: Model, msg: Msg) {
     m.on(msg, mut cmds)
 }
 
+/// The photos that a tap on Delete asks for.
+fn ordered(mut m: Model) -> Vec<str> fails { NotFound } {
+    tap(mut m, .Delete)
+    let last = m.requests.pop()?
+    match last { .Delete { choices } => [c.file.path.clone() for c in choices], _ => [] }
+}
+
 test "what the person decided outlives the next look, and older refusals stay hidden" {
     let m = Model { width: 400.0, height: 800.0, folder: "Pictures" }
     m.update(seen(["receipt", "shot 1", "shot 2", "old"], "old"))
@@ -36,16 +43,19 @@ test "what the person decided outlives the next look, and older refusals stay hi
     assert names(m) == ["shot 1", "shot 2 stays", "receipt"]
     assert m.approved() == 2
 
-    tap(mut m, .Move)
-    let last = m.requests.pop()?
-    let files = match last { .Move { approved } => [file.path.clone() for (_, file, _) in approved.files], _ => [] }
-    assert files == ["shot 1", "receipt"]
+    assert ordered(mut m)? == ["shot 1", "receipt"]
+    m.report(Report { is_undo: false, done: 1, changed: 1 })
+    assert m.status() == "1 photo is in the trash. Android deletes it for good after 30 days. 1 photo stayed because it changed meanwhile."
 
-    // Then the person deletes one of them in Clutter.
-    m.undo = .Some(spleen.moves.Undoable { batch: 1, files: 1 })
+    m.undo = .Some(7)
     tap(mut m, .Undo)
-    m.report(Settled { handled: [spleen.moves.Handled { path: "shot 1", outcome: .Moved }, spleen.moves.Handled { path: "receipt", outcome: .Missing }] })
-    assert m.status() == "Put 1 photo back. 1 photo no longer in Clutter."
+    let last = m.requests.pop()?
+    assert last is .Back { note } && note == 7
+    m.report(Report { is_undo: true, done: 1 })
+    let again = m.requests.pop()?
+    assert again is .Scan
+    m.update(seen(["shot 1", "receipt"], ""))
+    assert m.status() == "Put 1 photo back."
 }
 
 test "every photo of a long list is drawn somewhere on the way down, and few at once" {
@@ -66,7 +76,8 @@ test "every photo of a long list is drawn somewhere on the way down, and few at 
 test "a new folder starts empty, and news about the one before no longer count" {
     let m = Model { width: 400.0, height: 800.0 }
     m.start("")
-    assert m.picking && !m.has_back()
+    assert m.folder == spleen.scan.WHOLE && !m.picking
+    tap(mut m, .Change)
     m.offer_folders([spleen.scan.Folder { path: "DCIM/Camera", photos: 2 }, spleen.scan.Folder { path: "Pictures", photos: 9 }])
     let _ = m.scrolled(0.0)
     tap(mut m, .Choose(1))
@@ -101,6 +112,19 @@ test "a new folder starts empty, and news about the one before no longer count" 
     assert names(m) == ["shot 1"]
 }
 
+test "photos that an app keeps for itself go only if the person says so" {
+    for (folder, inside) in [(spleen.scan.WHOLE, "Android/media/chat/a.jpg"), ("Android/media/chat", "a.jpg")] {
+        let m = Model { width: 400.0, height: 800.0, folder: folder.clone() }
+        let news = seen([inside.clone(), "Download/b.jpg"], "")
+        news.folder = folder.clone()
+        m.update(news.clone())
+        assert m.offers[0].stays
+        tap(mut m, .Flip(0))
+        m.update(news)
+        assert !m.offers[0].stays
+    }
+}
+
 test "every photo in a group of copies can go, but the best one only if the person chose it" {
     let m = Model { width: 400.0, height: 800.0, folder: "Pictures" }
     let news = seen(["shot"], "")
@@ -114,10 +138,7 @@ test "every photo in a group of copies can go, but the best one only if the pers
     tap(mut m, .Flip(4))
     m.update(news)
     assert names(m) == ["shot", "b stays", "a 1", "a 2", "d", "c 1"]
-    tap(mut m, .Move)
-    let last = m.requests.pop()?
-    let files = match last { .Move { approved } => [file.path.clone() for (_, file, _) in approved.files], _ => [] }
-    assert files == ["shot", "a 1", "a 2", "d", "c 1"]
+    assert ordered(mut m)? == ["shot", "a 1", "a 2", "d", "c 1"]
 }
 
 /// One finger that goes from `from` to `to` within a tenth of a second.

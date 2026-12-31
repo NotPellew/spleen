@@ -63,11 +63,19 @@ priv struct Candidate {
 
 priv fn percent(share: f32) -> u64 { (share * 100.0f32 + 0.5f32).to_u64() }
 
-/// Best first: more pixels, then straight from a camera, then more bytes, then the shorter name.
+/// Which of two equal photos a person would rather keep, by the folders in `path`: lowest first the one where cameras
+/// put theirs, and last what Spleen itself once set aside.
+priv fn place(path: str) -> u64 {
+    let folders = [part.clone() for part in path.split("/")]
+    if folders.any({ f => f == spleen.moves.CLUTTER }) { 2 } else if folders.any({ f => f == "DCIM" }) { 0 } else { 1 }
+}
+
+/// Best first: more pixels, then straight from a camera, then more bytes, then the better place, then the shorter name.
 priv fn better_first(a: Candidate, b: Candidate) -> std.Ordering {
     if a.facts.area != b.facts.area { return b.facts.area.cmp(a.facts.area) }
     if a.facts.camera != b.facts.camera { return if a.facts.camera { .Less } else { .Greater } }
     if a.file.bytes != b.file.bytes { return b.file.bytes.cmp(a.file.bytes) }
+    if place(a.file.path) != place(b.file.path) { return place(a.file.path).cmp(place(b.file.path)) }
     if a.file.path.len() != b.file.path.len() { return a.file.path.len().cmp(b.file.path.len()) }
     a.file.path.cmp(b.file.path)
 }

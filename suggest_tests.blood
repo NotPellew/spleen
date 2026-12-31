@@ -20,6 +20,9 @@ test "of several versions the largest stays, whatever the order" {
 test "identical files are copies even without any detail, similar blank ones are not" {
     let blank = spleen.picture.Print { a: 0, b: 0, c: 0, d: 0 }
     assert lines([photo("x (1).jpg", "1", 100, blank), photo("x.jpg", "1", 100, blank), photo("other.jpg", "2", 100, blank)]) == ["x (1).jpg: copy of x.jpg"]
+    // The one in the camera's folder stays, however long its path is.
+    assert lines([photo("Download/x.jpg", "1", 100, blank), photo("DCIM/Camera/2024/x.jpg", "1", 100, blank), photo("DCIM/Clutter/Copies/x.jpg", "1", 100, blank)])
+        == ["DCIM/Clutter/Copies/x.jpg: copy of DCIM/Camera/2024/x.jpg", "Download/x.jpg: copy of DCIM/Camera/2024/x.jpg"]
 }
 
 test "a photo is a copy only if it is close to the one that stays, not through a third one" {

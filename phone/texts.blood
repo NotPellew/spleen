@@ -3,19 +3,22 @@ namespace spleen.phone
 
 /// What went wrong. It travels through Java and C as its place in `TROUBLES`, which both use as well.
 @derive(Copy, Eq, Show)
-pub enum Trouble { Broken, NoSpace, NoFile, PhotoGone, NoFolder, NotInstalled, OtherFolder, Busy, Damaged, Halfway, NothingToUndo, NoFilesApp, OtherClutter }
+pub enum Trouble { Broken, NoSpace, NoFile, PhotoGone, NoFolder, NotInstalled }
 
-pub const TROUBLES: [Trouble; 13] = [.Broken, .NoSpace, .NoFile, .PhotoGone, .NoFolder, .NotInstalled, .OtherFolder, .Busy, .Damaged, .Halfway, .NothingToUndo, .NoFilesApp, .OtherClutter]
+pub const TROUBLES: [Trouble; 6] = [.Broken, .NoSpace, .NoFile, .PhotoGone, .NoFolder, .NotInstalled]
 
-/// How a move or an undo went.
+/// How a deletion or an undo went.
 @derive(Copy, Eq, Show)
 pub struct Report {
     is_undo: bool
-    moved: u64 = 0
-    left: u64 = 0
-    /// Those that were not where they should have been.
-    gone: u64 = 0
-    unsure: u64 = 0
+    /// Photos that are in the trash now, or back from there.
+    done: u64 = 0
+    /// Those that Android left where they were.
+    refused: u64 = 0
+    /// Those that are not what the person saw any more.
+    changed: u64 = 0
+    /// Copies whose better version is gone or not the same any more.
+    lonely: u64 = 0
 }
 
 @derive(Copy, Eq)
@@ -33,70 +36,46 @@ pub fn Words.trouble(w: Words, t: Trouble) -> str {
         .PhotoGone => w.say("A photo is not where it was. Look again.", "Ein Foto ist nicht mehr da, wo es war. Schau noch mal nach."),
         .NoFolder => w.say("There is no folder for Spleen to look at.", "Diesen Ordner gibt es nicht mehr."),
         .NotInstalled => w.say("Spleen is not installed properly. Install it again.", "Spleen ist nicht richtig installiert. Installier es noch mal."),
-        .OtherFolder => w.say("These photos were moved in another folder that was here then, so Spleen leaves them alone.", "Diese Fotos wurden in einem anderen Ordner verschoben, der damals hier war. Spleen lässt sie deshalb in Ruhe."),
-        .Busy => w.say("Spleen is still moving photos.", "Spleen verschiebt gerade noch Fotos."),
-        .Damaged => w.say("Spleen's notes about the last move are damaged, so it leaves your photos alone.", "Spleens Notizen zum letzten Verschieben sind beschädigt. Deshalb lässt es deine Fotos in Ruhe."),
-        .Halfway => w.say("Your phone could not finish a move. Try again.", "Dein Handy ist mit dem Verschieben nicht fertig geworden. Versuch es noch mal."),
-        .NothingToUndo => w.say("There is nothing to put back.", "Es gibt nichts zurückzulegen."),
-        .NoFilesApp => w.say("No app on your phone can show this folder. Look for Clutter in your gallery.", "Keine App auf deinem Handy kann diesen Ordner zeigen. Schau in deiner Galerie nach Clutter."),
-        .OtherClutter => w.say("What is in Clutter has just changed, so nothing was deleted. Look again.", "In Clutter hat sich gerade etwas geändert. Deshalb wurde nichts gelöscht. Schau noch mal nach."),
     }
 }
 
-/// `top` is the folder that holds Clutter.
-pub fn Words.report(w: Words, r: Report, top: str) -> str {
-    let said = match (r.moved, r.is_undo) {
-        (0, true) => w.say("Nothing was put back.", "Es wurde nichts zurückgelegt."),
-        (0, false) => w.say("Nothing was moved.", "Es wurde nichts verschoben."),
-        (n, true) => w.say("Put ${w.photos(n)} back.", "${w.photos(n)} zurückgelegt."),
-        (n, false) => w.say("Moved ${w.photos(n)} to $top/Clutter.", "${w.photos(n)} nach $top/Clutter verschoben."),
+pub fn Words.report(w: Words, r: Report) -> str {
+    if r.is_undo {
+        let said = if r.done == 0 { w.say("Nothing was put back.", "Es wurde nichts zurückgelegt.") } else { w.say("Put ${w.photos(r.done)} back.", "${w.photos(r.done)} zurückgelegt.") }
+        if r.refused == 0 { return said }
+        return "$said ${w.say("${w.photos(r.refused)} could not go back.", "${w.photos(r.refused)} ${if r.refused == 1 { "konnte" } else { "konnten" }} nicht zurück.")}"
     }
-    if r.moved > 0 && r.left > 0 { said = "$said ${w.say("${w.photos(r.left)} had to stay.", "${w.photos(r.left)} ${if r.left == 1 { "musste" } else { "mussten" }} bleiben.")}" }
-    // Mostly because the person deleted them, which is what Clutter is for.
-    if r.gone > 0 {
-        let place = if r.is_undo { "Clutter" } else { w.say("this folder", "diesem Ordner") }
-        said = "$said ${w.say("${w.photos(r.gone)} no longer in $place.", "${w.photos(r.gone)} ${if r.gone == 1 { "ist" } else { "sind" }} nicht mehr in $place.")}"
-    }
-    if r.unsure > 0 { said = "$said ${w.say("${w.photos(r.unsure)} changed meanwhile.", "${w.photos(r.unsure)} ${if r.unsure == 1 { "hat" } else { "haben" }} sich inzwischen geändert.")}" }
-    move said
+    let said = spleen.trash.describe(spleen.moves.Deleted { gone: r.done, refused: r.refused, lonely: r.lonely }, w.language, .ThirtyDays)
+    if r.changed == 0 { return said }
+    "$said ${w.say("${w.photos(r.changed)} stayed because ${if r.changed == 1 { "it" } else { "they" }} changed meanwhile.", "${w.photos(r.changed)} ${if r.changed == 1 { "ist geblieben, weil es" } else { "sind geblieben, weil sie" }} sich inzwischen geändert ${if r.changed == 1 { "hat" } else { "haben" }}.")}"
 }
 
 // The bar at the bottom.
-pub fn Words.no_access(w: Words) -> str { w.say("Spleen has to see all your photos to sort them. They never leave this phone.", "Zum Aufräumen muss Spleen alle deine Fotos sehen. Sie verlassen dieses Handy nie.") }
-pub fn Words.part_access(w: Words) -> str { w.say("Spleen sees only the photos you chose, so it can miss clutter and undo less.", "Spleen sieht nur die Fotos, die du ausgewählt hast. Es kann also etwas übersehen und weniger rückgängig machen.") }
+pub fn Words.no_access(w: Words) -> str { w.say("Spleen has to see all your photos to find clutter. They never leave this phone.", "Zum Aufräumen muss Spleen alle deine Fotos sehen. Sie verlassen dieses Handy nie.") }
+pub fn Words.part_access(w: Words) -> str { w.say("Spleen sees only the photos you chose, so it can miss clutter.", "Spleen sieht nur die Fotos, die du ausgewählt hast. Es kann also etwas übersehen.") }
 pub fn Words.allow(w: Words) -> str { w.say("Allow access to all photos", "Zugriff auf alle Fotos erlauben") }
 pub fn Words.finding_folders(w: Words) -> str { w.say("Looking for your photo folders", "Suche deine Fotoordner") }
-pub fn Words.no_folders(w: Words) -> str { w.say("There are no photos in DCIM or Pictures that Spleen can read.", "In DCIM und Pictures sind keine Fotos, die Spleen lesen kann.") }
+pub fn Words.no_folders(w: Words) -> str { w.say("There are no photos on this phone that Spleen can read.", "Auf diesem Handy sind keine Fotos, die Spleen lesen kann.") }
 pub fn Words.android_asks(w: Words) -> str { w.say("Android asks you before anything happens.", "Android fragt dich, bevor etwas passiert.") }
 pub fn Words.getting_ready(w: Words) -> str { w.say("Getting ready", "Gleich geht es los") }
 pub fn Words.looked_at(w: Words, read: u64, all: u64) -> str { w.say("Looked at ${w.language.number(read)} of ${w.photos(all)}", "${w.language.number(read)} von ${w.photos(all)} angesehen") }
 pub fn Words.skipped(w: Words, n: u64) -> str { w.say("${w.photos(n)} skipped: Spleen can't read HEIC and similar formats yet.", "${w.photos(n)} übersprungen: HEIC und ähnliche Formate kann Spleen noch nicht lesen.") }
 pub fn Words.tidy(w: Words) -> str { w.say("Nothing to tidy up.", "Hier ist alles aufgeräumt.") }
 pub fn Words.undo(w: Words) -> str { w.say("Undo", "Rückgängig") }
-pub fn Words.move_photos(w: Words, n: u64) -> str { w.say("Move ${w.photos(n)} to Clutter", "${w.photos(n)} nach Clutter verschieben") }
+pub fn Words.delete(w: Words, n: u64) -> str { w.say("Delete ${w.photos(n)}", "${w.photos(n)} löschen") }
 pub fn Words.choose_folder(w: Words) -> str { w.say("Choose a folder", "Ordner wählen") }
 
 // The list of folders.
-pub fn Words.where(w: Words) -> str { w.say("Spleen can tidy up in DCIM and Pictures. Android doesn't let apps move photos anywhere else.", "Spleen kann in DCIM und Pictures aufräumen. Woanders lässt Android Apps keine Fotos verschieben.") }
-pub fn Words.everything_in(w: Words, top: str) -> str { w.say("Everything in $top", "Alles in $top") }
-pub fn Words.emptied(w: Words) -> str { w.say("no photos left, but Undo works", "keine Fotos mehr, aber Rückgängig geht noch") }
-pub fn Words.uploads(w: Words) -> str { w.say("If Nextcloud's app uploads all of DCIM or Pictures, it uploads moved photos a second time. Google Photos and Immich don't.", "Wenn die Nextcloud-App ganz DCIM oder Pictures hochlädt, lädt sie verschobene Fotos ein zweites Mal hoch. Google Fotos und Immich machen das nicht.") }
+pub fn Words.where(w: Words) -> str { w.say("Spleen can look through your whole phone or just one folder.", "Spleen kann dein ganzes Handy durchsuchen oder nur einen Ordner.") }
+pub fn Words.whole(w: Words) -> str { w.say("Whole phone", "Ganzes Handy") }
 
 // The list of photos.
-pub fn Words.purpose(w: Words) -> str { w.say("Finds screenshots, papers and copies among your photos, and moves what you approve.", "Findet Screenshots, Belege und Kopien unter deinen Fotos und verschiebt, was du auswählst.") }
+pub fn Words.purpose(w: Words) -> str { w.say("Finds screenshots, papers and copies all over your phone, and deletes what you approve.", "Findet Screenshots, Belege und Kopien auf deinem ganzen Handy und löscht, was du auswählst.") }
 pub fn Words.folders(w: Words) -> str { w.say("Folders", "Ordner") }
-pub fn Words.plan(w: Words, top: str) -> str { w.say("Press Move, and photos marked red go to $top/Clutter, where you can delete them all at once.", "Tipp auf Verschieben, dann kommen rot markierte Fotos nach $top/Clutter. Dort kannst du sie auf einmal löschen.") }
-pub fn Words.help(w: Words) -> str { w.say("Tap a photo to change that. The magnifying glass shows it large. Nothing is deleted unless you press Delete.", "Tipp auf ein Foto, um das zu ändern. Die Lupe zeigt es groß. Gelöscht wird nur, wenn du auf Löschen tippst.") }
-pub fn Words.clutter(w: Words, top: str) -> str { w.say("Everything you might want to delete is in $top/Clutter.", "Alles, was du vielleicht löschen willst, liegt in $top/Clutter.") }
-/// `all` is more than `n` if Android doesn't take them all at once.
-pub fn Words.delete(w: Words, n: u64, all: u64) -> str {
-    let shown = w.language.number(n)
-    if n < all { w.say("Delete $shown of ${w.language.number(all)}", "$shown von ${w.language.number(all)} löschen") }
-    else if n == 1 { w.say("Delete 1 photo", "1 Foto löschen") }
-    else { w.say("Delete all $shown", "Alle $shown löschen") }
-}
-pub fn Words.deleted(w: Words, d: spleen.moves.Deleted) -> str { spleen.trash.describe(d, w.language, .ThirtyDays) }
-pub fn Words.open_clutter(w: Words) -> str { w.say("Open Clutter", "Clutter öffnen") }
+pub fn Words.plan(w: Words) -> str { w.say("Press Delete, and photos marked red go to your phone's trash. You can undo that for 30 days.", "Tipp auf Löschen, dann kommen rot markierte Fotos in den Papierkorb. Das kannst du 30 Tage lang rückgängig machen.") }
+pub fn Words.help(w: Words) -> str { w.say("Tap a photo to change that. The magnifying glass shows it large.", "Tipp auf ein Foto, um das zu ändern. Die Lupe zeigt es groß.") }
+/// If there are photos of `is_from_app`.
+pub fn Words.apps(w: Words) -> str { w.say("Photos in WhatsApp and similar apps stay unless you mark them, because they could be missing from your chats.", "Fotos aus WhatsApp und ähnlichen Apps bleiben, außer du markierst sie. Sie könnten sonst in deinen Chats fehlen.") }
 pub fn Words.kind(w: Words, kind: spleen.moves.Kind) -> str {
     match kind {
         .Screenshot => w.say("Screenshots", "Screenshots"),
@@ -105,9 +84,9 @@ pub fn Words.kind(w: Words, kind: spleen.moves.Kind) -> str {
     }
 }
 pub fn Words.keep_all(w: Words) -> str { w.say("Keep all", "Alle behalten") }
-pub fn Words.move_all(w: Words) -> str { w.say("Move all", "Alle verschieben") }
+pub fn Words.mark_all(w: Words) -> str { w.say("Mark all", "Alle markieren") }
 pub fn Words.best_stays(w: Words) -> str { w.say("The best one stays, unless you tap it too.", "Das beste bleibt, außer du tippst es auch an.") }
-pub fn Words.goes(w: Words) -> str { w.say("To Clutter", "Nach Clutter") }
+pub fn Words.goes(w: Words) -> str { w.say("To trash", "Kommt weg") }
 pub fn Words.stays(w: Words) -> str { w.say("Stays", "Bleibt") }
 pub fn Words.best(w: Words) -> str { w.say("Best, stays", "Bestes, bleibt") }
 pub fn Words.larger(w: Words) -> str { w.say("Larger", "Groß ansehen") }
@@ -125,5 +104,5 @@ pub fn Words.version(w: Words, at: u64, all: u64) -> str {
     else { w.say("Copy $at of ${all - 1}.", "Kopie $at von ${all - 1}.") }
 }
 pub fn Words.close(w: Words) -> str { w.say("Close", "Schließen") }
-pub fn Words.move_one(w: Words) -> str { w.say("Move to Clutter", "Nach Clutter verschieben") }
+pub fn Words.mark_one(w: Words) -> str { w.say("Mark for the trash", "Zum Löschen markieren") }
 pub fn Words.keep_one(w: Words) -> str { w.say("Let it stay", "Behalten") }
