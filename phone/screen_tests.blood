@@ -46,13 +46,13 @@ test "what the person decided outlives the next look, and older refusals stay hi
     assert ordered(mut m)? == ["shot 1", "receipt"]
     // Android is asked about these by now.
     let asked = m.requests.len()
-    for msg in [Msg.Flip { offer: 0, sight: m.sight }, .All { group: .Sure(.Screenshot), stays: true, sight: m.sight }, .Delete { sight: m.sight }, .Undo] { tap(mut m, msg) }
+    for msg in [Msg.Flip { offer: 0, sight: m.sight }, .All { group: .Sure(.Screenshot), stays: true, sight: m.sight }, .Delete { sight: m.sight }, .Undo { note: 7 }] { tap(mut m, msg) }
     assert m.requests.len() == asked && names(m) == ["shot 1", "shot 2 stays", "receipt"]
     m.report(Report { is_undo: false, done: 1, changed: 1 })
     assert m.status() == "1 photo is in the trash. Android deletes it for good after 30 days. 1 photo stayed because it changed meanwhile."
 
     m.undo = .Some(7)
-    tap(mut m, .Undo)
+    tap(mut m, .Undo { note: 7 })
     let last = m.requests.pop()?
     assert last is .Back { note } && note == 7
     m.report(Report { is_undo: true, done: 1 })
@@ -126,8 +126,8 @@ test "everything is chosen from the start, also in other apps' folders, except w
     tap(mut m, .All { group: .Doubtful, stays: false, sight: m.sight })
     m.update(news.clone())
     assert names(m) == ["Android/media/chat/b.jpg", "receipt", "Android/media/chat/a.jpg"]
-    // Nor what they brought back from the trash.
-    m.report(Report { is_undo: true, done: 1 })
+    // Nor what they brought back from the trash, even if Android can't say that it is back.
+    m.report(Report { is_undo: true, refused: 1 })
     m.update(news.clone())
     assert names(m) == ["Android/media/chat/b.jpg", "receipt", "Android/media/chat/a.jpg stays"]
     tap(mut m, .All { group: .Doubtful, stays: false, sight: m.sight })
@@ -151,8 +151,13 @@ test "everything is chosen from the start, also in other apps' folders, except w
     assert m.wishes()[2] != before[2]
     // The folder goes away under the large view.
     tap(mut m, .Open { offer: 0, sight: m.sight })
+    let late = Msg.Flip { offer: 0, sight: m.sight }
     m.start("Pictures")
     assert m.open is .None && m.wishes().is_empty()
+    m.undo = .Some(8)
+    m.requests = []
+    for msg in [late, .Undo { note: 7 }] { tap(mut m, msg) }
+    assert m.requests.is_empty() && !m.busy
 }
 
 test "every photo in a group of copies can go, but the best one only if the person chose it" {

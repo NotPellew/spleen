@@ -53,6 +53,8 @@ const LEARN: u32 = 121
 const FORGET: u32 = 122
 /// Java shall look through the folder again, unless it is doing that by then, or has another one to look through.
 const AGAIN: u32 = 123
+/// Java could not ask the person about an `ORDER`.
+const UNASKED: u32 = 124
 
 /// Questions to Java about Android's list of photos: the number of the one at a path, and the path of the one with a
 /// number. The answer to the second is empty if there is none with this number, and `TRASH` if it is in Android's trash.
@@ -64,7 +66,7 @@ const ALL: u32 = 3
 const TRASHED: u32 = 4
 /// Opens the photo at a path, which may be in the trash. The answer is the number of the open file, for Blood to close.
 const OPEN: u32 = 5
-/// The numbers of the photos in the trash, one per line.
+/// The numbers of the photos in the trash, one per line. The first line says whether these are all: "all" or "some".
 const TRASHED_NUMBERS: u32 = 6
 
 extern service Phone { fn tell(code: u32, data: [u8]) = "spleen_tell"; }
@@ -139,10 +141,11 @@ layer NoMoves: spleen.system.Names needs { std.sys.Fs, std.os.Libc, Photos } {
         // Spelled like the folder of a library, if there is something.
         .At((try std.sys.Fs.resolve(listed)).ok() ?? listed)
     }
-    fn trashed() -> Option<Set<str>> {
+    fn trashed() -> Option<spleen.system.Trashed> {
         let out: Set<str> = Set.new<str>()
-        for number in move paths(TRASHED_NUMBERS)? { let _ = out.insert(number) }
-        .Some(move out)
+        for line in move paths(TRASHED_NUMBERS)? { let _ = out.insert(line) }
+        let has_all = out.remove("all")
+        .Some(spleen.system.Trashed { photos: move out, has_all })
     }
 }
 
@@ -323,8 +326,8 @@ fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem, spleen.visio
         },
         FORGET => {
             spleen.scan.forget()?
-            // It was switched on again meanwhile, so Spleen starts over.
-            if !std.sys.Fs.exists(unlearned())? { send(AGAIN, 0, chosen) }
+            // It was switched on again meanwhile, so Spleen starts over, unless the person has gone on to another folder.
+            if !std.sys.Fs.exists(unlearned())? && (try std.sys.Fs.read_text(choice())).ok() == .Some(chosen.clone()) { send(AGAIN, 0, chosen) }
         },
         SHOW => if std.hot.try_box_into_inner<spleen.phone.Wish>(number) is .Some(wish) { show(move wish) },
         DECIDE => if std.hot.try_box_into_inner<spleen.phone.Decision>(number) is .Some(d) { spleen.scan.decide(folder, d.suggestions, d.stays)? },
@@ -337,6 +340,10 @@ fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem, spleen.visio
         },
         // The number of the note about the photos to bring back.
         BACK => order(Order { folder: chosen.clone(), is_undo: true, photos: notes().trashed(number) }),
+        UNASKED => {
+            notes().forget(Turn.asked_about())?
+            Turn.ask_about(0)
+        },
         // Whatever Android says, only its list tells where the photos are.
         ANSWERED => {
             let answer = std.json.decode<Answer>(chosen)?
@@ -344,6 +351,7 @@ fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem, spleen.visio
             let done = [true for photo in o.photos if match spleen.system.Names.find(photo) { .Trashed => !o.is_undo, .At { .. } => o.is_undo, _ => false }].len()
             let report = spleen.phone.Report { is_undo: o.is_undo }
             if answer.agreed { report = spleen.phone.Report { is_undo: o.is_undo, done, refused: o.photos.len() - done + o.unlisted, changed: o.changed, lonely: o.lonely } }
+            if !o.is_undo && !answer.agreed { notes().forget(Turn.asked_about())? }
             Turn.ask_about(0)
             // The screen waits for this one like for a scan, because it may mark more photos.
             let learns = answer.agreed && !o.is_undo && done > 0 && !std.sys.Fs.exists(unlearned())?

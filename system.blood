@@ -80,6 +80,13 @@ pub enum Whereabouts {
     Unknown
 }
 
+/// Photos in the system's trash, by its numbers for them.
+pub struct Trashed {
+    photos: Set<str>
+    /// Whether these are all. Otherwise a missing one says nothing.
+    has_all: bool
+}
+
 /// The only ways in which Spleen changes names in a photo folder. Neither can end a file. And how to tell files apart.
 pub shareable service Names {
     /// Gives whatever is at `from` the name `to` in one step, unless something has that name. Fails with `ENOTSUP`
@@ -94,8 +101,8 @@ pub shareable service Names {
     fn number(path: str) -> Option<str>;
     /// Where the photo with this number is.
     fn find(number: str) -> Whereabouts;
-    /// The numbers of all photos in the system's trash, or nothing if it can't say.
-    fn trashed() -> Option<Set<str>>;
+    /// What the system says about its trash, if it says anything.
+    fn trashed() -> Option<Trashed>;
 }
 
 priv fn check(succeeded: i32, path: str) needs { Kernel } fails { std.sys.IoError } {
@@ -152,7 +159,7 @@ pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
     }
     fn number(_path: str) -> Option<str> { .None }
     fn find(_number: str) -> Whereabouts { .Unknown }
-    fn trashed() -> Option<Set<str>> { .None }
+    fn trashed() -> Option<Trashed> { .None }
 }
 
 /// What an entry with these attributes is for Spleen. A file is `.Other` unless its contents are certain to be

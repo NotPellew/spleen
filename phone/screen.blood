@@ -41,7 +41,8 @@ pub enum Msg {
     Finger { touch: Touch, spot: Spot, now: u64 }
     Turn { by: i64 }
     Delete { sight: u64 }
-    Undo
+    /// Takes back the deletion with this note.
+    Undo { note: u64 }
     Allow
     Change
     Choose { folder: u64 }
@@ -400,6 +401,7 @@ priv fn Model.choose(mut m: Model, folder: str) {
         m.photos = 0
         m.skipped = 0
         m.offers = []
+        m.sight += 1
         m.open = .None
         m.shown = 0
         m.unfolded = []
@@ -499,10 +501,10 @@ pub fn Model.report(mut m: Model, report: Report) {
     m.busy = false
     m.said = .Report(report)
     // A scan while they were in the trash has forgotten those that are back.
-    if report.is_undo && report.done > 0 {
+    if report.is_undo && report.done + report.refused > 0 {
         m.scanning = true
         m.requests.push(.Scan)
-        // Who takes photos back does not want them to go with the next ones.
+        // Who takes photos back does not want them to go with the next ones. Some may be back although Android did not say so.
         for key in m.decided.keys() { if m.decided.get_cloned(key) is .Some(d) && !d.stays { let _ = m.decided.remove(key) } }
     } else if report.done > 0 && m.learns {
         // Until Spleen has learned from it. That may mark more photos.
@@ -970,7 +972,7 @@ priv fn Model.bar(m: Model, mut v: ui.View<Msg>) {
             let wide = if m.undo is .Some(_) { m.width_of(mut v, m.words.undo(), quiet) } else { 0.0 }
             let fits = m.fits(mut v, label, red.size, 2.0 * red.side + wide)
             m.beside(mut v, "buttons", fits) { mut v =>
-                if m.undo is .Some(_) { m.button(mut v, "undo", m.words.undo(), if fits { .Hug } else { .Fill }, quiet, .Undo) }
+                if m.undo is .Some(note) { m.button(mut v, "undo", m.words.undo(), if fits { .Hug } else { .Fill }, quiet, .Undo { note }) }
                 m.button(mut v, key, label, .Fill, red, msg)
             }
         }
@@ -1122,7 +1124,7 @@ impl ui.App<Msg> for Model {
     fn on(mut m: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         match msg {
             // What Android is asked about is settled by then.
-            .Flip { .. } | .All { .. } | .Delete { .. } | .Undo if m.busy => (),
+            .Flip { .. } | .All { .. } | .Delete { .. } | .Undo { .. } if m.busy => (),
             .Flip { sight, .. } | .All { sight, .. } | .Open { sight, .. } | .Delete { sight } if sight != m.sight => (),
             .Flip { offer, .. } => m.decide([offer], !m.offers[offer].stays),
             // "Mark all" means the suggestions, so the best version of a group of copies stays.
@@ -1183,7 +1185,7 @@ impl ui.App<Msg> for Model {
                 m.busy = true
                 m.requests.push(.Delete(choices))
             },
-            .Undo => if m.undo is .Some(note) {
+            .Undo { note } => if m.undo == .Some(note) {
                 m.busy = true
                 m.requests.push(.Back(note))
             },

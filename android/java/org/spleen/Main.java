@@ -34,8 +34,8 @@ public final class Main extends Activity {
 
     private final File storage = Environment.getExternalStorageDirectory();
     private BloodView view;
-    /** The order that the person is asked about. */
-    private JSONObject asked;
+    /** The order that the person is asked about. Android may make this screen anew meanwhile, and gives the answer to the new one. */
+    private static JSONObject asked;
     /** What Blood was told last: 0 for no photos, 1 for all of them, 2 for those the person chose. */
     private byte access;
     private final ArrayDeque<Message> waiting = new ArrayDeque<>();
@@ -137,6 +137,7 @@ public final class Main extends Activity {
                 });
             } catch (JSONException | RuntimeException e) {
                 Log.e("Spleen", "cannot ask for these photos", e);
+                Engine.work(Engine.UNASKED, 0, new byte[0]);
                 Engine.told(Engine.PROBLEM, new byte[] {Engine.NO_FILE});
             }
         });

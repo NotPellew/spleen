@@ -102,9 +102,16 @@ test "only what the person saw goes, and a copy only while its better version st
     }
 }
 
-/// A phone that can't say what is in its trash.
-layer Silent: spleen.system.Names needs { spleen.system.Names } {
-    fn trashed() -> Option<Set<str>> { .None }
+/// A phone that can't say what is in its trash, or shows only some of it.
+layer Reticent(says: bool): spleen.system.Names needs { spleen.system.Names } {
+    fn trashed() -> Option<spleen.system.Trashed> { if says { .Some(spleen.system.Trashed { photos: Set.new<str>(), has_all: false }) } else { .None } }
+    ..
+}
+
+/// A disk that has a bad moment.
+layer Fails: std.sys.Fs needs { std.sys.Fs } {
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } { fail std.sys.io_of(std.os.EIO, path) }
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { fail std.sys.io_of(std.os.EIO, path) }
     ..
 }
 
@@ -123,7 +130,8 @@ test "an undo is about the newest photos that Spleen's own deletions left in the
         for name in ["a", "b", "c"] { std.sys.Fs.rename("/phone/$name.jpg", "/trash/$name.jpg")? }
         // A person can take photos out of the trash or empty it without Spleen.
         std.sys.Fs.remove("/trash/b.jpg")?
-        assert provide { Silent } { notes.tidy(0)? } is .None && notes.numbers() == [1, 2]
+        for says in [false, true] { assert provide { Reticent(says) } { notes.tidy(0)? } is .None }
+        assert provide { Fails } { notes.tidy(0)? } is .None && notes.numbers() == [1, 2]
         assert notes.tidy(0)? == .Some(2) && notes.trashed(2) == [numbers[2].clone()]
         std.sys.Fs.rename("/trash/c.jpg", "/phone/c.jpg")?
         assert notes.tidy(0)? == .Some(1) && notes.trashed(1) == [numbers[0].clone()]
@@ -137,5 +145,8 @@ test "an undo is about the newest photos that Spleen's own deletions left in the
         // An unreadable note is about nothing.
         put("/state/trash/6.json", "{")?
         assert notes.tidy(0)? == .Some(last)
+        notes.forget(last)?
+        notes.forget(99)?
+        assert notes.tidy(0)? == .Some(1)
     }
 }
