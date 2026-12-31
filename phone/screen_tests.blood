@@ -226,3 +226,22 @@ test "all other photos are there to look through, sorted and folded, and what is
     m.update(move tidy)
     assert m.status().starts_with("Nothing to tidy up.")
 }
+
+test "the switch for memes is kept, and a late look does not turn it back" {
+    let m = Model { width: 400.0, height: 800.0, folder: "Pictures" }
+    m.update(seen(["shot"], ""))
+    assert !m.memes
+    m.requests = []
+    tap(mut m, .Memes)
+    assert m.memes && m.requests.len() == 2 && m.requests[0] is .Memes { wanted } && wanted && m.requests[1] is .Look
+    m.update(seen(["shot"], ""))
+    assert m.memes
+    // After the next start.
+    let later = Model { width: 400.0, height: 800.0, folder: "Pictures" }
+    let news = seen(["shot"], "")
+    news.memes = true
+    let joke = suggested("joke", .Meme)
+    news.found.push(Found { suggestion: joke, dropped: false })
+    later.update(move news)
+    assert later.memes && names(later) == ["shot", "joke"]
+}

@@ -19,6 +19,8 @@ pub struct Looked {
     found: Vec<Found>
     /// All photos that could be read, whether they are in `found` or not.
     all: Vec<spleen.suggest.Sorted> = []
+    /// Whether the person wants memes suggested as well.
+    memes: bool = false
     /// What an undo would bring back from the trash, if there is something.
     undo: Option<u64>
 }
@@ -69,6 +71,8 @@ pub enum Request {
     Delete { choices: Vec<spleen.bin.Choice> }
     Show { wish: Wish }
     Decide { decision: Decision }
+    /// From now on, suggest memes as well, or no longer.
+    Memes { wanted: bool }
     /// Bring these back from the trash, and answer in the same way.
     Back { note: u64 }
 }

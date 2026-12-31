@@ -31,12 +31,13 @@ pub const CLUTTER: str = "Clutter"
 
 /// Why a file counts as clutter, which decides the folder it goes to.
 @derive(std.Json, Copy, Eq, Show)
-pub enum Kind { Screenshot, Paper, Copy }
+pub enum Kind { Screenshot, Paper, Meme, Copy }
 
 pub fn Kind.folder(k: Kind) -> str {
     match k {
         .Screenshot => "Screenshots",
         .Paper => "Papers",
+        .Meme => "Memes",
         .Copy => "Copies",
     }
 }

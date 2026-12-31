@@ -141,10 +141,11 @@ pub fn is_named_screenshot(path: str) -> bool {
     false
 }
 
-priv fn own_kind(c: Candidate) -> Option<(spleen.moves.Kind, Reason)> {
+priv fn own_kind(c: Candidate, memes: bool) -> Option<(spleen.moves.Kind, Reason)> {
     if is_named_screenshot(c.file.path) { return .Some((.Screenshot, .Name)) }
     if c.facts.shares.paper >= CONFIDENT { return .Some((.Paper, .Looks)) }
     if c.facts.shares.screenshot >= CONFIDENT && !c.facts.camera { return .Some((.Screenshot, .Looks)) }
+    if memes && sort_of(c.file.path, c.facts) is .Meme { return .Some((.Meme, .Looks)) }
     .None
 }
 
@@ -152,9 +153,9 @@ priv fn copy(c: Candidate, reason: Reason, better: Candidate) -> Suggestion {
     Suggestion { file: c.file.clone(), sha: c.facts.sha.clone(), kind: .Copy, reason, score: .None, better: .Some(spleen.moves.Better { file: better.file.clone(), sha: better.facts.sha.clone() }) }
 }
 
-/// Suggestions in the order of their paths. A copy's better version always stays, so screenshots and
+/// Suggestions in the order of their paths, with memes only if the person wants to get rid of those as well. A copy's better version always stays, so screenshots and
 /// papers are never called copies: all of them are suggested for what they are.
-pub fn suggestions(move photos: Vec<Seen>) -> Vec<Suggestion> {
+pub fn suggestions(move photos: Vec<Seen>, memes: bool = false) -> Vec<Suggestion> {
     let ranked: Vec<Candidate> = []
     for seen in move photos {
         let file = seen.stamp()
@@ -166,8 +167,9 @@ pub fn suggestions(move photos: Vec<Seen>) -> Vec<Suggestion> {
     let kept: Vec<u64> = []
     for i in 0..ranked.len() {
         let c = ranked[i]
-        if own_kind(c) is .Some((kind, reason)) {
-            let share = if kind is .Paper { c.facts.shares.paper } else { c.facts.shares.screenshot }
+        if own_kind(c, memes) is .Some((kind, reason)) {
+            let shares = c.facts.shares
+            let share = match kind { .Paper => shares.paper, .Meme => shares.meme, _ => shares.screenshot }
             let score: Option<u64> = if reason is .Looks { .Some(percent(share)) } else { .None }
             let doubtful = kind is .Screenshot && reason is .Looks && c.facts.closer is .Some(share) && share < SURE
             out.push(Suggestion { file: c.file.clone(), sha: c.facts.sha.clone(), kind, reason, score, better: .None, doubtful })

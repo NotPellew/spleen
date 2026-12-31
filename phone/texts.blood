@@ -80,11 +80,15 @@ pub fn Words.kind(w: Words, kind: spleen.moves.Kind) -> str {
     match kind {
         .Screenshot => w.say("Screenshots", "Screenshots"),
         .Paper => w.say("Papers and receipts", "Belege"),
+        .Meme => w.say("Memes and graphics", "Memes und Grafiken"),
         .Copy => w.say("Copies", "Kopien"),
     }
 }
 pub fn Words.doubtful(w: Words) -> str { w.say("Not sure", "Unsicher") }
 pub fn Words.look_first(w: Words) -> str { w.say("They could be screenshots or real photos. They stay unless you mark them.", "Das können Screenshots oder echte Fotos sein. Sie bleiben, außer du markierst sie.") }
+/// Beside the switch.
+pub fn Words.memes(w: Words) -> str { w.say("Suggest memes, too", "Auch Memes vorschlagen") }
+pub fn Words.some_memes(w: Words) -> str { w.say("Spleen recognizes only some of them.", "Spleen erkennt nur einen Teil davon.") }
 /// Above the photos that nobody suggested to delete.
 pub fn Words.rest(w: Words) -> str { w.say("These stay", "Die bleiben") }
 /// The button that leads there.

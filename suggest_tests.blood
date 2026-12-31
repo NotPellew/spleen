@@ -83,3 +83,14 @@ test "whatever is not suggested is sorted by what it looks like, newest first" {
     assert found.len() == 7 && found[0].file.path == "Screenshot_1.png" && found[6].file.path == "beach.jpg"
     for i in 0..7u64 { assert found[i].sort == sorts[i] }
 }
+
+test "memes are suggested only to those who ask for it, and one straight from a camera is none" {
+    let joke = spleen.vision.Shares { photo: 0.3, meme: 0.7 }
+    let photos: Vec<Seen> = [
+        seen("joke.jpg", "1", 9, detailed(0), false, joke), seen("again.jpg", "1", 9, detailed(0), false, joke), seen("shirt.jpg", "2", 9, detailed(0xffff_ffff), true, joke),
+    ]
+    assert lines(photos.clone()) == ["again.jpg: copy of joke.jpg"]
+    let found = suggestions(photos, true)
+    assert [s.file.path.clone() for s in found] == ["again.jpg", "joke.jpg"]
+    for s in found { assert s.kind == .Meme && s.score == .Some(70) }
+}

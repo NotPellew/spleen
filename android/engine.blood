@@ -44,6 +44,8 @@ const BACK: u32 = 115
 const ANSWERED: u32 = 116
 const START: u32 = 117
 const LIST: u32 = 118
+/// 1 to suggest memes from now on, 0 to stop that.
+const MEMES: u32 = 119
 
 /// Questions to Java about Android's list of photos: the number of the one at a path, and the path of the one with a
 /// number. The answer to the second is empty if there is none with this number, and `TRASH` if it is in Android's trash.
@@ -131,6 +133,7 @@ fn forward(folder: str, move request: spleen.phone.Request) needs { Phone } {
         .Delete { choices } => send(DELETE, std.hot.box_new_shared<Vec<spleen.bin.Choice>>(choices), folder),
         .Show { wish } => send(SHOW, std.hot.box_new_shared<spleen.phone.Wish>(wish), ""),
         .Decide { decision } => send(DECIDE, std.hot.box_new_shared<spleen.phone.Decision>(decision), folder),
+        .Memes { wanted } => send(MEMES, if wanted { 1 } else { 0 }, folder),
         .Back { note } => send(BACK, note, folder),
     }
 }
@@ -151,6 +154,9 @@ priv fn full(folder: str) -> str needs { std.sys.Env } {
 /// Where the choice of folder is kept.
 priv fn choice() -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var_non_empty("HOME") ?? "", "place") }
 
+/// Is there if the person wants memes suggested as well.
+priv fn memes() -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var_non_empty("HOME") ?? "", "memes") }
+
 /// Where Spleen writes down what went to the trash.
 priv fn notes() -> spleen.bin.Notes needs { std.sys.Env } { spleen.bin.Notes { folder: std.path.join(std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? "", "trash") } }
 
@@ -170,8 +176,9 @@ fails { std.sys.IoError, spleen.scan.Problem } {
     let drops = spleen.scan.drops(folder)?
     let found: Vec<spleen.phone.Found> = []
     let read = known.len()
+    let wanted = std.sys.Fs.exists(memes())?
     let all = spleen.suggest.sorted(known)
-    for suggestion in move spleen.suggest.suggestions(move known) {
+    for suggestion in move spleen.suggest.suggestions(move known, wanted) {
         let dropped = drops.has(suggestion)
         found.push(spleen.phone.Found { suggestion, dropped })
     }
@@ -184,6 +191,7 @@ fails { std.sys.IoError, spleen.scan.Problem } {
         skipped: names.unsupported
         found
         all
+        memes: wanted
         // That takes a while, and nobody can undo anything during a scan.
         undo: if scanning { .None } else { notes().newest() }
     }
@@ -229,6 +237,7 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
         },
         // 1 while a scan is running.
         LOOK => send(LOOKED, std.hot.box_new_shared<spleen.phone.Looked>(look(chosen, number == 1)?), ""),
+        MEMES => if number == 1 { std.sys.Fs.write_atomic(memes(), "")? } else if std.sys.Fs.exists(memes())? { std.sys.Fs.remove(memes())? },
         SHOW => if std.hot.try_box_into_inner<spleen.phone.Wish>(number) is .Some(wish) { show(move wish) },
         DECIDE => if std.hot.try_box_into_inner<spleen.phone.Decision>(number) is .Some(d) { spleen.scan.decide(folder, d.suggestions, d.stays)? },
         DELETE => {

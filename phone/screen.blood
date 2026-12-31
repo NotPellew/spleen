@@ -19,6 +19,8 @@ const BELOW_PHOTO: u64 = 1_000_000
 pub enum Msg {
     Flip { offer: u64 }
     All { group: Group, stays: bool }
+    /// Turns the suggestion of memes on or off.
+    Memes
     /// Scrolls to the photos that stay.
     Rest
     /// Unfolds or folds the photos of this sort.
@@ -49,7 +51,7 @@ priv enum Said { Nothing, Trouble { trouble: Trouble }, Report { report: Report 
 pub enum Group { Sure { kind: spleen.moves.Kind }, Doubtful, Rest { sort: spleen.suggest.Sort } }
 
 /// Those most likely to hold more clutter come first, so nobody has to scroll past all the real photos.
-const GROUPS: [Group; 9] = [.Sure(.Screenshot), .Sure(.Paper), .Sure(.Copy), .Doubtful, .Rest(.Screenshot), .Rest(.Paper), .Rest(.Meme), .Rest(.Other), .Rest(.Camera)]
+const GROUPS: [Group; 10] = [.Sure(.Screenshot), .Sure(.Paper), .Sure(.Meme), .Sure(.Copy), .Doubtful, .Rest(.Screenshot), .Rest(.Paper), .Rest(.Meme), .Rest(.Other), .Rest(.Camera)]
 
 /// A photo that the person decides about.
 pub struct Offer {
@@ -64,6 +66,8 @@ pub struct Offer {
 @derive(Copy)
 priv enum What {
     Title
+    /// The switch for memes.
+    Memes
     Heading { group: Group, count: u64 }
     /// The heading above all groups of the rest.
     Rest
@@ -77,9 +81,10 @@ priv enum What {
 priv fn What.key(w: What) -> Option<u64> {
     match w {
         .Title => .Some(0),
-        .Heading { group, .. } => .Some(match group { .Sure { kind: .Screenshot } => 1, .Sure { kind: .Paper } => 2, .Sure { kind: .Copy } => 3, .Doubtful => 4, .Rest { sort: .Screenshot } => 5, .Rest { sort: .Paper } => 6, .Rest { sort: .Meme } => 7, .Rest { sort: .Other } => 8, .Rest { sort: .Camera } => 9 }),
+        .Heading { group, .. } => .Some(match group { .Sure { kind: .Screenshot } => 1, .Sure { kind: .Paper } => 2, .Sure { kind: .Copy } => 3, .Sure { kind: .Meme } => 11, .Doubtful => 4, .Rest { sort: .Screenshot } => 5, .Rest { sort: .Paper } => 6, .Rest { sort: .Meme } => 7, .Rest { sort: .Other } => 8, .Rest { sort: .Camera } => 9 }),
         .Rest => .Some(10),
-        .Place { folder } => .Some(11 + folder),
+        .Memes => .Some(12),
+        .Place { folder } => .Some(13 + folder),
         .Photos { .. } => .None,
     }
 }
@@ -132,6 +137,8 @@ pub struct Model {
     /// Whether photos are on their way to the trash, or back.
     busy: bool = false
     looked: bool = false
+    /// Whether memes are suggested as well.
+    memes: bool = false
     read: u64 = 0
     photos: u64 = 0
     priv skipped: u64 = 0
@@ -243,6 +250,7 @@ pub fn Model.arrange(mut m: Model) {
         m.show_rows(move rows)
         return
     }
+    if m.looked { top = add_row(mut rows, .Memes, top, m.height_of(.Memes, 80.0)) }
     let has_rest = false
     for group in GROUPS {
         let is_copy = group == .Sure(.Copy)
@@ -377,6 +385,8 @@ pub fn Model.update(mut m: Model, move news: Looked) {
     m.photos = news.photos
     m.skipped = news.skipped
     m.undo = news.undo
+    // Later, a look from before the last tap on the switch may still arrive.
+    if !m.looked { m.memes = news.memes }
     m.looked = true
     let offers: Vec<Offer> = []
     let groups: Vec<Vec<Offer>> = []
@@ -631,22 +641,35 @@ priv fn Model.place(m: Model, mut v: ui.View<Msg>, at: u64, folder: u64) {
     let is_whole = place.path == spleen.scan.WHOLE
     let name = if is_whole { m.words.whole() } else { std.path.file_name(place.path) ?? place.path.clone() }
     let around = if is_whole { "" } else { surroundings(place.path) }
-    m.card(mut v, at, name, "${if around.is_empty() { "" } else { "$around, " }}${m.words.photos(place.photos)}", "", place.path == m.folder, .Choose(folder))
+    m.card(mut v, at, name, "${if around.is_empty() { "" } else { "$around, " }}${m.words.photos(place.photos)}", .None, place.path == m.folder, .Choose(folder))
 }
 
-/// A row to tap, with a name, a line below it and what a tap does, if that has to be said.
-priv fn Model.card(m: Model, mut v: ui.View<Msg>, at: u64, name: str, below: str, action: str, is_chosen: bool, msg: Msg) {
+/// What a card has on its right side.
+priv enum Side { None, Word { word: str }, Switch { is_on: bool } }
+
+/// A row to tap, with a name and a line below it.
+priv fn Model.card(m: Model, mut v: ui.View<Msg>, at: u64, name: str, below: str, side: Side, is_chosen: bool, msg: Msg) {
     let look = m.look()
     let edge = if is_chosen { colour(RED) } else { look.line }
     let style = v.style(ui.Style { bg: .Some(look.card), pressed_bg: .Some(look.line), border: .Some(edge), border_w: if is_chosen { 3.0 } else { 1.0 }, radius: 10.0, pad: ui.Insets.xy(14.0, 10.0) })
     v.col_at("row", at, ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: GAP } }) { mut v =>
         v.row("place", ui.Box { min_h: 64.0, gap: GAP, align: .Center, style }) { mut v =>
             v.on_click(msg)
+            if side is .Switch { is_on } { v.describe_switch(is_on) }
             v.col("texts", ui.Box { gap: 2.0 }) { mut v =>
                 v.text_box("name", name, .Fill, .Hug, m.text(mut v, 17.0, ui.FACE_SEMIBOLD, look.ink))
                 v.text_box("count", below, .Fill, .Hug, m.text(mut v, 14.0, ui.FACE_REGULAR, look.soft))
             }
-            if !action.is_empty() { v.text("action", action, m.text(mut v, 15.0, ui.FACE_SEMIBOLD, look.red)) }
+            match side {
+                .None => (),
+                .Word { word } => v.text("action", word, m.text(mut v, 15.0, ui.FACE_SEMIBOLD, look.red)),
+                .Switch { is_on } => {
+                    let track = v.style(ui.Style { bg: .Some(if is_on { colour(RED) } else { look.soft }), radius: 15.0, pad: ui.Insets.xy(4.0, 0.0) })
+                    v.row("switch", ui.Box { w: .Fixed(52.0), h: .Fixed(30.0), align: .Center, justify: if is_on { .End } else { .Start }, style: track }) { mut v =>
+                        v.rect("knob", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), style: v.style(ui.Style { bg: .Some(colour(0xffffff)), radius: 11.0 }) })
+                    }
+                },
+            }
         }
     }
 }
@@ -752,6 +775,7 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
                 }
             }
         },
+        .Memes => m.card(mut v, at, m.words.memes(), m.words.some_memes(), .Switch(m.memes), false, .Memes),
         .Rest => {
             v.col_at("row", at, ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 12.0 } }) { mut v =>
                 v.text_box("rest", m.words.rest(), .Fill, .Hug, m.text(mut v, 20.0, ui.FACE_SEMIBOLD, look.ink))
@@ -762,7 +786,7 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
         .Heading { group: .Rest { sort }, count } => {
             let marked = [true for o in m.offers if o.group == .Rest(sort) && !o.stays].len()
             let action = if m.is_folded(.Rest(sort)) { m.words.show() } else { m.words.hide() }
-            m.card(mut v, at, m.words.sort(sort), m.words.inside(count, marked), action, false, .Fold(sort))
+            m.card(mut v, at, m.words.sort(sort), m.words.inside(count, marked), .Word(action), false, .Fold(sort))
         },
         .Heading { group, count } => {
             v.col_at("row", at, ui.Box { pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 8.0 } }) { mut v =>
@@ -942,6 +966,12 @@ impl ui.App<Msg> for Model {
             .Flip { offer } => m.decide([offer], !m.offers[offer].stays),
             // "Mark all" means the suggestions, so the best version of a group of copies stays.
             .All { group, stays } => m.decide([i for i in 0..m.offers.len() if m.offers[i].group == group && (stays || m.offers[i].suggestion is .Some(_))], stays),
+            .Memes => if !m.busy {
+                m.memes = !m.memes
+                m.requests.push(.Memes(m.memes))
+                // A scan looks again by itself.
+                if !m.scanning { m.requests.push(.Look) }
+            },
             .Rest => for row in m.rows { if row.what is .Rest { m.aim = .Some(row.top - m.edges.top) } },
             .Fold { sort } => {
                 if m.is_folded(.Rest(sort)) { m.unfolded.push(sort) } else { m.unfolded = [s for s in m.unfolded if s != sort] }
