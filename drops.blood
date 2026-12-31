@@ -18,7 +18,10 @@ pub struct Drops { priv keys: Set<str> }
 
 pub fn Drops.none() -> Drops { Drops { keys: Set.new<str>() } }
 
-pub fn Drops.has(d: Drops, s: spleen.suggest.Suggestion) -> bool { d.keys.contains(key(s.file.path, s.sha)) }
+pub fn Drops.has(d: Drops, s: spleen.suggest.Suggestion) -> bool { d.has_photo(s.file.path, s.sha) }
+
+/// Whether the person said that this photo stays.
+pub fn Drops.has_photo(d: Drops, path: str, sha: str) -> bool { d.keys.contains(key(path, sha)) }
 
 pub fn load(state: str) -> Drops needs { std.sys.Fs } fails { std.sys.IoError } {
     let out = Drops.none()

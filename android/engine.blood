@@ -46,18 +46,30 @@ const START: u32 = 117
 const LIST: u32 = 118
 /// 1 to suggest memes from now on, 0 to stop that.
 const MEMES: u32 = 119
+/// 1 to learn from the person from now on, 0 to stop that and forget everything.
+const LEARNING: u32 = 120
+/// Java shall do this on the thread of the scans, and `LOOK` afterwards.
+const LEARN: u32 = 121
 
 /// Questions to Java about Android's list of photos: the number of the one at a path, and the path of the one with a
 /// number. The answer to the second is empty if there is none with this number, and `TRASH` if it is in Android's trash.
 const NUMBER: u32 = 1
 const PATH: u32 = 2
 const TRASH: str = "/trash"
-/// All paths on the list, one per line.
+/// All paths on the list, one per line, and those of the photos in the trash.
 const ALL: u32 = 3
+const TRASHED: u32 = 4
+/// Opens the photo at a path, which may be in the trash. The answer is the number of the open file, for Blood to close.
+const OPEN: u32 = 5
 
 extern service Phone { fn tell(code: u32, data: [u8]) = "spleen_tell"; }
 
-shareable extern service Turn { fn is_over() -> i32 = "spleen_is_over"; }
+shareable extern service Turn {
+    fn is_over() -> i32 = "spleen_is_over";
+    fn reached(done: u32, all: u32) = "spleen_reached";
+    /// What `reached` heard last: `done` in the upper half, `all` in the lower one.
+    fn progress() -> u64 = "spleen_progress";
+}
 
 /// Writes the answer into `out` and returns its length, or less than 0 if there is none.
 shareable extern service Photos { fn ask(question: u32, about: [u8], mut out: [u8]) -> i64 = "spleen_ask"; }
@@ -69,13 +81,34 @@ fn ask(question: u32, about: str, room: u64 = 8192) -> Option<str> needs { Photo
 }
 
 /// Java ends a scan when the person chooses another folder.
-layer Impatient: spleen.scan.Patience needs { Turn } { fn is_over() -> bool { Turn.is_over() != 0 } }
+layer Impatient: spleen.scan.Patience needs { Turn } {
+    fn is_over() -> bool { Turn.is_over() != 0 }
+    fn reached(done: u64, all: u64) { Turn.reached(done.to_u32(), all.to_u32()) }
+}
+
+priv fn paths(question: u32) -> Option<Vec<str>> needs { Photos } {
+    let listed = ask(question, "", 16_777_216)?
+    .Some([path.clone() for path in listed.split("\n") if !path.is_empty()])
+}
 
 /// Room for the paths of about 200,000 photos. With more, the folders are searched.
-layer Android: spleen.scan.Catalog needs { Photos } {
-    fn photos() -> Option<Vec<str>> {
-        let listed = ask(ALL, "", 16_777_216)?
-        .Some([path.clone() for path in listed.split("\n") if !path.is_empty()])
+layer Android: spleen.scan.Catalog needs { Photos, std.os.Libc } {
+    fn photos() -> Option<Vec<str>> { paths(ALL) }
+    fn trashed() -> Vec<str> { paths(TRASHED) ?? [] }
+    /// Android names the files in its trash, but opens them only by their numbers.
+    fn read(path: str) -> Option<Vec<u8>> {
+        let opened = (try std.num.parse_i64(ask(OPEN, path)?)).ok()?
+        let file = std.os.from_raw(opened.to_i32())
+        let out: Vec<u8> = []
+        let whole = loop {
+            match try out.read_from_fd(file, 1_048_576) {
+                .Ok(0) => break true,
+                .Ok(_) => (),
+                .Err(_) => break false,
+            }
+        }
+        let _ = try std.os.close(move file)
+        if whole { .Some(out) } else { .None }
     }
 }
 
@@ -134,6 +167,8 @@ fn forward(folder: str, move request: spleen.phone.Request) needs { Phone } {
         .Show { wish } => send(SHOW, std.hot.box_new_shared<spleen.phone.Wish>(wish), ""),
         .Decide { decision } => send(DECIDE, std.hot.box_new_shared<spleen.phone.Decision>(decision), folder),
         .Memes { wanted } => send(MEMES, if wanted { 1 } else { 0 }, folder),
+        .Learning { wanted } => send(LEARNING, if wanted { 1 } else { 0 }, folder),
+        .Learn => send(LEARN, 0, folder),
         .Back { note } => send(BACK, note, folder),
     }
 }
@@ -157,6 +192,21 @@ priv fn choice() -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var_no
 /// Is there if the person wants memes suggested as well.
 priv fn memes() -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var_non_empty("HOME") ?? "", "memes") }
 
+/// Is there if the person does not want Spleen to learn from them.
+priv fn unlearned() -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var_non_empty("HOME") ?? "", "learns-nothing") }
+
+/// Learns from the trash and from what stayed in `chosen` and, once that was looked through, on the whole phone.
+priv fn learn(chosen: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience, spleen.scan.Catalog }
+fails { std.sys.IoError, spleen.scan.Problem, spleen.vision.BadWeights } {
+    if std.sys.Fs.exists(unlearned())? { return }
+    let folders: Vec<str> = [full(spleen.scan.WHOLE)]
+    if chosen != spleen.scan.WHOLE { folders.push(full(chosen)) }
+    try { spleen.scan.learn(folders)? } catch {
+        spleen.scan.Stopped {} => return,
+        e => fail e,
+    }
+}
+
 /// Where Spleen writes down what went to the trash.
 priv fn notes() -> spleen.bin.Notes needs { std.sys.Env } { spleen.bin.Notes { folder: std.path.join(std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? "", "trash") } }
 
@@ -164,7 +214,7 @@ priv fn complain(trouble: spleen.phone.Trouble) needs { Phone } {
     for i in 0..spleen.phone.TROUBLES.len() { if spleen.phone.TROUBLES[i] == trouble { Phone.tell(PROBLEM, [i.to_u8()]) } }
 }
 
-priv fn look(chosen: str, scanning: bool) -> spleen.phone.Looked needs { std.sys.Fs, spleen.system.Names, std.sys.Env, spleen.scan.Catalog }
+priv fn look(chosen: str, scanning: bool) -> spleen.phone.Looked needs { Turn, std.sys.Fs, spleen.system.Names, std.sys.Env, spleen.scan.Catalog }
 fails { std.sys.IoError, spleen.scan.Problem } {
     let folder = full(chosen)
     let known = try {
@@ -177,12 +227,15 @@ fails { std.sys.IoError, spleen.scan.Problem } {
     let found: Vec<spleen.phone.Found> = []
     let read = known.len()
     let wanted = std.sys.Fs.exists(memes())?
+    let learns = !std.sys.Fs.exists(unlearned())?
+    let (habits, learned) = if learns { spleen.scan.habits(known)? } else { (Map.new<str, f32>(), 0u64) }
     let all = spleen.suggest.sorted(known)
-    for suggestion in move spleen.suggest.suggestions(move known, wanted) {
+    for suggestion in move spleen.suggest.suggestions(move known, spleen.suggest.Wishes { memes: wanted, habits }) {
         let dropped = drops.has(suggestion)
         found.push(spleen.phone.Found { suggestion, dropped })
     }
     let names = spleen.scan.names(folder, .Phone)?
+    let reached = Turn.progress()
     spleen.phone.Looked {
         folder: chosen.clone()
         scanning
@@ -192,6 +245,10 @@ fails { std.sys.IoError, spleen.scan.Problem } {
         found
         all
         memes: wanted
+        learns
+        learned
+        reached: reached >> 32
+        to_reach: reached & 0xffff_ffff
         // That takes a while, and nobody can undo anything during a scan.
         undo: if scanning { .None } else { notes().newest() }
     }
@@ -212,7 +269,7 @@ priv fn show(move wish: spleen.phone.Wish) needs { std.sys.Fs, std.sys.Env, Phon
 priv fn order(o: Order) needs { Phone } { Phone.tell(ORDER, std.json.encode(o)) }
 
 /// Does one job about the folder `chosen`. `number` is a box from the screen, or what the job says.
-priv fn perform(job: u32, number: u64, chosen: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience, spleen.scan.Catalog, spleen.system.Names, Phone }
+priv fn perform(job: u32, number: u64, chosen: str) needs { Turn, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience, spleen.scan.Catalog, spleen.system.Names, Phone }
 fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem, spleen.vision.BadWeights, std.json.Bad } {
     let folder = full(chosen)
     // Some apps remove an album once it is empty.
@@ -228,16 +285,24 @@ fails { std.sys.IoError, std.NotFound, spleen.scan.Problem, spleen.moves.Problem
         },
         LIST => send(FOLDERS, std.hot.box_new_shared<Vec<spleen.scan.Folder>>(spleen.scan.albums(full(spleen.scan.WHOLE))), ""),
         SCAN => {
+            Turn.reached(0, 0)
             std.sys.Fs.write_atomic(choice(), chosen)?
             send(COUNTED, spleen.scan.names(folder, .Phone)?.photos.len(), chosen)
-            let _ = try { spleen.scan.run(folder, "", "", spleen.window.Words {}, .Phone)? } catch {
+            let _ = try { spleen.scan.run(folder, "", "", spleen.window.Words {}, .Phone, !std.sys.Fs.exists(unlearned())?)? } catch {
                 spleen.scan.Stopped {} => return,
                 e => fail e,
             }
+            Turn.reached(0, 0)
+            learn(chosen)?
         },
         // 1 while a scan is running.
         LOOK => send(LOOKED, std.hot.box_new_shared<spleen.phone.Looked>(look(chosen, number == 1)?), ""),
         MEMES => if number == 1 { std.sys.Fs.write_atomic(memes(), "")? } else if std.sys.Fs.exists(memes())? { std.sys.Fs.remove(memes())? },
+        LEARN => learn(chosen)?,
+        LEARNING => if number == 1 { if std.sys.Fs.exists(unlearned())? { std.sys.Fs.remove(unlearned())? } } else {
+            std.sys.Fs.write_atomic(unlearned(), "")?
+            spleen.scan.forget()?
+        },
         SHOW => if std.hot.try_box_into_inner<spleen.phone.Wish>(number) is .Some(wish) { show(move wish) },
         DECIDE => if std.hot.try_box_into_inner<spleen.phone.Decision>(number) is .Some(d) { spleen.scan.decide(folder, d.suggestions, d.stays)? },
         DELETE => {

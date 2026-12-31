@@ -1,0 +1,169 @@
+/// Learns from what a person deletes and keeps which other photos they will probably not want either.
+///
+/// The image model turns each picture into 256 values, its look. A few hundred numbers, the person's taste, weigh those
+/// values. They come from a plain logistic regression, which takes a phone a moment, and the image model stays as it is.
+namespace spleen.learn
+
+/// Values in a look. Each is a rounded number in one byte.
+pub const LOOK: u64 = 256
+/// Steps between two whole numbers in a look.
+pub const FINE: f32 = 8.0
+/// With fewer photos than these, there is nothing to learn.
+pub const LEAST: u64 = 20
+pub const LEAST_KEPT: u64 = 50
+/// How strongly all weights are held near zero, so that a taste says little until it has seen a lot.
+const PULL: f64 = 0.003
+/// In the file, a look follows the SHA-256 of its photo in 64 letters.
+const NAME: u64 = 64
+const RECORD: u64 = NAME + LOOK
+
+/// The looks of all photos that a scan saw, also of those that are gone.
+pub struct Looks {
+    priv bytes: Vec<u8>
+    priv places: Map<str, u64>
+}
+
+/// Reads the file that `record` makes the entries of. A last one that a crash cut short is left out.
+pub fn Looks.from_bytes(move bytes: Vec<u8>) -> Looks {
+    let places: Map<str, u64> = Map.new<str, u64>()
+    for i in 0..bytes.len() / RECORD { places.insert(std.text.from_utf8_lossy(bytes[i * RECORD..i * RECORD + NAME]), i * RECORD + NAME) }
+    Looks { bytes, places }
+}
+
+pub fn Looks.has(l: Looks, sha: str) -> bool { l.places.contains(sha) }
+
+/// How many bytes of a file with this length are whole entries.
+pub fn whole(length: u64) -> u64 { length / RECORD * RECORD }
+
+pub fn record(sha: str, look: [u8]) -> Vec<u8> requires sha.len() == NAME && look.len() == LOOK {
+    let out = std.bytes.of_str(sha)
+    out.append_move(look.to_vec())
+    move out
+}
+
+priv fn value(byte: u8) -> f32 { (if byte < 128 { byte.to_i32() } else { byte.to_i32() - 256 }).to_f32() / FINE }
+
+/// A photo that somebody decided about, by its SHA-256.
+pub struct Lesson {
+    sha: str
+    went: bool
+    /// How much it counts.
+    weight: f32 = 1.0
+}
+
+/// What a person tends to delete.
+@derive(std.Json)
+pub struct Taste {
+    base: f32
+    weights: Vec<f32>
+    /// How many deleted photos taught it.
+    went: u64
+}
+
+/// How sure it is that this person would delete the photo, from 0 to 1. Nothing if its look is not known.
+pub fn Taste.score(t: Taste, looks: Looks, sha: str) -> Option<f32> {
+    let at = looks.places.get_cloned(sha)?
+    let sum = t.base
+    for i in 0..LOOK { sum += t.weights[i] * value(looks.bytes[at + i]) }
+    .Some(1.0f32 / (1.0f32 + std.f32.exp(-sum)))
+}
+
+/// Solves `h * x = g` for a symmetric, positive `h` with `n` rows, of which only the lower half is read. Destroys both.
+priv fn solve(mut h: Vec<f64>, mut g: Vec<f64>, n: u64) {
+    for j in 0..n {
+        for k in 0..j { h[j * n + j] -= h[j * n + k] * h[j * n + k] }
+        let d = h[j * n + j].sqrt()
+        h[j * n + j] = d
+        for i in j + 1..n {
+            let s = h[i * n + j]
+            for k in 0..j { s -= h[i * n + k] * h[j * n + k] }
+            h[i * n + j] = s / d
+        }
+    }
+    for i in 0..n {
+        for k in 0..i { g[i] -= h[i * n + k] * g[k] }
+        g[i] /= h[i * n + i]
+    }
+    for back in 0..n {
+        let i = n - 1 - back
+        for k in i + 1..n { g[i] -= h[k * n + i] * g[k] }
+        g[i] /= h[i * n + i]
+    }
+}
+
+/// Adds `by * row[i] * row[j]` to each place of the lower half of `to`.
+@overflow(wrap)
+priv fn add_products(mut to: [f32], row: [f32], by: f32) requires row.len() == LOOK && to.len() == LOOK * LOOK {
+    for i in 0..LOOK {
+        let factor = std.simd.f32x8.splat(by * row[i])
+        for k in 0..i / 8 + 1 {
+            let at = i * LOOK + k * 8
+            std.simd.f32x8.store_slice(factor.fma(std.simd.f32x8.load_slice(row, k * 8), std.simd.f32x8.load_slice(to, at)), mut to, at)
+        }
+    }
+}
+
+/// What `lessons` say about a person's taste. Nothing if they are too few.
+pub fn learn(lessons: Vec<Lesson>, looks: Looks) -> Option<Taste> {
+    let known = [l.clone() for l in lessons if looks.has(l.sha)]
+    let went = [true for l in known if l.went].len()
+    if went < LEAST || known.len() - went < LEAST_KEPT { return .None }
+    let n = known.len()
+    let x: Vec<f32> = Vec.with_capacity<f32>(n * LOOK)
+    for l in known {
+        let at = looks.places.get_cloned(l.sha) ?? 0
+        for i in 0..LOOK { x.push(value(looks.bytes[at + i])) }
+    }
+    // All values get the same middle and spread, so that `PULL` treats them alike.
+    let middle: Vec<f32> = Vec.filled<f32>(LOOK, 0.0f32)
+    let spread: Vec<f32> = Vec.filled<f32>(LOOK, 0.0f32)
+    for row in 0..n { for i in 0..LOOK { middle[i] += x[row * LOOK + i] / n.to_f32() } }
+    for row in 0..n { for i in 0..LOOK { let d = x[row * LOOK + i] - middle[i]; spread[i] += d * d / n.to_f32() } }
+    for i in 0..LOOK { spread[i] = spread[i].sqrt() + 0.01f32 }
+    for row in 0..n { for i in 0..LOOK { x[row * LOOK + i] = (x[row * LOOK + i] - middle[i]) / spread[i] } }
+    let total: f64 = 0.0
+    for l in known { total += l.weight.to_f64() }
+
+    // Newton's method. The last of the `size` unknowns is the base, which nothing pulls to zero.
+    let size = LOOK + 1
+    let b: Vec<f64> = Vec.filled<f64>(size, 0.0)
+    for _ in 0..12u64 {
+        let products: Vec<f32> = Vec.filled<f32>(LOOK * LOOK, 0.0f32)
+        let sums: Vec<f64> = Vec.filled<f64>(size, 0.0)
+        let slope: Vec<f64> = Vec.filled<f64>(size, 0.0)
+        for row in 0..n {
+            let values = x[row * LOOK..(row + 1) * LOOK]
+            let z = b[LOOK]
+            for i in 0..LOOK { z += b[i] * values[i].to_f64() }
+            let p = 1.0 / (1.0 + std.f64.exp(-z.clamp(-40.0, 40.0)))
+            let share = known[row].weight.to_f64() / total
+            let miss = (p - (if known[row].went { 1.0 } else { 0.0 })) * share
+            let bend = p * (1.0 - p) * share
+            for i in 0..LOOK {
+                slope[i] += miss * values[i].to_f64()
+                sums[i] += bend * values[i].to_f64()
+            }
+            slope[LOOK] += miss
+            sums[LOOK] += bend
+            add_products(mut products, values, bend.to_f32())
+        }
+        let h: Vec<f64> = Vec.filled<f64>(size * size, 0.0)
+        for i in 0..LOOK {
+            for j in 0..i + 1 { h[i * size + j] = products[i * LOOK + j].to_f64() }
+            h[i * size + i] += 2.0 * PULL
+            h[LOOK * size + i] = sums[i]
+            slope[i] += 2.0 * PULL * b[i]
+        }
+        h[LOOK * size + LOOK] = sums[LOOK] + 0.000001
+        solve(mut h, mut slope, size)
+        let most: f64 = 0.0
+        for i in 0..size {
+            b[i] -= slope[i]
+            most = std.num.max<f64>(most, slope[i].abs())
+        }
+        if most < 0.001 { break }
+    }
+    let base = b[LOOK].to_f32()
+    for i in 0..LOOK { base -= b[i].to_f32() * middle[i] / spread[i] }
+    .Some(Taste { base, weights: [b[i].to_f32() / spread[i] for i in 0..LOOK], went })
+}

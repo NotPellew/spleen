@@ -21,6 +21,12 @@ pub struct Looked {
     all: Vec<spleen.suggest.Sorted> = []
     /// Whether the person wants memes suggested as well.
     memes: bool = false
+    /// Whether Spleen may learn from the person, and how many deleted photos taught it so far.
+    learns: bool = false
+    learned: u64 = 0
+    /// Photos that a scan has reached, out of `to_reach`. Some of them only teach Spleen, and `read` leaves those out.
+    reached: u64 = 0
+    to_reach: u64 = 0
     /// What an undo would bring back from the trash, if there is something.
     undo: Option<u64>
 }
@@ -73,6 +79,10 @@ pub enum Request {
     Decide { decision: Decision }
     /// From now on, suggest memes as well, or no longer.
     Memes { wanted: bool }
+    /// From now on, learn from the person, or forget everything about them.
+    Learning { wanted: bool }
+    /// Learn from what is in the trash now, and answer with `Looked`.
+    Learn
     /// Bring these back from the trash, and answer in the same way.
     Back { note: u64 }
 }

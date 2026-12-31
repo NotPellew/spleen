@@ -27,6 +27,8 @@ pub enum Msg {
     Slide { touch: Touch, y: f32 }
     /// Turns the suggestion of memes on or off.
     Memes
+    /// Lets Spleen learn from the person, or forget it all.
+    Learn
     /// Scrolls to the photos that stay.
     Rest
     /// Unfolds or folds the photos of this sort.
@@ -57,7 +59,7 @@ priv enum Said { Nothing, Trouble { trouble: Trouble }, Report { report: Report 
 pub enum Group { Sure { kind: spleen.moves.Kind }, Doubtful, Rest { sort: spleen.suggest.Sort } }
 
 /// Those most likely to hold more clutter come first, so nobody has to scroll past all the real photos.
-const GROUPS: [Group; 10] = [.Sure(.Screenshot), .Sure(.Paper), .Sure(.Meme), .Sure(.Copy), .Doubtful, .Rest(.Screenshot), .Rest(.Paper), .Rest(.Meme), .Rest(.Other), .Rest(.Camera)]
+const GROUPS: [Group; 11] = [.Sure(.Screenshot), .Sure(.Paper), .Sure(.Meme), .Sure(.Habit), .Sure(.Copy), .Doubtful, .Rest(.Screenshot), .Rest(.Paper), .Rest(.Meme), .Rest(.Other), .Rest(.Camera)]
 
 /// A photo that the person decides about.
 pub struct Offer {
@@ -72,8 +74,9 @@ pub struct Offer {
 @derive(Copy)
 priv enum What {
     Title
-    /// The switch for memes.
+    /// The switches.
     Memes
+    Learning
     Heading { group: Group, count: u64 }
     /// The heading above all groups of the rest.
     Rest
@@ -87,10 +90,11 @@ priv enum What {
 priv fn What.key(w: What) -> Option<u64> {
     match w {
         .Title => .Some(0),
-        .Heading { group, .. } => .Some(match group { .Sure { kind: .Screenshot } => 1, .Sure { kind: .Paper } => 2, .Sure { kind: .Copy } => 3, .Sure { kind: .Meme } => 11, .Doubtful => 4, .Rest { sort: .Screenshot } => 5, .Rest { sort: .Paper } => 6, .Rest { sort: .Meme } => 7, .Rest { sort: .Other } => 8, .Rest { sort: .Camera } => 9 }),
+        .Heading { group, .. } => .Some(match group { .Sure { kind: .Screenshot } => 1, .Sure { kind: .Paper } => 2, .Sure { kind: .Copy } => 3, .Sure { kind: .Meme } => 11, .Sure { kind: .Habit } => 14, .Doubtful => 4, .Rest { sort: .Screenshot } => 5, .Rest { sort: .Paper } => 6, .Rest { sort: .Meme } => 7, .Rest { sort: .Other } => 8, .Rest { sort: .Camera } => 9 }),
         .Rest => .Some(10),
         .Memes => .Some(12),
-        .Place { folder } => .Some(13 + folder),
+        .Learning => .Some(13),
+        .Place { folder } => .Some(15 + folder),
         .Photos { .. } => .None,
     }
 }
@@ -145,6 +149,12 @@ pub struct Model {
     looked: bool = false
     /// Whether memes are suggested as well.
     memes: bool = false
+    /// Whether Spleen may learn from the person, and how many deleted photos taught it so far.
+    learns: bool = false
+    learned: u64 = 0
+    /// As in `Looked`.
+    reached: u64 = 0
+    to_reach: u64 = 0
     read: u64 = 0
     photos: u64 = 0
     priv skipped: u64 = 0
@@ -262,7 +272,10 @@ pub fn Model.arrange(mut m: Model) {
         m.show_rows(move rows)
         return
     }
-    if m.looked { top = add_row(mut rows, .Memes, top, m.height_of(.Memes, 80.0)) }
+    if m.looked {
+        top = add_row(mut rows, .Memes, top, m.height_of(.Memes, 80.0))
+        top = add_row(mut rows, .Learning, top, m.height_of(.Learning, 98.0))
+    }
     let has_rest = false
     for group in GROUPS {
         let is_copy = group == .Sure(.Copy)
@@ -278,7 +291,7 @@ pub fn Model.arrange(mut m: Model) {
         let suggested = [i for i in members if m.offers[i].suggestion is .Some(_)]
         if !(group is .Rest { .. }) {
             let heading = What.Heading { group, count: suggested.len() }
-            top = add_row(mut rows, heading, top, m.height_of(heading, if is_copy || group is .Doubtful { 92.0 } else { 68.0 }))
+            top = add_row(mut rows, heading, top, m.height_of(heading, if is_copy || group is .Doubtful || group == .Sure(.Habit) { 92.0 } else { 68.0 }))
         }
         // Offers are in the order of their headings and copies, so members follow each other.
         let end = members[0] + members.len()
@@ -398,7 +411,13 @@ pub fn Model.update(mut m: Model, move news: Looked) {
     m.skipped = news.skipped
     m.undo = news.undo
     // Later, a look from before the last tap on the switch may still arrive.
-    if !m.looked { m.memes = news.memes }
+    if !m.looked {
+        m.memes = news.memes
+        m.learns = news.learns
+    }
+    m.learned = news.learned
+    m.reached = news.reached
+    m.to_reach = news.to_reach
     m.looked = true
     let offers: Vec<Offer> = []
     let groups: Vec<Vec<Offer>> = []
@@ -458,7 +477,7 @@ pub fn Model.report(mut m: Model, report: Report) {
     if report.is_undo && report.done > 0 {
         m.scanning = true
         m.requests.push(.Scan)
-    }
+    } else if report.done > 0 && m.learns { m.requests.push(.Learn) }
 }
 
 pub fn Model.approved(m: Model) -> u64 {
@@ -655,6 +674,9 @@ pub fn Model.keep(mut m: Model, handle: u64, move picture: Picture) needs { ui.W
     m.slots.insert(picture.wish, if image == 0 { .Broken } else { .Here { image: ui.ImageId { raw: image.to_u32() }, w: made.w.to_f32(), h: made.h.to_f32() } })
 }
 
+/// Whether the running scan has read all that is to be sorted, and goes on for what Spleen learns.
+fn Model.is_learning(m: Model) -> bool { m.scanning && m.learns && m.photos > 0 && m.read >= m.photos }
+
 /// The line in the bar at the bottom.
 pub fn Model.status(m: Model) -> str {
     if m.access is .Denied { return m.words.no_access() }
@@ -663,6 +685,7 @@ pub fn Model.status(m: Model) -> str {
         return if folders.is_empty() { m.words.no_folders() } else { "" }
     }
     if m.busy { return m.words.android_asks() }
+    if m.is_learning() { return m.words.learning(m.reached, m.to_reach) }
     if m.scanning { return if m.photos == 0 { m.words.getting_ready() } else { m.words.looked_at(m.read, m.photos) } }
     match m.said {
         .Trouble { trouble } => return m.words.trouble(trouble),
@@ -845,6 +868,7 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
             }
         },
         .Memes => m.card(mut v, at, m.words.memes(), m.words.some_memes(), .Switch(m.memes), false, .Memes),
+        .Learning => m.card(mut v, at, m.words.learn(), m.words.learned(m.learns, m.learned), .Switch(m.learns), false, .Learn),
         .Rest => {
             v.col_at("row", at, ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 12.0 } }) { mut v =>
                 v.text_box("rest", m.words.rest(), .Fill, .Hug, m.text(mut v, 20.0, ui.FACE_SEMIBOLD, look.ink))
@@ -870,7 +894,7 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
                     v.describe_heading()
                     m.button(mut v, "all", label, .Hug, link(look), .All { group, stays: any_moves })
                 }
-                let note = if group is .Doubtful { m.words.look_first() } else if group == .Sure(.Copy) { m.words.best_stays() } else { "" }
+                let note = if group is .Doubtful { m.words.look_first() } else if group == .Sure(.Copy) { m.words.best_stays() } else if group == .Sure(.Habit) { m.words.from_you() } else { "" }
                 if !note.is_empty() { v.text_box("note", note, .Fill, .Hug, m.text(mut v, 15.0, ui.FACE_REGULAR, look.soft)) }
             }
         },
@@ -899,9 +923,10 @@ priv fn Model.bar(m: Model, mut v: ui.View<Msg>) {
         if m.picking { return }
         if m.scanning && m.photos > 0 {
             let width = m.width - 2.0 * MARGIN
+            let (done, all) = if m.is_learning() && m.to_reach > 0 { (m.reached, m.to_reach) } else { (m.read, m.photos) }
             v.stack("progress", ui.Box { h: .Fixed(6.0) }) { mut v =>
                 v.rect("all", ui.Box { w: .Fixed(width), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(look.line), radius: 3.0 }) })
-                v.rect("done", ui.Box { w: .Fixed(width * m.read.to_f32() / m.photos.to_f32()), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(look.red), radius: 3.0 }) })
+                v.rect("done", ui.Box { w: .Fixed(width * done.to_f32() / all.to_f32()), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(look.red), radius: 3.0 }) })
             }
         }
         if m.access is .Denied { m.button(mut v, "allow", m.words.allow(), .Fill, push(colour(RED), colour(0xffffff)), .Allow) }
@@ -1082,6 +1107,16 @@ impl ui.App<Msg> for Model {
                 m.requests.push(.Memes(m.memes))
                 // A scan looks again by itself.
                 if !m.scanning { m.requests.push(.Look) }
+            },
+            .Learn => if !m.busy {
+                m.learns = !m.learns
+                m.learned = 0
+                m.requests.push(.Learning(m.learns))
+                // Learning needs another look at the photos themselves.
+                if m.learns && !m.scanning {
+                    m.scanning = true
+                    m.requests.push(.Scan)
+                } else if !m.scanning { m.requests.push(.Look) }
             },
             .Rest => for row in m.rows { if row.what is .Rest { m.aim = .Some(row.top - m.edges.top) } },
             .Fold { sort } => {

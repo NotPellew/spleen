@@ -25,8 +25,8 @@ import java.util.concurrent.TimeUnit;
 /** Runs Blood's jobs on threads of their own and carries messages. The numbers are those in engine.blood. */
 final class Engine {
     static final int PROBLEM = 3, ACCESS = 4, NIGHT = 6, LANGUAGE = 9, RETURNED = 10;
-    static final int NOTE = 99, ASK_ACCESS = 100, ORDER = 101, SCAN = 110, LOOK = 111, SHOW = 112, ANSWERED = 116, START = 117, LIST = 118;
-    private static final int NUMBER = 1, ALL = 3;
+    static final int NOTE = 99, ASK_ACCESS = 100, ORDER = 101, SCAN = 110, LOOK = 111, SHOW = 112, ANSWERED = 116, START = 117, LIST = 118, LEARN = 121;
+    private static final int NUMBER = 1, ALL = 3, TRASHED = 4, OPEN = 5;
     /** The places of NoSpace and NoFile in TROUBLES, texts.blood. */
     static final byte NO_SPACE = 1, NO_FILE = 2;
     private static final String MODEL = "kinds-1.spleen";
@@ -94,17 +94,25 @@ final class Engine {
             long number = ByteBuffer.wrap(data).getLong();
             byte[] folder = Arrays.copyOfRange(data, 8, data.length);
             if (code == SCAN) main.post(() -> { if (screen != null) scan(screen, folder); });
+            else if (code == LEARN) scanner.execute(() -> {
+                work(LEARN, 0, folder);
+                main.post(() -> { if (scanned == null) desk.execute(() -> work(LOOK, 0, folder)); });
+            });
             else (code == SHOW || code == START || code == LIST ? painters : desk).execute(() -> work(code, number, folder));
         }
     }
 
-    /** Blood asks for a photo's number or place and waits. */
+    /** Blood asks for a photo's number, place or content and waits. Any of its threads may. */
     @SuppressWarnings("unused")
     static byte[] asked(int question, byte[] data) {
         String about = new String(data, StandardCharsets.UTF_8);
-        if (question == ALL) {
-            String all = Photos.all(app);
+        if (question == ALL || question == TRASHED) {
+            String all = Photos.all(app, question == TRASHED);
             return all == null ? null : all.getBytes(StandardCharsets.UTF_8);
+        }
+        if (question == OPEN) {
+            int file = Photos.open(app, about);
+            return file < 0 ? null : Integer.toString(file).getBytes(StandardCharsets.UTF_8);
         }
         String answer = question == NUMBER ? Photos.number(app, new File(about)) : Photos.place(app, about);
         if (answer == null) return null;

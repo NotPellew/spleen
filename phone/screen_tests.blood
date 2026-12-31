@@ -279,3 +279,26 @@ test "the knob beside a long list leads to every part of it and says the month, 
     m.fetch()
     assert !m.holds() && !m.requests.is_empty()
 }
+
+test "after a deletion Spleen learns from it, but only if it may" {
+    let m = Model { width: 400.0, height: 800.0, folder: "Pictures" }
+    let news = seen(["shot"], "")
+    news.learns = true
+    m.update(news.clone())
+    m.requests = []
+    m.report(Report { is_undo: false, done: 1 })
+    assert m.requests.len() == 1 && m.requests[0] is .Learn
+    tap(mut m, .Learn)
+    assert !m.learns && m.requests[1] is .Learning { wanted } && !wanted && m.requests[2] is .Look
+    m.requests = []
+    m.report(Report { is_undo: false, done: 1 })
+    assert m.requests.is_empty()
+    tap(mut m, .Learn)
+    assert m.learns && m.requests[1] is .Scan
+    // All photos are sorted already, but Spleen has to read them again to learn.
+    news.scanning = true
+    news.reached = 3
+    news.to_reach = 9
+    m.update(news)
+    assert m.status().contains("3") && m.status().contains("9 photos")
+}

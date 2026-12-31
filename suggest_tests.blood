@@ -90,7 +90,19 @@ test "memes are suggested only to those who ask for it, and one straight from a 
         seen("joke.jpg", "1", 9, detailed(0), false, joke), seen("again.jpg", "1", 9, detailed(0), false, joke), seen("shirt.jpg", "2", 9, detailed(0xffff_ffff), true, joke),
     ]
     assert lines(photos.clone()) == ["again.jpg: copy of joke.jpg"]
-    let found = suggestions(photos, true)
+    let found = suggestions(photos, Wishes { memes: true })
     assert [s.file.path.clone() for s in found] == ["again.jpg", "joke.jpg"]
     for s in found { assert s.kind == .Meme && s.score == .Some(70) }
+}
+
+test "a photo like many deleted ones is suggested, but not a meme if those shall stay" {
+    let plain = spleen.vision.Shares { photo: 1.0 }
+    let photos: Vec<Seen> = [
+        seen("sign.jpg", "1", 9, detailed(0), false, plain), seen("sea.jpg", "2", 9, detailed(0xffff_ffff), false, plain),
+        seen("joke.jpg", "3", 9, detailed(0xffff_ffff_0000), false, spleen.vision.Shares { photo: 0.3, meme: 0.7 }),
+    ]
+    let habits: Map<str, f32> = Map.new<str, f32>()
+    for sha in ["1", "3"] { habits.insert(sha.clone(), 0.8) }
+    let found = suggestions(photos, Wishes { habits })
+    assert found.len() == 1 && found[0].file.path == "sign.jpg" && found[0].kind == .Habit && found[0].score == .Some(80)
 }

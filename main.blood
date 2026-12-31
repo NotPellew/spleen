@@ -134,8 +134,8 @@ fn scan(o: Order, beside: str) -> u8 needs { std.sys.Fs, spleen.system.Names, st
                 match s.kind {
                     .Screenshot => result.screenshots += 1,
                     .Paper => result.papers += 1,
-                    // Only suggested to those who ask for it, which only the phone app offers.
-                    .Meme => (),
+                    // Only the phone app suggests these.
+                    .Meme | .Habit => (),
                     .Copy => result.copies += 1,
                 }
             }

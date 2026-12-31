@@ -15,6 +15,7 @@ static JavaVM *vm;
 static jclass engine;
 static jmethodID told, asked;
 static atomic_int over;
+static _Atomic uint64_t progress;
 
 // Hands a message to Engine.told. Only threads that Java started may call this.
 void spleen_tell(uint32_t code, const uint8_t *data, size_t length) {
@@ -27,11 +28,8 @@ void spleen_tell(uint32_t code, const uint8_t *data, size_t length) {
     (*env)->DeleteLocalRef(env, bytes);
 }
 
-// Asks Engine.asked something. Returns the length of the answer in out, or -1 if there is none. Only threads that Java
-// started get one.
-int64_t spleen_ask(uint32_t question, const uint8_t *about, size_t length, uint8_t *out, size_t room) {
-    JNIEnv *env = NULL;
-    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) return -1;
+// Asks Engine.asked something. Returns the length of the answer in out, or -1 if there is none.
+static int64_t ask(JNIEnv *env, uint32_t question, const uint8_t *about, size_t length, uint8_t *out, size_t room) {
     jbyteArray bytes = (*env)->NewByteArray(env, (jsize)length);
     if (!bytes) return -1;
     (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)length, (const jbyte *)about);
@@ -44,8 +42,22 @@ int64_t spleen_ask(uint32_t question, const uint8_t *about, size_t length, uint8
     return size <= room ? (int64_t)size : -1;
 }
 
+// The same from any thread. Java gets to know Blood's own ones only for as long as this takes.
+int64_t spleen_ask(uint32_t question, const uint8_t *about, size_t length, uint8_t *out, size_t room) {
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK) return ask(env, question, about, length, out, room);
+    if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return -1;
+    int64_t answer = ask(env, question, about, length, out, room);
+    (*vm)->DetachCurrentThread(vm);
+    return answer;
+}
+
 // Whether the running scan shall end, asked by its threads and set by Java.
 int32_t spleen_is_over(void) { return atomic_load(&over); }
+
+// How far a scan is, from its threads to the one that looks at it.
+void spleen_reached(uint32_t done, uint32_t all) { atomic_store(&progress, (uint64_t)done << 32 | all); }
+uint64_t spleen_progress(void) { return atomic_load(&progress); }
 
 static void end(JNIEnv *env, jclass class, jboolean now) {
     (void)env, (void)class;

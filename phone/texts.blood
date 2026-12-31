@@ -81,12 +81,25 @@ pub fn Words.kind(w: Words, kind: spleen.moves.Kind) -> str {
         .Screenshot => w.say("Screenshots", "Screenshots"),
         .Paper => w.say("Papers and receipts", "Belege"),
         .Meme => w.say("Memes and graphics", "Memes und Grafiken"),
+        .Habit => w.say("Like what you delete", "Wie das, was du löschst"),
         .Copy => w.say("Copies", "Kopien"),
     }
 }
 pub fn Words.doubtful(w: Words) -> str { w.say("Not sure", "Unsicher") }
 pub fn Words.look_first(w: Words) -> str { w.say("They could be screenshots or real photos. They stay unless you mark them.", "Das können Screenshots oder echte Fotos sein. Sie bleiben, außer du markierst sie.") }
-/// Beside the switch.
+/// Under the heading of `Habit`.
+pub fn Words.from_you(w: Words) -> str { w.say("Spleen learned this from you. Tap what should stay.", "Das hat Spleen von dir gelernt. Tipp an, was bleiben soll.") }
+pub fn Words.learning(w: Words, done: u64, all: u64) -> str {
+    if all == 0 { return w.say("Learning from what you deleted", "Lerne aus dem, was du gelöscht hast") }
+    w.say("Learning what you delete: ${w.language.number(done)} of ${w.photos(all)}", "Lerne, was du löschst: ${w.language.number(done)} von ${w.photos(all)}")
+}
+/// Beside the switches.
+pub fn Words.learn(w: Words) -> str { w.say("Learn from what I delete", "Aus meinem Löschen lernen") }
+pub fn Words.learned(w: Words, learns: bool, went: u64) -> str {
+    if !learns { return w.say("Off. Spleen forgot what it learned.", "Aus. Spleen hat alles Gelernte vergessen.") }
+    if went == 0 { return w.say("Starts once ${spleen.learn.LEAST} photos are in your trash and at least ${spleen.learn.LEAST_KEPT} stay. It all stays on your phone.", "Beginnt, sobald ${spleen.learn.LEAST} Fotos im Papierkorb sind und mindestens ${spleen.learn.LEAST_KEPT} bleiben. Alles bleibt auf deinem Handy.") }
+    w.say("Learned from ${w.photos(went)}. It all stays on your phone.", "Aus ${w.photos(went)} gelernt. Alles bleibt auf deinem Handy.")
+}
 pub fn Words.memes(w: Words) -> str { w.say("Suggest memes, too", "Auch Memes vorschlagen") }
 pub fn Words.some_memes(w: Words) -> str { w.say("Spleen recognizes only some of them.", "Spleen erkennt nur einen Teil davon.") }
 /// Above the photos that nobody suggested to delete.

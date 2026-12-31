@@ -45,6 +45,8 @@ pub enum Reason {
     Name
     /// The image model says so.
     Looks
+    /// The person deleted many that look like it.
+    Habit
     /// Another file has the same contents.
     SameFile
     /// Another file shows the same picture.
@@ -63,6 +65,13 @@ pub struct Suggestion {
     better: Option<spleen.moves.Better>
     /// Whether it may be nothing of the kind, so that a person should look before it is chosen.
     doubtful: bool = false
+}
+
+/// What a person wants besides screenshots, papers and copies.
+pub struct Wishes {
+    memes: bool = false
+    /// How sure it is that they would delete a photo, by its SHA-256, for those where it is sure enough.
+    habits: Map<str, f32> = Map.new<str, f32>()
 }
 
 /// What a photo that stays looks like most, so that a person finds it.
@@ -127,6 +136,9 @@ priv fn better_first(a: Candidate, b: Candidate) -> std.Ordering {
     a.file.path.cmp(b.file.path)
 }
 
+/// Whether two prints belong to the same picture.
+pub fn is_same_picture(p: spleen.picture.Print, q: spleen.picture.Print) -> bool { p.distance(q) <= SAME_PICTURE && has_detail(p) }
+
 /// Whether the print has enough detail to recognise the picture by. Blank pages all look alike.
 priv fn has_detail(p: spleen.picture.Print) -> bool {
     let ones = p.distance(spleen.picture.Print { a: 0, b: 0, c: 0, d: 0 })
@@ -141,11 +153,13 @@ pub fn is_named_screenshot(path: str) -> bool {
     false
 }
 
-priv fn own_kind(c: Candidate, memes: bool) -> Option<(spleen.moves.Kind, Reason)> {
+priv fn own_kind(c: Candidate, w: Wishes) -> Option<(spleen.moves.Kind, Reason)> {
     if is_named_screenshot(c.file.path) { return .Some((.Screenshot, .Name)) }
     if c.facts.shares.paper >= CONFIDENT { return .Some((.Paper, .Looks)) }
     if c.facts.shares.screenshot >= CONFIDENT && !c.facts.camera { return .Some((.Screenshot, .Looks)) }
-    if memes && sort_of(c.file.path, c.facts) is .Meme { return .Some((.Meme, .Looks)) }
+    // Who doesn't want memes suggested has said so, whatever they deleted before.
+    if sort_of(c.file.path, c.facts) is .Meme { return if w.memes { .Some((.Meme, .Looks)) } else { .None } }
+    if w.habits.contains(c.facts.sha) { return .Some((.Habit, .Habit)) }
     .None
 }
 
@@ -153,9 +167,9 @@ priv fn copy(c: Candidate, reason: Reason, better: Candidate) -> Suggestion {
     Suggestion { file: c.file.clone(), sha: c.facts.sha.clone(), kind: .Copy, reason, score: .None, better: .Some(spleen.moves.Better { file: better.file.clone(), sha: better.facts.sha.clone() }) }
 }
 
-/// Suggestions in the order of their paths, with memes only if the person wants to get rid of those as well. A copy's better version always stays, so screenshots and
+/// Suggestions in the order of their paths, with what the person wishes besides. A copy's better version always stays, so screenshots and
 /// papers are never called copies: all of them are suggested for what they are.
-pub fn suggestions(move photos: Vec<Seen>, memes: bool = false) -> Vec<Suggestion> {
+pub fn suggestions(move photos: Vec<Seen>, wishes: Wishes = Wishes {}) -> Vec<Suggestion> {
     let ranked: Vec<Candidate> = []
     for seen in move photos {
         let file = seen.stamp()
@@ -167,11 +181,12 @@ pub fn suggestions(move photos: Vec<Seen>, memes: bool = false) -> Vec<Suggestio
     let kept: Vec<u64> = []
     for i in 0..ranked.len() {
         let c = ranked[i]
-        if own_kind(c, memes) is .Some((kind, reason)) {
+        if own_kind(c, wishes) is .Some((kind, reason)) {
             let shares = c.facts.shares
             let share = match kind { .Paper => shares.paper, .Meme => shares.meme, _ => shares.screenshot }
-            let score: Option<u64> = if reason is .Looks { .Some(percent(share)) } else { .None }
-            let doubtful = kind is .Screenshot && reason is .Looks && c.facts.closer is .Some(share) && share < SURE
+            let habit = wishes.habits.get_cloned(c.facts.sha)
+            let score: Option<u64> = match reason { .Looks => .Some(percent(share)), .Habit => .Some(percent(habit ?? 0.0)), _ => .None }
+            let doubtful = kind is .Screenshot && reason is .Looks && c.facts.closer is .Some(share) && share < SURE && habit is .None
             out.push(Suggestion { file: c.file.clone(), sha: c.facts.sha.clone(), kind, reason, score, better: .None, doubtful })
             continue
         }

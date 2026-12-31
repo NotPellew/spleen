@@ -1,6 +1,7 @@
 package org.spleen;
 
 import android.Manifest;
+import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -9,9 +10,11 @@ import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.util.Log;
 import java.io.File;
+import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -43,9 +46,11 @@ final class Photos {
         return lookUp(app, file);
     }
 
-    /** The paths of all photos on the list that are not in the trash, one per line, or null if Android can't say. */
-    static String all(Context app) {
-        try (Cursor c = app.getContentResolver().query(ALL, new String[] {MediaStore.Images.Media.DATA}, null, null, null)) {
+    /** The paths of all photos in the trash, or of all others, one per line, or null if Android can't say. */
+    static String all(Context app, boolean trashed) {
+        Bundle which = new Bundle();
+        which.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, trashed ? MediaStore.MATCH_ONLY : MediaStore.MATCH_EXCLUDE);
+        try (Cursor c = app.getContentResolver().query(ALL, new String[] {MediaStore.Images.Media.DATA}, which, null)) {
             if (c == null) return null;
             StringBuilder out = new StringBuilder();
             while (c.moveToNext()) {
@@ -56,6 +61,22 @@ final class Photos {
         } catch (RuntimeException refused) {
             Log.w("Spleen", "Android does not list its photos", refused);
             return null;
+        }
+    }
+
+    /** Opens the photo at {@code path}, also one in the trash, for someone else to close. Less than 0 if that fails. */
+    static int open(Context app, String path) {
+        Bundle which = new Bundle();
+        which.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
+        which.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, MediaStore.Images.Media.DATA + "=?");
+        which.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, new String[] {path});
+        try (Cursor c = app.getContentResolver().query(ALL, new String[] {MediaStore.Images.Media._ID}, which, null)) {
+            if (c == null || !c.moveToFirst()) return -1;
+            ParcelFileDescriptor file = app.getContentResolver().openFileDescriptor(ContentUris.withAppendedId(ALL, c.getLong(0)), "r");
+            return file == null ? -1 : file.detachFd();
+        } catch (IOException | RuntimeException refused) {
+            Log.w("Spleen", "Android does not open a photo", refused);
+            return -1;
         }
     }
 

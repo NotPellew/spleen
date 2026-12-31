@@ -20,9 +20,16 @@ pub enum Problem {
 pub struct Stopped {}
 
 /// Whether to go on with a long scan. The command line always does.
-pub shareable service Patience default Endless { fn is_over() -> bool }
+pub shareable service Patience default Endless {
+    fn is_over() -> bool;
+    /// Hears how many of the `all` photos to read are done.
+    fn reached(done: u64, all: u64);
+}
 
-pub layer Endless: Patience { fn is_over() -> bool { false } }
+pub layer Endless: Patience {
+    fn is_over() -> bool { false }
+    fn reached(_done: u64, _all: u64) { }
+}
 
 pub struct Report {
     photos: u64
@@ -111,9 +118,17 @@ pub enum Device { Computer, Phone }
 pub shareable service Catalog default NoCatalog {
     /// The full paths of all photos, or nothing if the system can't say.
     fn photos() -> Option<Vec<str>>;
+    /// The full paths of all photos in the trash.
+    fn trashed() -> Vec<str>;
+    /// The file at the full path `path`, if the system opens it only for those who go through its list.
+    fn read(path: str) -> Option<Vec<u8>>;
 }
 
-pub layer NoCatalog: Catalog { fn photos() -> Option<Vec<str>> { .None } }
+pub layer NoCatalog: Catalog {
+    fn photos() -> Option<Vec<str>> { .None }
+    fn trashed() -> Vec<str> { [] }
+    fn read(_path: str) -> Option<Vec<u8>> { .None }
+}
 
 /// The photos below `root`, from the system's list if it has one.
 priv fn find(root: str, device: Device) -> Names needs { std.sys.Fs, Catalog } {
@@ -219,16 +234,19 @@ priv fn memory_file(state: str) -> str { std.path.join(state, "seen-3.jsonl") }
 
 priv fn line_for(seen: spleen.suggest.Seen) -> str { "${std.json.encode(seen)}\n" }
 
-/// What is in the photo at `path`, which is relative to `root`.
-priv fn facts_of(root: str, path: str, model: spleen.vision.Model, mut work: spleen.vision.Workspace) -> Option<spleen.suggest.Facts>
-needs { std.sys.Fs } {
-    let bytes = (try std.sys.Fs.read(std.path.join(root, path))).ok()?
+/// What is in the photo at `path`, which is relative to `root`, and its look for `spleen.learn`, which is empty if the
+/// model did not have to see it.
+priv fn facts_of(root: str, path: str, model: spleen.vision.Model, mut work: spleen.vision.Workspace) -> Option<(spleen.suggest.Facts, Vec<u8>)>
+needs { std.sys.Fs, Catalog } {
+    let full = std.path.join(root, path)
+    let bytes = match (try std.sys.Fs.read(full)).ok() { .Some { value } => value, .None => Catalog.read(full)? }
     let sha = std.enc.hex_str(std.crypto.sha256(bytes))
     if spleen.suggest.is_named_screenshot(path) && image.probe(bytes, image.Caps.default()) is .Some(_) {
-        return .Some(spleen.suggest.Facts { sha, print: spleen.picture.Print { a: 0, b: 0, c: 0, d: 0 }, area: 0, camera: false, shares: spleen.vision.Shares {} })
+        return .Some((spleen.suggest.Facts { sha, print: spleen.picture.Print { a: 0, b: 0, c: 0, d: 0 }, area: 0, camera: false, shares: spleen.vision.Shares {} }, []))
     }
     let ready = (try spleen.picture.prepare(bytes)).ok()?
     let shares = model.judge(ready.patches, mut work)
+    let look = work.look()
     let closer: Option<f32> = .None
     if spleen.suggest.needs_closer_look(ready.camera, shares) {
         for part in (try spleen.picture.parts(bytes)).ok() ?? [] {
@@ -236,7 +254,7 @@ needs { std.sys.Fs } {
             closer = .Some(std.num.max<f32>(closer ?? 0.0, its.screenshot + its.paper))
         }
     }
-    .Some(spleen.suggest.Facts { sha, print: ready.print, area: ready.area, camera: ready.camera, shares, closer })
+    .Some((spleen.suggest.Facts { sha, print: ready.print, area: ready.area, camera: ready.camera, shares, closer }, look))
 }
 
 /// The image model's file. One in `beside`, the folder with the program, goes before the one in the person's own data
@@ -251,9 +269,141 @@ pub fn model_file(beside: str) -> str needs { std.sys.Fs, std.sys.Env } fails { 
     path
 }
 
+/// Where Spleen keeps what it learned from the person: the looks of all photos, what is known about those in the trash, in
+/// the same form as for a library, and the taste.
+priv fn lessons() -> str needs { std.sys.Env } fails { Problem } { std.path.join(home_for("XDG_STATE_HOME", ".local/state")?, "learned") }
+
+priv fn looks_file(place: str) -> str { std.path.join(place, "looks-1.bin") }
+
+priv fn taste_file(place: str) -> str { std.path.join(place, "taste-1.json") }
+
+priv fn looks(place: str) -> spleen.learn.Looks needs { std.sys.Fs } { spleen.learn.Looks.from_bytes((try std.sys.Fs.read(looks_file(place))).ok() ?? []) }
+
+/// Opens the file with the looks, for adding more. An entry that a crash cut short goes away first.
+priv fn open_looks(place: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(place)?
+    let bytes = (try std.sys.Fs.read(looks_file(place))).ok() ?? []
+    let whole = spleen.learn.whole(bytes.len())
+    if whole < bytes.len() { std.sys.Fs.write_atomic(looks_file(place), bytes[0..whole])? }
+    std.sys.Fs.open(looks_file(place), .Append)?
+}
+
+/// Whether the model saw this photo, but its look is not among `all`.
+priv fn lacks_look(all: spleen.learn.Looks, path: str, facts: spleen.suggest.Facts) -> bool { !spleen.suggest.is_named_screenshot(path) && !all.has(facts.sha) }
+
+/// The same file has the same mark, also after a move on the same disk.
+priv fn mark(seen: spleen.suggest.Seen) -> str { "${seen.inode} ${seen.bytes} ${seen.modified_ns}" }
+
+/// When Android put the file with this name in the trash, in nanoseconds. The name says when the 30 days are over.
+priv fn trashed_at(path: str) -> Option<i64> {
+    let parts = [part.clone() for part in (std.path.file_name(path) ?? "").split("-")]
+    if parts.len() < 3 || parts[0] != ".trashed" { return .None }
+    let over = (try std.num.parse_i64(parts[1])).ok()?
+    .Some((over - 30 * 86_400) * 1_000_000_000)
+}
+
+/// Learns the person's taste. What is in the system's trash went, whoever put it there, and what was in `folders`
+/// at that time and still is stayed. Lessons are kept when the trash is emptied, but not when a photo comes back.
+pub fn learn(folders: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience, Catalog }
+fails { std.sys.IoError, Problem, spleen.vision.BadWeights, Stopped } {
+    let place = lessons()?
+    std.sys.Fs.make_dir_all(place)?
+    let all = looks(place)
+    let present: Map<str, spleen.suggest.Seen> = Map.new<str, spleen.suggest.Seen>()
+    let rescued: Set<str> = Set.new<str>()
+    let before: Map<str, spleen.suggest.Facts> = Map.new<str, spleen.suggest.Facts>()
+    for folder in folders {
+        let (root, state) = places(folder)?
+        let turned_down = spleen.drops.load(state)?
+        let known = remembered(state)?
+        for path in known.keys() {
+            let .Some(seen) = known.get_cloned(path) else { continue }
+            let .Some(facts) = seen.facts else { continue }
+            before.insert(mark(seen), facts.clone())
+            if turned_down.has_photo(path, facts.sha) { let _ = rescued.insert(facts.sha.clone()) }
+            if (try std.sys.Fs.lstat(std.path.join(root, path))).ok() is .Some(st) && seen.stamp().is(st) { present.insert(std.path.join(root, path), seen) }
+        }
+    }
+    let earlier = remembered(place)?
+    let gone: Vec<spleen.suggest.Seen> = []
+    let fresh: Vec<u64> = []
+    for full in Catalog.trashed() {
+        if !has_extension(full, READABLE) { continue }
+        let path = full[1..full.len()].clone()
+        let .Some(st) = (try std.sys.Fs.lstat(full)).ok() else { continue }
+        let seen = at(path, st)
+        seen.facts = match earlier.get_cloned(path) {
+            .Some(one) if one.stamp() == seen.stamp() && one.facts is .Some(_) => one.facts,
+            _ => before.get_cloned(mark(seen)),
+        }
+        if match seen.facts { .Some { value } => lacks_look(all, path, value), .None => true } { fresh.push(gone.len()) }
+        gone.push(move seen)
+    }
+    if !fresh.is_empty() {
+        for (i, facts) in move read_all("/", place, model_file("")?, gone, fresh, place)? { gone[i].facts = facts }
+        all = looks(place)
+    }
+    let here: Set<str> = Set.new<str>()
+    for path in present.keys() { if present.get_cloned(path) is .Some(seen) && seen.facts is .Some(facts) { let _ = here.insert(facts.sha.clone()) } }
+    let listed: Set<str> = Set.new<str>()
+    for seen in gone { let _ = listed.insert(seen.path.clone()) }
+    for path in earlier.keys() { if !listed.contains(path) && earlier.get_cloned(path) is .Some(one) { gone.push(one) } }
+
+    let text = std.bytes.Bytes.new()
+    let out: Vec<spleen.learn.Lesson> = []
+    let last: i64 = 0
+    let taken: Set<str> = Set.new<str>()
+    let prints = [facts.print for seen in present.values() if seen.facts is .Some(facts)]
+    for seen in gone {
+        let .Some(facts) = seen.facts else { continue }
+        // Back from the trash, or one of several identical files.
+        if here.contains(facts.sha) { continue }
+        text.push_str(line_for(seen))
+        last = std.num.max<i64>(last, trashed_at(seen.path) ?? 0)
+        // It went because there is a better one, not for what it shows.
+        if prints.any({ print => spleen.suggest.is_same_picture(facts.print, print) }) { continue }
+        if taken.insert(facts.sha.clone()) { out.push(spleen.learn.Lesson { sha: facts.sha.clone(), went: true }) }
+    }
+    std.sys.Fs.write_atomic(memory_file(place), text.view_of())?
+    for seen in present.values() {
+        let .Some(facts) = seen.facts else { continue }
+        // Nobody has decided about photos that are newer than the last time something went.
+        if seen.modified_ns >= last || !taken.insert(facts.sha.clone()) { continue }
+        out.push(spleen.learn.Lesson { sha: facts.sha.clone(), went: false, weight: if rescued.contains(facts.sha) { 3.0 } else { 1.0 } })
+    }
+    match spleen.learn.learn(out, all) {
+        .Some { value } => std.sys.Fs.write_atomic(taste_file(place), std.json.encode(value))?,
+        .None => if std.sys.Fs.exists(taste_file(place))? { std.sys.Fs.remove(taste_file(place))? },
+    }
+}
+
+/// How sure Spleen has to be that a person would delete a photo, before it says so.
+const HABIT: f32 = 0.7
+
+/// Those of `photos` that the person would delete as well, as `spleen.suggest.Wishes` has them, and how many deleted photos taught that.
+pub fn habits(photos: Vec<spleen.suggest.Seen>) -> (Map<str, f32>, u64) needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    let place = lessons()?
+    let out: Map<str, f32> = Map.new<str, f32>()
+    let text = (try std.sys.Fs.read_text(taste_file(place))).ok() ?? ""
+    let read: Option<spleen.learn.Taste> = try std.json.decode<spleen.learn.Taste>(text)
+    let .Some(taste) = read else { return (out, 0) }
+    if taste.weights.len() != spleen.learn.LOOK { return (out, 0) }
+    let all = looks(place)
+    for seen in photos {
+        if seen.facts is .Some(facts) && taste.score(all, facts.sha) is .Some(share) && share >= HABIT { out.insert(facts.sha.clone(), share) }
+    }
+    (out, taste.went)
+}
+
+/// Forgets everything that `learn` and the scans for it kept.
+pub fn forget() needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+    let place = lessons()?
+    for file in [looks_file(place), memory_file(place), taste_file(place)] { if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? } }
+}
+
 /// Reads all photos of the library in `folder` that are new or have changed. `top` is as for `libraries`, and
-/// `beside` as for `model_file`.
-pub fn run(folder: str, top: str = "", beside: str = "", words: spleen.window.Words = spleen.window.Words {}, device: Device = .Computer) -> Report needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience, Catalog }
+/// `beside` as for `model_file`. For someone who wants Spleen to learn, it also keeps the photos' looks.
+pub fn run(folder: str, top: str = "", beside: str = "", words: spleen.window.Words = spleen.window.Words {}, device: Device = .Computer, learns: bool = false) -> Report needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience, Catalog }
 fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights, Stopped } {
     let (root, state) = places(folder)?
     // On a phone nothing is moved.
@@ -264,6 +414,8 @@ fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights
     let names = find(root, device)
     let photos: Vec<spleen.suggest.Seen> = []
     let fresh: Vec<u64> = []
+    let place = if learns { lessons()? } else { "" }
+    let its_looks = if learns { looks(place) } else { spleen.learn.Looks.from_bytes([]) }
     for path in names.photos {
         let .Some(st) = (try std.sys.Fs.lstat(std.path.join(root, path))).ok() else {
             names.unreachable += 1
@@ -272,13 +424,13 @@ fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights
         let seen = at(path, st)
         match known.get_cloned(path) {
             // Files that could not be read get another chance: the disk may have had a bad moment.
-            .Some(before) if before.facts is .Some(_) && before.stamp() == seen.stamp() => seen.facts = before.facts,
+            .Some(before) if before.facts is .Some(facts) && before.stamp() == seen.stamp() && !(learns && lacks_look(its_looks, path, facts)) => seen.facts = before.facts,
             _ => fresh.push(photos.len()),
         }
         photos.push(move seen)
     }
     if !fresh.is_empty() {
-        for (i, facts) in move read_all(root, state, model_file(beside)?, photos, fresh)? { photos[i].facts = facts }
+        for (i, facts) in move read_all(root, state, model_file(beside)?, photos, fresh, place)? { photos[i].facts = facts }
     }
     let text = std.bytes.Bytes.new()
     let present: Set<str> = Set.new<str>()
@@ -308,19 +460,24 @@ fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights
 priv fn work_through(
     root: str,
     memory: std.os.Fd,
+    looks: Option<std.os.Fd>,
     photos: Vec<spleen.suggest.Seen>,
     fresh: Vec<u64>,
     model: spleen.vision.Model,
     next: std.sync.Atomic<u64>,
-) -> Vec<(u64, Option<spleen.suggest.Facts>)> needs { std.sys.Fs, std.sys.Stdio, Patience } fails { std.sys.IoError } {
+) -> Vec<(u64, Option<spleen.suggest.Facts>)> needs { std.sys.Fs, std.sys.Stdio, Patience, Catalog } fails { std.sys.IoError } {
     let work = spleen.vision.Workspace.new()
     let out: Vec<(u64, Option<spleen.suggest.Facts>)> = []
     loop {
         let turn = next.fetch_add(1, .Relaxed)
         if turn >= fresh.len() || Patience.is_over() { return out }
+        Patience.reached(turn, fresh.len())
         let i = fresh[turn]
         let seen = photos[i].clone()
-        seen.facts = facts_of(root, seen.path, model, mut work)
+        if facts_of(root, seen.path, model, mut work) is .Some((facts, look)) {
+            if looks is .Some(file) && !look.is_empty() { std.sys.Fs.write_all(file, spleen.learn.record(facts.sha, look))? }
+            seen.facts = .Some(facts)
+        } else { seen.facts = .None }
         std.sys.Fs.write_all(memory, line_for(seen))?
         out.push((i, move seen.facts))
         if (turn + 1) % 100 == 0 { std.sys.Stdio.eprintln("${turn + 1} of ${fresh.len()} photos") }
@@ -328,19 +485,21 @@ priv fn work_through(
 }
 
 /// The facts of `photos` at the places in `fresh`. Each result is written down at once, so
-/// that an interrupted scan can go on where it stopped.
-priv fn read_all(root: str, state: str, model_path: str, photos: Vec<spleen.suggest.Seen>, fresh: Vec<u64>) -> Vec<(u64, Option<spleen.suggest.Facts>)>
-needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, Patience } fails { std.sys.IoError, spleen.vision.BadWeights, Stopped } {
+/// that an interrupted scan can go on where it stopped. Looks go to `place`, if it is not empty.
+priv fn read_all(root: str, state: str, model_path: str, photos: Vec<spleen.suggest.Seen>, fresh: Vec<u64>, place: str) -> Vec<(u64, Option<spleen.suggest.Facts>)>
+needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, Patience, Catalog } fails { std.sys.IoError, spleen.vision.BadWeights, Stopped } {
     let weights = std.sys.Fs.read(model_path)?
     let model = spleen.vision.Model.from_bytes(weights, spleen.matrix.fastest())?
     let memory = std.sys.Fs.open(memory_file(state), .Append)?
     defer std.sys.Fs.close_quiet(move memory)
+    let looks: Option<std.os.Fd> = if place.is_empty() { .None } else { .Some(open_looks(place)?) }
+    defer match move looks { .Some { value } => std.sys.Fs.close_quiet(move value), .None => () }
     let workers = std.num.min<u64>(MOST_WORKERS, std.tasks.Tasks.width())
     let next = std.sync.Atomic.new<u64>(0)
     let found: Vec<(u64, Option<spleen.suggest.Facts>)> = []
     let failure: Option<std.sys.IoError> = .None
     scope {
-        let running = [fork { work_through(root, memory, photos, fresh, model, next)? } for _ in 0..workers]
+        let running = [fork { work_through(root, memory, looks, photos, fresh, model, next)? } for _ in 0..workers]
         for task in move running {
             match task.join() {
                 .Ok(part) => for one in move part { found.push(one) },

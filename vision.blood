@@ -251,6 +251,14 @@ priv fn attend(l: Layer, mut w: Workspace, tokens: u64, numbers: spleen.matrix.N
     }
 }
 
+/// The look of the picture that was judged last, for `spleen.learn`.
+pub fn Workspace.look(w: Workspace) -> Vec<u8> {
+    [{
+        let steps = (w.normed[i] * spleen.learn.FINE).round().clamp(-127.0f32, 127.0f32).to_i32()
+        (if steps < 0 { steps + 256 } else { steps }).to_u8()
+    } for i in 0..WIDTH]
+}
+
 /// What the picture looks like.
 pub fn Model.judge(m: Model, picture: Patches, mut w: Workspace) -> Shares
 requires picture.across <= GRID && picture.down <= GRID && picture.values.len() == picture.across * picture.down * DEPTH {

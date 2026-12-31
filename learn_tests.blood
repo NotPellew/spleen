@@ -1,0 +1,47 @@
+namespace spleen.learn
+
+/// Pictures with random looks. Those of the first kind have one value a bit higher, among all the noise.
+fn made_up(first: u64, count: u64, higher: f32, seed: u64) -> (Vec<u8>, Vec<str>) {
+    let bytes: Vec<u8> = []
+    let names: Vec<str> = []
+    let state = seed
+    for n in first..first + count {
+        let sha = "$n"
+        while sha.len() < 64 { sha = "0$sha" }
+        let look: Vec<u8> = []
+        for i in 0..LOOK {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let noise = ((state >> 40) % 33).to_i32() - 16 + (if i == 77 { (higher * FINE).to_i32() } else { 0 })
+            look.push((if noise < 0 { noise + 256 } else { noise }).to_u8())
+        }
+        bytes.append_move(record(sha, look))
+        names.push(sha)
+    }
+    (bytes, names)
+}
+
+test "a taste finds the kind of photo that somebody deletes, also among photos it never saw" {
+    let (bytes, bad) = made_up(0, 300, 5.0, 1)
+    let (more, good) = made_up(1000, 900, 0.0, 2)
+    bytes.append_move(more)
+    // Cut short by a crash.
+    bytes.push(7)
+    let looks = Looks.from_bytes(bytes)
+    let lessons = [Lesson { sha: name.clone(), went: true } for name in bad[0..200]]
+    for name in good[0..600] { lessons.push(Lesson { sha: name.clone(), went: false }) }
+    let .Some(taste) = learn(lessons, looks) else { assert false; return }
+    assert taste.went == 200
+    let found: u64 = 0
+    let wrong: u64 = 0
+    for name in bad[200..300] { if (taste.score(looks, name) ?? 0.0) >= 0.7 { found += 1 } }
+    for name in good[600..900] { if (taste.score(looks, name) ?? 0.0) >= 0.7 { wrong += 1 } }
+    assert found >= 60 && wrong <= 3
+    assert taste.score(looks, "unknown") is .None
+}
+
+test "a handful of deleted photos teaches nothing yet" {
+    let (bytes, names) = made_up(0, 200, 0.0, 3)
+    let looks = Looks.from_bytes(bytes)
+    assert learn([Lesson { sha: names[i].clone(), went: i < LEAST - 1 } for i in 0..200u64], looks) is .None
+    assert learn([Lesson { sha: names[i].clone(), went: i < LEAST } for i in 0..200u64], looks) is .Some(_)
+}
