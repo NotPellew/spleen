@@ -47,6 +47,8 @@ pub enum Size {
 pub struct Wish {
     folder: str
     path: str
+    /// Tells the photo from another one that was at this path before.
+    version: str
     size: Size
 }
 

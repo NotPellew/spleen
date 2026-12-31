@@ -122,7 +122,8 @@ public final class Main extends Activity {
                 JSONObject order = new JSONObject(json);
                 JSONArray list = order.getJSONArray("photos");
                 List<Uri> photos = new ArrayList<>();
-                for (int i = 0; i < list.length(); i++) photos.add(Photos.uri(list.getString(i)));
+                String version = Photos.version(this);
+                for (int i = 0; i < list.length(); i++) photos.add(Photos.uri(version, list.getString(i)));
                 PendingIntent question = photos.isEmpty() ? null : MediaStore.createTrashRequest(getContentResolver(), photos, !order.getBoolean("is_undo"));
                 runOnUiThread(() -> {
                     asked = order;

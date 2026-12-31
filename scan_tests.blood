@@ -46,7 +46,7 @@ test "on a phone all albums count, wherever they are, but not what apps keep out
 
 /// 24 photos in the trash since 11 January 1970.
 layer Emptied: Catalog {
-    fn photos() -> Option<Vec<str>> { .None }
+    fn photos() -> Option<Vec<str>> { .Some(["/phone/elsewhere/gone 9.jpg"]) }
     fn trashed() -> Vec<str> { ["/phone/DCIM/.trashed-3456000-gone $n.jpg" for n in 0..24u64] }
     fn read(_path: str) -> Option<Vec<u8>> { .None }
 }
@@ -97,6 +97,14 @@ test "what is in the trash teaches Spleen, but not a copy, nor what came back, a
         let (found, count) = habits(unchanged("/phone")?)?
         assert count == 22
         assert found.contains(sha_of("new 7")) && !found.contains(sha_of("stays 5"))
+        // One comes back to a folder that no scan has seen yet, and another one is gone for good.
+        std.sys.Fs.make_dir_all("/phone/elsewhere")?
+        std.sys.Fs.rename("/phone/DCIM/.trashed-3456000-gone 9.jpg", "/phone/elsewhere/gone 9.jpg")?
+        std.sys.Fs.remove("/phone/DCIM/.trashed-3456000-gone 8.jpg")?
+        learn(["/phone"])?
+        assert habits(unchanged("/phone")?)?.1 == 21
+        // Anybody can give a file such a name.
+        for name in ["/a/.trashed-9999999999-a.jpg", "/a/.trashed--9223372036854775808-a.jpg", "/a/.trashed-x-a.jpg"] { assert trashed_at(name) is .None }
         forget()?
         assert habits(unchanged("/phone")?)?.1 == 0
     }

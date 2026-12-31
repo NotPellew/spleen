@@ -44,6 +44,10 @@ test "what the person decided outlives the next look, and older refusals stay hi
     assert m.approved() == 2
 
     assert ordered(mut m)? == ["shot 1", "receipt"]
+    // Android is asked about these by now.
+    let asked = m.requests.len()
+    for msg in [Msg.Flip(0), .All { group: .Sure(.Screenshot), stays: true }, .Delete, .Undo] { tap(mut m, msg) }
+    assert m.requests.len() == asked && names(m) == ["shot 1", "shot 2 stays", "receipt"]
     m.report(Report { is_undo: false, done: 1, changed: 1 })
     assert m.status() == "1 photo is in the trash. Android deletes it for good after 30 days. 1 photo stayed because it changed meanwhile."
 
@@ -120,8 +124,14 @@ test "everything is chosen from the start, also in other apps' folders, except w
     m.update(news.clone())
     assert names(m) == ["Android/media/chat/b.jpg", "receipt", "Android/media/chat/a.jpg stays"]
     tap(mut m, .All { group: .Doubtful, stays: false })
-    m.update(news)
+    m.update(news.clone())
     assert names(m) == ["Android/media/chat/b.jpg", "receipt", "Android/media/chat/a.jpg"]
+    // Another photo at the same path is not what the person chose, and looks different.
+    let before = m.wishes()
+    news.found[0].suggestion.file.inode = 2
+    m.update(news)
+    assert names(m) == ["Android/media/chat/b.jpg", "receipt", "Android/media/chat/a.jpg stays"]
+    assert m.wishes()[2] != before[2]
 }
 
 test "every photo in a group of copies can go, but the best one only if the person chose it" {
@@ -138,6 +148,13 @@ test "every photo in a group of copies can go, but the best one only if the pers
     m.update(news)
     assert names(m) == ["shot", "b stays", "a 1", "a 2", "d", "c 1"]
     assert ordered(mut m)? == ["shot", "a 1", "a 2", "d", "c 1"]
+    m.report(Report { is_undo: false })
+
+    // "b" is gone. Its copies were to go because of it, so they stay now, unless there is another better one.
+    let rest = seen(["shot"], "")
+    for path in ["a 1", "a 2"] { rest.all.push(spleen.suggest.Sorted { file: suggested(path, .Copy).file.clone(), sort: .Other }) }
+    m.update(rest)
+    assert names(m) == ["shot", "a 1 stays", "a 2 stays"]
 }
 
 /// One finger that goes from `from` to `to` within a tenth of a second.

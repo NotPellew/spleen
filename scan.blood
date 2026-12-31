@@ -294,10 +294,12 @@ priv fn lacks_look(all: spleen.learn.Looks, path: str, facts: spleen.suggest.Fac
 priv fn mark(seen: spleen.suggest.Seen) -> str { "${seen.inode} ${seen.bytes} ${seen.modified_ns}" }
 
 /// When Android put the file with this name in the trash, in nanoseconds. The name says when the 30 days are over.
-priv fn trashed_at(path: str) -> Option<i64> {
+fn trashed_at(path: str) -> Option<i64> {
     let parts = [part.clone() for part in (std.path.file_name(path) ?? "").split("-")]
     if parts.len() < 3 || parts[0] != ".trashed" { return .None }
     let over = (try std.num.parse_i64(parts[1])).ok()?
+    // Anybody can give a file such a name. Nanoseconds end in the year 2262.
+    if over < 0 || over > 9_000_000_000 { return .None }
     .Some((over - 30 * 86_400) * 1_000_000_000)
 }
 
@@ -346,7 +348,13 @@ fails { std.sys.IoError, Problem, spleen.vision.BadWeights, Stopped } {
     for path in present.keys() { if present.get_cloned(path) is .Some(seen) && seen.facts is .Some(facts) { let _ = here.insert(facts.sha.clone()) } }
     let listed: Set<str> = Set.new<str>()
     for seen in gone { let _ = listed.insert(seen.path.clone()) }
-    for path in earlier.keys() { if !listed.contains(path) && earlier.get_cloned(path) is .Some(one) { gone.push(one) } }
+    let away = [one for path in earlier.keys() if !listed.contains(path) && earlier.get_cloned(path) is .Some(one)]
+    if !away.is_empty() {
+        // Back somewhere on the phone, also if no scan has seen it there yet. Otherwise the trash was emptied.
+        let back: Set<str> = Set.new<str>()
+        for full in Catalog.photos() ?? [] { if (try std.sys.Fs.lstat(full)).ok() is .Some(st) { let _ = back.insert(mark(at(full, st))) } }
+        for one in move away { if !back.contains(mark(one)) { gone.push(one) } }
+    }
 
     let text = std.bytes.Bytes.new()
     let out: Vec<spleen.learn.Lesson> = []
@@ -355,9 +363,11 @@ fails { std.sys.IoError, Problem, spleen.vision.BadWeights, Stopped } {
     let prints = [facts.print for seen in present.values() if seen.facts is .Some(facts)]
     for seen in gone {
         let .Some(facts) = seen.facts else { continue }
+        // What is in the trash is remembered in any case, so that nobody has to read it again.
+        let is_back = here.contains(facts.sha)
+        if !is_back || listed.contains(seen.path) { text.push_str(line_for(seen)) }
         // Back from the trash, or one of several identical files.
-        if here.contains(facts.sha) { continue }
-        text.push_str(line_for(seen))
+        if is_back { continue }
         last = std.num.max<i64>(last, trashed_at(seen.path) ?? 0)
         // It went because there is a better one, not for what it shows.
         if prints.any({ print => spleen.suggest.is_same_picture(facts.print, print) }) { continue }

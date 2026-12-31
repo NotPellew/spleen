@@ -17,25 +17,35 @@ static jmethodID told, asked;
 static atomic_int over;
 static _Atomic uint64_t progress;
 
+// Nothing but this may be asked of Java after something went wrong there. Says whether it did.
+static int failed(JNIEnv *env) {
+    if (!(*env)->ExceptionCheck(env)) return 0;
+    (*env)->ExceptionDescribe(env);
+    (*env)->ExceptionClear(env);
+    return 1;
+}
+
 // Hands a message to Engine.told. Only threads that Java started may call this.
 void spleen_tell(uint32_t code, const uint8_t *data, size_t length) {
     JNIEnv *env = NULL;
     if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) return;
     jbyteArray bytes = (*env)->NewByteArray(env, (jsize)length);
-    if (!bytes) return;
+    if (failed(env)) return;
     (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)length, (const jbyte *)data);
     (*env)->CallStaticVoidMethod(env, engine, told, (jint)code, bytes);
+    failed(env);
     (*env)->DeleteLocalRef(env, bytes);
 }
 
 // Asks Engine.asked something. Returns the length of the answer in out, or -1 if there is none.
 static int64_t ask(JNIEnv *env, uint32_t question, const uint8_t *about, size_t length, uint8_t *out, size_t room) {
     jbyteArray bytes = (*env)->NewByteArray(env, (jsize)length);
-    if (!bytes) return -1;
+    if (failed(env)) return -1;
     (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)length, (const jbyte *)about);
     jbyteArray answer = (*env)->CallStaticObjectMethod(env, engine, asked, (jint)question, bytes);
+    int has_failed = failed(env);
     (*env)->DeleteLocalRef(env, bytes);
-    if (!answer) return -1;
+    if (has_failed || !answer) return -1;
     size_t size = (size_t)(*env)->GetArrayLength(env, answer);
     if (size <= room) (*env)->GetByteArrayRegion(env, answer, 0, (jsize)size, (jbyte *)out);
     (*env)->DeleteLocalRef(env, answer);

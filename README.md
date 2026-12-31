@@ -43,7 +43,7 @@ In a test with the author's own photos, it found 321 of 403 deleted photos that 
 ## Your photos are safe
 
 - **Nothing is deleted unless you press Delete, and delete means the trash.** You are asked once more, with the number of photos. Then they are in the trash of your system, where you can get them back until it is emptied. Some systems do that by themselves after a while, Android after 30 days. Spleen never deletes for good.
-- **A copy goes only while its better version is still there**, unless you chose that one as well. A photo that changed since Spleen looked at it stays. Whatever stays, Spleen says how many and why.
+- **What is marked as a copy goes only while its better version is still there**, unless you chose that one as well. Screenshots, papers and photos like those you usually delete are marked with all their copies, because they are clutter themselves. A photo that changed since Spleen looked at it stays. Whatever stays, Spleen says how many and why.
 - **Nothing is uploaded.** There is no account. The image model has 16 MB and runs on your device.
 - **Nothing is overwritten.** On a computer, each photo moves to `Clutter` in a single step that fails if something has the name already. Where a disk can't promise that, Spleen refuses to move anything. On a phone, Spleen moves nothing itself.
 - **Crashes are planned for.** The tests kill Spleen at 60 random moments while it moves and deletes on a computer, and [a model of every step](PLAN.md) is checked for all possible orders of events.

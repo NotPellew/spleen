@@ -3,9 +3,9 @@ namespace spleen.phone
 
 /// What went wrong. It travels through Java and C as its place in `TROUBLES`, which both use as well.
 @derive(Copy, Eq, Show)
-pub enum Trouble { Broken, NoSpace, NoFile, PhotoGone, NoFolder, NotInstalled }
+pub enum Trouble { Broken, NoSpace, NoFile, NoFolder, NotInstalled }
 
-pub const TROUBLES: [Trouble; 6] = [.Broken, .NoSpace, .NoFile, .PhotoGone, .NoFolder, .NotInstalled]
+pub const TROUBLES: [Trouble; 5] = [.Broken, .NoSpace, .NoFile, .NoFolder, .NotInstalled]
 
 /// How a deletion or an undo went.
 @derive(Copy, Eq, Show)
@@ -33,7 +33,6 @@ pub fn Words.trouble(w: Words, t: Trouble) -> str {
         .Broken => w.say("Something went wrong inside Spleen. Close it and open it again.", "In Spleen ist etwas schiefgegangen. Schließ es und öffne es noch mal."),
         .NoSpace => w.say("There is not enough free space on your phone.", "Auf deinem Handy ist nicht genug Platz frei."),
         .NoFile => w.say("Your phone could not read or save a file. Try again.", "Dein Handy konnte eine Datei nicht lesen oder speichern. Versuch es noch mal."),
-        .PhotoGone => w.say("A photo is not where it was. Look again.", "Ein Foto ist nicht mehr da, wo es war. Schau noch mal nach."),
         .NoFolder => w.say("There is no folder for Spleen to look at.", "Diesen Ordner gibt es nicht mehr."),
         .NotInstalled => w.say("Spleen is not installed properly. Install it again.", "Spleen ist nicht richtig installiert. Installier es noch mal."),
     }

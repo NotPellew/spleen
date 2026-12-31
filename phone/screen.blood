@@ -72,6 +72,16 @@ pub struct Offer {
 }
 
 @derive(Copy)
+priv struct Decided {
+    stays: bool
+    /// Whether the photo was a copy then, with a better version that stays.
+    is_copy: bool
+}
+
+/// The very file that a decision is about. Another one at the same path needs its own.
+priv fn identity(file: spleen.moves.Stamp) -> str { "${file.inode} ${file.bytes} ${file.modified_ns} ${file.path}" }
+
+@derive(Copy)
 priv enum What {
     Title
     /// The switches.
@@ -164,8 +174,8 @@ pub struct Model {
     /// How many of `offers` are in the list, and which sorts of the rest are unfolded.
     priv shown: u64 = 0
     priv unfolded: Vec<spleen.suggest.Sort> = []
-    /// What the person decided since the app started, by path.
-    decided: Map<str, bool> = Map.new<str, bool>()
+    /// What the person decided since the app started, by `identity`.
+    priv decided: Map<str, Decided> = Map.new<str, Decided>()
     undo: Option<u64> = .None
     /// The large view, if it is open.
     open: Option<Viewer> = .None
@@ -387,7 +397,7 @@ priv fn Model.choose(mut m: Model, folder: str) {
         m.offers = []
         m.shown = 0
         m.unfolded = []
-        m.decided = Map.new<str, bool>()
+        m.decided = Map.new<str, Decided>()
         m.undo = .None
     }
     if !m.scanning || is_new {
@@ -400,6 +410,13 @@ priv fn Model.choose(mut m: Model, folder: str) {
 
 /// The scan of `folder` has `photos` to look at. That is known long before the first look at them.
 pub fn Model.counted(mut m: Model, folder: str, photos: u64) { if folder == m.folder && m.scanning { m.photos = photos } }
+
+/// Whether the person let `file` stay, if they decided about it. A copy that may go because of its better version may not
+/// go without one.
+priv fn Model.decision(m: Model, file: spleen.moves.Stamp, is_copy: bool) -> Option<bool> {
+    let d = m.decided.get_cloned(identity(file))?
+    if !d.stays && d.is_copy && !is_copy { .None } else { .Some(d.stays) }
+}
 
 /// Takes in a fresh look at a folder. It may come late, when another folder is chosen already.
 pub fn Model.update(mut m: Model, move news: Looked) {
@@ -426,7 +443,7 @@ pub fn Model.update(mut m: Model, move news: Looked) {
         for f in news.found {
             if (if f.suggestion.doubtful { Group.Doubtful } else { Group.Sure(f.suggestion.kind) }) != group { continue }
             let file = f.suggestion.file.clone()
-            let decision = m.decided.get_cloned(file.path)
+            let decision = m.decision(file, f.suggestion.better is .Some(_))
             // What was turned down before the app started does not come back as a suggestion.
             if decision is .None && f.dropped { continue }
             let offer = Offer { file, group, suggestion: .Some(f.suggestion.clone()), stays: decision ?? f.suggestion.doubtful }
@@ -436,7 +453,7 @@ pub fn Model.update(mut m: Model, move news: Looked) {
             }
             let place = places.get_cloned(better.file.path) ?? groups.len()
             if place == groups.len() {
-                groups.push([Offer { file: better.file.clone(), group, suggestion: .None, stays: m.decided.get_cloned(better.file.path) ?? true }])
+                groups.push([Offer { file: better.file.clone(), group, suggestion: .None, stays: m.decision(better.file, false) ?? true }])
                 places.insert(better.file.path.clone(), place)
             }
             groups[place].push(move offer)
@@ -447,7 +464,7 @@ pub fn Model.update(mut m: Model, move news: Looked) {
     for o in offers { let _ = offered.insert(o.file.path.clone()) }
     for one in news.all {
         if offered.contains(one.file.path) { continue }
-        offers.push(Offer { file: one.file.clone(), group: .Rest(one.sort), suggestion: .None, stays: m.decided.get_cloned(one.file.path) ?? true })
+        offers.push(Offer { file: one.file.clone(), group: .Rest(one.sort), suggestion: .None, stays: m.decision(one.file, false) ?? true })
     }
     m.sort_out(offers)
     if m.open is .Some(view) {
@@ -490,7 +507,8 @@ priv fn Model.decide(mut m: Model, members: Vec<u64>, stays: bool) {
     let changed: Vec<spleen.suggest.Suggestion> = []
     for i in members {
         m.offers[i].stays = stays
-        m.decided.insert(m.offers[i].file.path.clone(), stays)
+        let is_copy = m.offers[i].suggestion is .Some(s) && s.better is .Some(_)
+        m.decided.insert(identity(m.offers[i].file), Decided { stays, is_copy })
         if m.offers[i].suggestion is .Some(suggestion) { changed.push(suggestion.clone()) }
     }
     m.said = .Nothing
@@ -566,7 +584,7 @@ priv fn Model.name_of(m: Model, group: Group) -> str {
     match group { .Sure { kind } => m.words.kind(kind), .Doubtful => m.words.doubtful(), .Rest { sort } => m.words.sort(sort) }
 }
 
-priv fn Model.wish(m: Model, offer: u64, size: Size) -> Wish { Wish { folder: m.folder.clone(), path: m.offers[offer].file.path.clone(), size } }
+priv fn Model.wish(m: Model, offer: u64, size: Size) -> Wish { Wish { folder: m.folder.clone(), path: m.offers[offer].file.path.clone(), version: identity(m.offers[offer].file), size } }
 
 /// The pictures that the screen needs now.
 pub fn Model.wishes(m: Model) -> Vec<Wish> {
@@ -1088,6 +1106,8 @@ impl ui.App<Msg> for Model {
 
     fn on(mut m: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         match msg {
+            // What Android is asked about is settled by then.
+            .Flip { .. } | .All { .. } | .Delete | .Undo if m.busy => (),
             .Flip { offer } => m.decide([offer], !m.offers[offer].stays),
             // "Mark all" means the suggestions, so the best version of a group of copies stays.
             .All { group, stays } => m.decide([i for i in 0..m.offers.len() if m.offers[i].group == group && (stays || m.offers[i].suggestion is .Some(_))], stays),

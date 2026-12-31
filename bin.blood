@@ -35,13 +35,15 @@ priv fn stands(root: str, b: spleen.moves.Better, mut read: Map<str, bool>) -> b
     answer
 }
 
+/// Whether the system's list has the photo with this number at `path` now.
+priv fn leads_to(photo: str, path: str) -> bool needs { spleen.system.Names } { spleen.system.Names.find(photo) is .At(there) && there == path }
+
 /// Chooses those of `choices` that are still what the person saw. `root` is the real path of the folder that they are
 /// relative to. A copy goes only if its better version stays, or if the person chose that one as well.
 pub fn pick(root: str, choices: Vec<Choice>) -> Picked needs { std.sys.Fs, spleen.system.Names } {
     let out = Picked { photos: [] }
     let chosen: Set<str> = Set.new<str>()
     for c in choices { let _ = chosen.insert(c.file.path.clone()) }
-    let read: Map<str, bool> = Map.new<str, bool>()
     let listed: Vec<(u64, str)> = []
     for i in 0..choices.len() {
         let c = choices[i]
@@ -49,20 +51,22 @@ pub fn pick(root: str, choices: Vec<Choice>) -> Picked needs { std.sys.Fs, splee
             out.changed += 1
             continue
         }
-        if c.better is .Some(b) && !chosen.contains(b.file.path) && !stands(root, b, mut read) {
-            out.lonely += 1
-            continue
-        }
         let path = std.path.join(root, c.file.path)
         // The number has to lead back, because the system's list can be behind.
-        if spleen.system.Names.number(path) is .Some(photo) && spleen.system.Names.find(photo) is .At(there) && there == path { listed.push((i, photo)) } else { out.unlisted += 1 }
+        if spleen.system.Names.number(path) is .Some(photo) && leads_to(photo, path) { listed.push((i, photo)) } else { out.unlisted += 1 }
     }
-    // All that took a while, so the disk is asked again.
+    // All that took a while. So the better versions are read only now, and everything else is asked again.
+    let read: Map<str, bool> = Map.new<str, bool>()
     for (i, photo) in listed {
         let c = choices[i]
-        if c.better is .Some(b) && !chosen.contains(b.file.path) && !is_there(root, b.file) { out.lonely += 1 }
-        else if is_there(root, c.file) { out.photos.push(photo.clone()) }
-        else { out.changed += 1 }
+        let needs: Option<spleen.moves.Better> = if c.better is .Some(b) && !chosen.contains(b.file.path) { .Some(b.clone()) } else { .None }
+        let stood = if needs is .Some(b) { stands(root, b, mut read) } else { true }
+        let is_listed = leads_to(photo, std.path.join(root, c.file.path))
+        // Only the disk from here on, because it answers at once.
+        if !stood || needs is .Some(b) && !is_there(root, b.file) { out.lonely += 1 }
+        else if !is_there(root, c.file) { out.changed += 1 }
+        else if is_listed { out.photos.push(photo.clone()) }
+        else { out.unlisted += 1 }
     }
     move out
 }
@@ -87,11 +91,22 @@ priv fn Notes.photos(n: Notes, number: u64) -> Vec<str> needs { std.sys.Fs } {
     (try std.json.decode<Vec<str>>(text)).ok() ?? []
 }
 
-/// Writes down what the system is about to be asked for.
-pub fn Notes.add(n: Notes, photos: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Writes down what the system is about to be asked for, and returns the note's number.
+pub fn Notes.add(n: Notes, photos: Vec<str>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     let known = n.numbers()
+    let number = if known.is_empty() { 1 } else { known[known.len() - 1] + 1 }
     std.sys.Fs.make_dir_all(n.folder)?
-    std.sys.Fs.write_durable(n.path(if known.is_empty() { 1 } else { known[known.len() - 1] + 1 }), std.json.encode(photos), .Stable)?
+    std.sys.Fs.write_durable(n.path(number), std.json.encode(photos), .Stable)?
+    number
+}
+
+/// Once the system is done with the photos of this note, only those that are in the trash stay on it. If one of the
+/// others gets there later, somebody else put it there, and an undo in Spleen is not about it.
+pub fn Notes.settle(n: Notes, number: u64) needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
+    let photos = n.photos(number)
+    let rest = [photo.clone() for photo in photos if spleen.system.Names.find(photo) is .Trashed | .Unknown]
+    if rest.len() == photos.len() { return }
+    if rest.is_empty() { std.sys.Fs.remove(n.path(number))? } else { std.sys.Fs.write_durable(n.path(number), std.json.encode(rest), .Stable)? }
 }
 
 /// The newest note with a photo that is in the trash now, for an undo. Older ones without any are thrown away. The newest

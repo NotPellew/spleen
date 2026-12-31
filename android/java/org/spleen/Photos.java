@@ -30,7 +30,13 @@ final class Photos {
 
     private Photos() {}
 
-    static Uri uri(String number) { return ContentUris.withAppendedId(ALL, Long.parseLong(number.substring(0, number.indexOf('@')))); }
+    /** The photo with this number, if the number is from this {@code version} of the list. */
+    static Uri uri(String version, String number) {
+        if (!number.endsWith("@" + version)) throw new IllegalStateException("Android made its list anew");
+        return uri(number);
+    }
+
+    private static Uri uri(String number) { return ContentUris.withAppendedId(ALL, Long.parseLong(number.substring(0, number.indexOf('@')))); }
 
     /** The number of the photo at {@code file}, or null. A file that Android has not noticed yet is shown to it first. */
     static String number(Context app, File file) {
@@ -119,5 +125,5 @@ final class Photos {
     /** Whether the person chose some photos for Spleen. The answer about all photos is no then, because the manifest asks for both. */
     static boolean seesSome(Context app) { return app.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED; }
 
-    private static String version(Context app) { return MediaStore.getVersion(app, MediaStore.VOLUME_EXTERNAL_PRIMARY); }
+    static String version(Context app) { return MediaStore.getVersion(app, MediaStore.VOLUME_EXTERNAL_PRIMARY); }
 }
