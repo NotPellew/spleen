@@ -112,17 +112,16 @@ test "a new folder starts empty, and news about the one before no longer count" 
     assert names(m) == ["shot 1"]
 }
 
-test "photos that an app keeps for itself go only if the person says so" {
-    for (folder, inside) in [(spleen.scan.WHOLE, "Android/media/chat/a.jpg"), ("Android/media/chat", "a.jpg")] {
-        let m = Model { width: 400.0, height: 800.0, folder: folder.clone() }
-        let news = seen([inside.clone(), "Download/b.jpg"], "")
-        news.folder = folder.clone()
-        m.update(news.clone())
-        assert m.offers[0].stays
-        tap(mut m, .Flip(0))
-        m.update(news)
-        assert !m.offers[0].stays
-    }
+test "everything is chosen from the start, also in other apps' folders, except what is doubtful" {
+    let m = Model { width: 400.0, height: 800.0, folder: spleen.scan.WHOLE }
+    let news = seen(["Android/media/chat/a.jpg", "Android/media/chat/b.jpg", "receipt"], "")
+    news.folder = spleen.scan.WHOLE
+    news.found[0].suggestion.doubtful = true
+    m.update(news.clone())
+    assert names(m) == ["Android/media/chat/b.jpg", "receipt", "Android/media/chat/a.jpg stays"]
+    tap(mut m, .All { group: .Doubtful, stays: false })
+    m.update(news)
+    assert names(m) == ["Android/media/chat/b.jpg", "receipt", "Android/media/chat/a.jpg"]
 }
 
 test "every photo in a group of copies can go, but the best one only if the person chose it" {
@@ -131,8 +130,8 @@ test "every photo in a group of copies can go, but the best one only if the pers
     for (path, better) in [("a 1", "b"), ("c 1", "d"), ("a 2", "b")] { news.found.push(copy_of(path, better)) }
     m.update(news.clone())
     assert names(m) == ["shot", "b stays", "a 1", "a 2", "d stays", "c 1"]
-    tap(mut m, .All { kind: .Copy, stays: true })
-    tap(mut m, .All { kind: .Copy, stays: false })
+    tap(mut m, .All { group: .Sure(.Copy), stays: true })
+    tap(mut m, .All { group: .Sure(.Copy), stays: false })
     assert names(m) == ["shot", "b stays", "a 1", "a 2", "d stays", "c 1"]
 
     tap(mut m, .Flip(4))

@@ -195,7 +195,7 @@ priv fn remembered(state: str) -> Map<str, spleen.suggest.Seen> needs { std.sys.
 }
 
 /// The number changes whenever the format or the meaning of the facts does.
-priv fn memory_file(state: str) -> str { std.path.join(state, "seen-2.jsonl") }
+priv fn memory_file(state: str) -> str { std.path.join(state, "seen-3.jsonl") }
 
 priv fn line_for(seen: spleen.suggest.Seen) -> str { "${std.json.encode(seen)}\n" }
 
@@ -208,13 +208,15 @@ needs { std.sys.Fs } {
         return .Some(spleen.suggest.Facts { sha, print: spleen.picture.Print { a: 0, b: 0, c: 0, d: 0 }, area: 0, camera: false, shares: spleen.vision.Shares {} })
     }
     let ready = (try spleen.picture.prepare(bytes)).ok()?
-    .Some(spleen.suggest.Facts {
-        sha
-        print: ready.print
-        area: ready.area
-        camera: ready.camera
-        shares: model.judge(ready.patches, mut work)
-    })
+    let shares = model.judge(ready.patches, mut work)
+    let closer: Option<f32> = .None
+    if spleen.suggest.needs_closer_look(ready.camera, shares) {
+        for part in (try spleen.picture.parts(bytes)).ok() ?? [] {
+            let its = model.judge(part, mut work)
+            closer = .Some(std.num.max<f32>(closer ?? 0.0, its.screenshot + its.paper))
+        }
+    }
+    .Some(spleen.suggest.Facts { sha, print: ready.print, area: ready.area, camera: ready.camera, shares, closer })
 }
 
 /// The image model's file. One in `beside`, the folder with the program, goes before the one in the person's own data

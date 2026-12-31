@@ -75,7 +75,7 @@ pub fn Words.folders(w: Words) -> str { w.say("Folders", "Ordner") }
 pub fn Words.plan(w: Words) -> str { w.say("Press Delete, and photos marked red go to your phone's trash. You can undo that for 30 days.", "Tipp auf Löschen, dann kommen rot markierte Fotos in den Papierkorb. Das kannst du 30 Tage lang rückgängig machen.") }
 pub fn Words.help(w: Words) -> str { w.say("Tap a photo to change that. The magnifying glass shows it large.", "Tipp auf ein Foto, um das zu ändern. Die Lupe zeigt es groß.") }
 /// If there are photos of `is_from_app`.
-pub fn Words.apps(w: Words) -> str { w.say("Photos in WhatsApp and similar apps stay unless you mark them, because they could be missing from your chats.", "Fotos aus WhatsApp und ähnlichen Apps bleiben, außer du markierst sie. Sie könnten sonst in deinen Chats fehlen.") }
+pub fn Words.apps(w: Words) -> str { w.say("Photos that you delete from WhatsApp or similar apps will probably be missing from your chats, too.", "Fotos, die du aus WhatsApp oder ähnlichen Apps löschst, fehlen wahrscheinlich auch in deinen Chats.") }
 pub fn Words.kind(w: Words, kind: spleen.moves.Kind) -> str {
     match kind {
         .Screenshot => w.say("Screenshots", "Screenshots"),
@@ -83,6 +83,8 @@ pub fn Words.kind(w: Words, kind: spleen.moves.Kind) -> str {
         .Copy => w.say("Copies", "Kopien"),
     }
 }
+pub fn Words.doubtful(w: Words) -> str { w.say("Not sure", "Unsicher") }
+pub fn Words.look_first(w: Words) -> str { w.say("They could be screenshots or real photos. They stay unless you mark them.", "Das können Screenshots oder echte Fotos sein. Sie bleiben, außer du markierst sie.") }
 pub fn Words.keep_all(w: Words) -> str { w.say("Keep all", "Alle behalten") }
 pub fn Words.mark_all(w: Words) -> str { w.say("Mark all", "Alle markieren") }
 pub fn Words.best_stays(w: Words) -> str { w.say("The best one stays, unless you tap it too.", "Das beste bleibt, außer du tippst es auch an.") }

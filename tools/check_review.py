@@ -107,7 +107,7 @@ def order_all(link: str, page: Page) -> subprocess.Popen[str]:
 
 def add_small_files(number: int) -> None:
     """Adds small files, which the memory of the last scan takes for screenshots."""
-    memory = max(state.glob("*/seen-2.jsonl"), key=lambda path: path.stat().st_mtime_ns)
+    memory = max(state.glob("*/seen-3.jsonl"), key=lambda path: path.stat().st_mtime_ns)
     line = next(entry for entry in map(json.loads, memory.read_text("utf-8").splitlines()) if "Screenshot" in entry["path"])
     (library / "many").mkdir()
     with memory.open("a", encoding="utf-8", newline="\n") as file:

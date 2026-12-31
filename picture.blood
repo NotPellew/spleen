@@ -85,10 +85,35 @@ pub fn prepare(file: [u8]) -> Prepared fails { image.Error } {
     }
 }
 
+/// A picture counts as narrow from this many times as long as wide.
+const NARROW: f64 = 1.5
+
+/// The two ends and the middle of a long, narrow photo, each in the shape of an ordinary one. None for other photos. The
+/// model has hardly seen narrow photos, only narrow screenshots, so it takes one for the other by the shape alone.
+pub fn parts(file: [u8]) -> Vec<spleen.vision.Patches> fails { image.Error } {
+    let .Some(header) = image.probe(without_leftovers(file), image.Caps { max_pixels: MAX_JPEG }) else { fail .Unsupported }
+    let (short, long) = (std.num.min<u32>(header.w, header.h).to_u64(), std.num.max<u32>(header.w, header.h).to_u64())
+    if short == 0 || long.to_f64() < short.to_f64() * NARROW { return [] }
+    // Large enough that a part still has a long side of `LONG_SIDE`, as in `prepare`.
+    let photo = open(file, LONG_SIDE * long * 3 / (short * 4))?
+    let (w, h) = (photo.source.w.to_u64(), photo.source.h.to_u64())
+    let is_tall = h > w
+    let across = std.num.min<u64>(w, h)
+    let length = std.num.min<u64>(at_least_one(across * 4 / 3), std.num.max<u64>(w, h))
+    let rest = std.num.max<u64>(w, h) - length
+    let out: Vec<spleen.vision.Patches> = []
+    for start in [0u64, rest / 2, rest] {
+        let part = if is_tall { cut(photo.source, 0, start, across, length) } else { cut(photo.source, start, 0, length, across) }
+        out.push(patches(small(part)?, photo.facts.turn))
+    }
+    move out
+}
+
 /// The middle `w` by `h` of `source`.
-priv fn middle(source: image.Image, w: u64, h: u64) -> image.Image {
-    let left = (source.w.to_u64() - w) / 2
-    let top = (source.h.to_u64() - h) / 2
+priv fn middle(source: image.Image, w: u64, h: u64) -> image.Image { cut(source, (source.w.to_u64() - w) / 2, (source.h.to_u64() - h) / 2, w, h) }
+
+/// The `w` by `h` of `source` that start at `left`, `top`.
+priv fn cut(source: image.Image, left: u64, top: u64, w: u64, h: u64) -> image.Image {
     let pixels: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
     pixels.resize_u8(w * h * 4, 0)
     for y in 0..h {

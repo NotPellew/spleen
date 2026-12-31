@@ -2,6 +2,8 @@
 namespace spleen.suggest
 
 const CONFIDENT: f32 = 0.6
+/// How much one part of a narrow picture has to look like a screenshot or paper, so that the whole surely is one.
+const SURE: f32 = 0.5
 /// Prints that differ in at most this many of 256 bits belong to the same picture.
 const SAME_PICTURE: u64 = 20
 const SCREENSHOT_NAMES: [str; 2] = ["screenshot", "bildschirmfoto"]
@@ -15,7 +17,12 @@ pub struct Facts {
     area: u64
     camera: bool
     shares: spleen.vision.Shares
+    /// For a narrow picture that looks like a screenshot: how much the best of its parts looks like a screenshot or paper.
+    closer: Option<f32> = .None
 }
+
+/// Whether only a look at the parts of a photo can tell if it is a screenshot, or just as narrow as one.
+pub fn needs_closer_look(camera: bool, shares: spleen.vision.Shares) -> bool { !camera && shares.screenshot >= CONFIDENT }
 
 /// A photo as the scan found it. `path` is relative to the library.
 @derive(std.Json)
@@ -54,6 +61,8 @@ pub struct Suggestion {
     score: Option<u64>
     /// For a copy, the better version that stays.
     better: Option<spleen.moves.Better>
+    /// Whether it may be nothing of the kind, so that a person should look before it is chosen.
+    doubtful: bool = false
 }
 
 priv struct Candidate {
@@ -122,7 +131,8 @@ pub fn suggestions(move photos: Vec<Seen>) -> Vec<Suggestion> {
         if own_kind(c) is .Some((kind, reason)) {
             let share = if kind is .Paper { c.facts.shares.paper } else { c.facts.shares.screenshot }
             let score: Option<u64> = if reason is .Looks { .Some(percent(share)) } else { .None }
-            out.push(Suggestion { file: c.file.clone(), sha: c.facts.sha.clone(), kind, reason, score, better: .None })
+            let doubtful = kind is .Screenshot && reason is .Looks && c.facts.closer is .Some(share) && share < SURE
+            out.push(Suggestion { file: c.file.clone(), sha: c.facts.sha.clone(), kind, reason, score, better: .None, doubtful })
             continue
         }
         if stays_with.get_cloned(c.facts.sha) is .Some(original) {

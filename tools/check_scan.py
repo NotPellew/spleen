@@ -162,7 +162,7 @@ if "\n1 skipped: HEIC" not in report:
     faults.append("HEIC not reported")
 if windows and "\n2 skipped: only in the cloud" not in report:
     faults.append("photos that are only online not reported")
-memory, = state.glob("*/seen-2.jsonl")
+memory, = state.glob("*/seen-3.jsonl")
 seen = {entry["path"]: entry for entry in map(json.loads, memory.read_text("utf-8").splitlines())}
 unexpected = {name for name in seen if name.startswith(("Clutter", ".hidden", "hidden", "loop", "linked", "synced/away"))}
 if unexpected:

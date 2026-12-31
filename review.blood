@@ -194,7 +194,7 @@ needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, 
     let shown: Vec<ShownOffer> = []
     for i in 0..current.len() {
         let copy_of: Option<str> = match current[i].better { .Some(better) => .Some(better.file.path.clone()), .None => .None }
-        shown.push(ShownOffer { id: i, kind: current[i].kind, path: current[i].file.path.clone(), copy_of, stays: drops.has(current[i]) })
+        shown.push(ShownOffer { id: i, kind: current[i].kind, path: current[i].file.path.clone(), copy_of, stays: drops.has(current[i]) || current[i].doubtful })
     }
     let number = view.with { mut v =>
         if v.number == 0 || v.offers != current {

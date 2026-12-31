@@ -50,6 +50,18 @@ test "a camera's photo of a screen is no screenshot, unless its name says so" {
         == ["Pictures/ScreenShots/2.png: Screenshots"]
 }
 
+/// Whether a photo without camera data that looks like a screenshot is a doubtful one if its parts look like `closer`.
+fn is_doubtful(path: str, closer: Option<f32>) -> bool {
+    let one = seen(path, "1", 9, detailed(0), false, spleen.vision.Shares { screenshot: 0.9, photo: 0.1 })
+    if one.facts is .Some(facts) { one.facts = .Some(Facts { closer, ..facts.clone() }) }
+    suggestions([one])[0].doubtful
+}
+
+test "a narrow picture is a doubtful screenshot if no part of it looks like one" {
+    assert is_doubtful("a.jpg", .Some(0.1)) && !is_doubtful("a.jpg", .Some(0.7)) && !is_doubtful("a.jpg", .None)
+    assert !is_doubtful("Screenshot_1.jpg", .Some(0.1))
+}
+
 test "a file that cannot be read is never suggested" {
     assert suggestions([Seen { path: "Screenshot_1.png", inode: 1, bytes: 1, modified_ns: 0, facts: .None }]).is_empty()
 }

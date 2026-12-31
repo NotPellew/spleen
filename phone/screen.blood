@@ -18,7 +18,7 @@ const BELOW_PHOTO: u64 = 1_000_000
 @derive(Copy, Eq)
 pub enum Msg {
     Flip { offer: u64 }
-    All { kind: spleen.moves.Kind, stays: bool }
+    All { group: Group, stays: bool }
     Open { offer: u64 }
     Close
     /// A finger on the large photo, at `now` in nanoseconds.
@@ -39,10 +39,16 @@ pub enum Access { Unknown, Denied, Chosen, Given }
 @derive(Copy, Eq)
 priv enum Said { Nothing, Trouble { trouble: Trouble }, Report { report: Report } }
 
+/// Photos under one heading. The doubtful ones come last, whatever they may be, and stay unless the person says so.
+@derive(Copy, Eq)
+pub enum Group { Sure { kind: spleen.moves.Kind }, Doubtful }
+
+const GROUPS: [Group; 4] = [.Sure(.Screenshot), .Sure(.Paper), .Sure(.Copy), .Doubtful]
+
 /// A photo that the person decides about.
 pub struct Offer {
     file: spleen.moves.Stamp
-    kind: spleen.moves.Kind
+    group: Group
     /// Absent for the best version in a group of copies. Spleen does not suggest it, but the person may choose it.
     suggestion: Option<spleen.suggest.Suggestion>
     stays: bool
@@ -51,7 +57,7 @@ pub struct Offer {
 @derive(Copy)
 priv enum What {
     Title
-    Heading { kind: spleen.moves.Kind, count: u64 }
+    Heading { group: Group, count: u64 }
     /// Photos next to each other, in a row with room for `across`.
     Photos { first: u64, count: u64, across: u64 }
     /// A folder to choose.
@@ -62,8 +68,8 @@ priv enum What {
 priv fn What.key(w: What) -> Option<u64> {
     match w {
         .Title => .Some(0),
-        .Heading { kind, .. } => .Some(match kind { .Screenshot => 1, .Paper => 2, .Copy => 3 }),
-        .Place { folder } => .Some(4 + folder),
+        .Heading { group, .. } => .Some(match group { .Sure { kind: .Screenshot } => 1, .Sure { kind: .Paper } => 2, .Sure { kind: .Copy } => 3, .Doubtful => 4 }),
+        .Place { folder } => .Some(5 + folder),
         .Photos { .. } => .None,
     }
 }
@@ -211,24 +217,25 @@ pub fn Model.arrange(mut m: Model) {
         m.show_rows(move rows)
         return
     }
-    for kind in [spleen.moves.Kind.Screenshot, .Paper, .Copy] {
-        let members = [i for i in 0..m.offers.len() if m.offers[i].kind == kind]
+    for group in GROUPS {
+        let is_copy = group == .Sure(.Copy)
+        let members = [i for i in 0..m.offers.len() if m.offers[i].group == group]
         if members.is_empty() { continue }
         let suggested = [i for i in members if m.offers[i].suggestion is .Some(_)]
-        let heading = What.Heading { kind, count: suggested.len() }
-        top = add_row(mut rows, heading, top, m.height_of(heading, if kind is .Copy { 92.0 } else { 68.0 }))
-        // Offers are in the order of their kinds and groups, so members follow each other.
+        let heading = What.Heading { group, count: suggested.len() }
+        top = add_row(mut rows, heading, top, m.height_of(heading, if is_copy || group is .Doubtful { 92.0 } else { 68.0 }))
+        // Offers are in the order of their headings and copies, so members follow each other.
         let end = members[0] + members.len()
         let at = members[0]
         while at < end {
-            let group_end = if kind is .Copy { m.group(at).1 } else { end }
-            let across: u64 = if group_end - at == 2 && kind is .Copy { 2 } else { m.across() }
+            let group_end = if is_copy { m.group(at).1 } else { end }
+            let across: u64 = if group_end - at == 2 && is_copy { 2 } else { m.across() }
             while at < group_end {
                 let count = std.num.min<u64>(across, group_end - at)
                 top = add_row(mut rows, .Photos { first: at, count, across }, top, m.share(across) * 4.0 / 3.0 + GAP)
                 at += count
             }
-            if kind is .Copy { rows[rows.len() - 1].height += 16.0; top += 16.0 }
+            if is_copy { rows[rows.len() - 1].height += 16.0; top += 16.0 }
         }
     }
     m.show_rows(move rows)
@@ -331,27 +338,27 @@ pub fn Model.update(mut m: Model, move news: Looked) {
     let offers: Vec<Offer> = []
     let groups: Vec<Vec<Offer>> = []
     let places: Map<str, u64> = Map.new<str, u64>()
-    for kind in [spleen.moves.Kind.Screenshot, .Paper, .Copy] {
+    for group in GROUPS {
         for f in news.found {
-            if f.suggestion.kind != kind { continue }
+            if (if f.suggestion.doubtful { Group.Doubtful } else { Group.Sure(f.suggestion.kind) }) != group { continue }
             let file = f.suggestion.file.clone()
             let decision = m.decided.get_cloned(file.path)
             // Suggestions that were turned down before the app started do not come back.
             if decision is .None && f.dropped { continue }
-            let offer = Offer { file, kind, suggestion: .Some(f.suggestion.clone()), stays: decision ?? is_from_app(in_storage(m.folder, f.suggestion.file.path)) }
+            let offer = Offer { file, group, suggestion: .Some(f.suggestion.clone()), stays: decision ?? f.suggestion.doubtful }
             let .Some(better) = f.suggestion.better else {
                 offers.push(move offer)
                 continue
             }
             let place = places.get_cloned(better.file.path) ?? groups.len()
             if place == groups.len() {
-                groups.push([Offer { file: better.file.clone(), kind, suggestion: .None, stays: m.decided.get_cloned(better.file.path) ?? true }])
+                groups.push([Offer { file: better.file.clone(), group, suggestion: .None, stays: m.decided.get_cloned(better.file.path) ?? true }])
                 places.insert(better.file.path.clone(), place)
             }
             groups[place].push(move offer)
         }
     }
-    for group in move groups { offers.append_move(move group) }
+    for copies in move groups { offers.append_move(move copies) }
     m.offers = move offers
     if m.open is .Some(view) {
         let place: Option<u64> = .None
@@ -609,7 +616,7 @@ priv fn Model.photo(m: Model, mut v: ui.View<Msg>, offer: u64, across: u64) {
         }
         v.rect("edge", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { border: .Some(edge), border_w: if moves { 3.0 } else { 1.0 }, radius: 10.0 }) })
         v.col("lower", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .End }) { mut v =>
-            let where = if m.offers[offer].kind is .Copy { holder(in_storage(m.folder, wish.path)) } else { "" }
+            let where = if m.offers[offer].group == .Sure(.Copy) { holder(in_storage(m.folder, wish.path)) } else { "" }
             if !where.is_empty() {
                 let size = std.num.max<f32>(10.0, m.fitting(mut v, where, 12.0, w - 12.0))
                 let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.6)), pad: ui.Insets.xy(6.0, 2.0) })
@@ -687,20 +694,21 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
                 }
             }
         },
-        .Heading { kind, count } => {
+        .Heading { group, count } => {
             v.col_at("row", at, ui.Box { pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 8.0 } }) { mut v =>
-                let any_moves = m.offers.any({ o => o.kind == kind && !o.stays })
+                let any_moves = m.offers.any({ o => o.group == group && !o.stays })
                 let label = if any_moves { m.words.keep_all() } else { m.words.mark_all() }
-                let name = "${m.words.kind(kind)} (${m.words.language.number(count)})"
+                let name = "${if group is .Sure { kind } { m.words.kind(kind) } else { m.words.doubtful() }} (${m.words.language.number(count)})"
                 let style = m.text(mut v, 20.0, ui.FACE_SEMIBOLD, look.ink)
                 let wide = m.width_of(mut v, label, link(look))
                 let fits = m.fits(mut v, name, 20.0, wide)
                 m.beside(mut v, "line", fits) { mut v =>
                     v.text_box("kind", name, .Fill, .Hug, style)
                     v.describe_heading()
-                    m.button(mut v, "all", label, .Hug, link(look), .All { kind, stays: any_moves })
+                    m.button(mut v, "all", label, .Hug, link(look), .All { group, stays: any_moves })
                 }
-                if kind is .Copy { v.text_box("note", m.words.best_stays(), .Fill, .Hug, m.text(mut v, 15.0, ui.FACE_REGULAR, look.soft)) }
+                let note = if group is .Doubtful { m.words.look_first() } else if group == .Sure(.Copy) { m.words.best_stays() } else { "" }
+                if !note.is_empty() { v.text_box("note", note, .Fill, .Hug, m.text(mut v, 15.0, ui.FACE_REGULAR, look.soft)) }
             }
         },
         .Place { folder } => m.place(mut v, at, folder),
@@ -817,7 +825,7 @@ priv fn Model.large(m: Model, mut v: ui.View<Msg>, view: Viewer) {
         }
         v.col("foot", ui.Box { min_h: FOOT, gap: 4.0, pad: ui.Insets.xy(MARGIN, 12.0) }) { mut v =>
             let state = if o.stays { m.words.stays() } else { m.words.goes() }
-            if o.kind is .Copy {
+            if o.group == .Sure(.Copy) {
                 let (first, end) = m.group(view.at)
                 state = "$state. ${m.words.version(view.at - first, end - first)}"
             }
@@ -863,7 +871,7 @@ impl ui.App<Msg> for Model {
         match msg {
             .Flip { offer } => m.decide([offer], !m.offers[offer].stays),
             // "Mark all" means the suggestions, so the best version of a group of copies stays.
-            .All { kind, stays } => m.decide([i for i in 0..m.offers.len() if m.offers[i].kind == kind && (stays || m.offers[i].suggestion is .Some(_))], stays),
+            .All { group, stays } => m.decide([i for i in 0..m.offers.len() if m.offers[i].group == group && (stays || m.offers[i].suggestion is .Some(_))], stays),
             .Open { offer } => m.open = .Some(Viewer { at: offer }),
             .Finger { touch, spot, now } => if m.open is .Some(view) {
                 let next = view

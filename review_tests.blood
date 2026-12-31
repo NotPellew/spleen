@@ -39,7 +39,7 @@ fn set_up() needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, spleen.sc
         lines.push("\n")
     }
     std.sys.Fs.make_dir_all(state)?
-    std.sys.write_text("$state/seen-2.jsonl", lines)?
+    std.sys.write_text("$state/seen-3.jsonl", lines)?
 }
 
 fn page() -> Shown needs { http.App } fails { std.Malformed, std.json.Bad } {
@@ -148,7 +148,7 @@ test "the better version of a copy goes only if it was chosen as well" {
         put("trip/best (2).jpg", "the same")?
         let state = std.path.parent(spleen.scan.library(FOLDER)?.records) ?? "/"
         let st = std.sys.Fs.lstat("$FOLDER/trip/best (2).jpg")?
-        let log = "$state/seen-2.jsonl"
+        let log = "$state/seen-3.jsonl"
         let last = std.sys.Fs.read_text(log)?.split("\n").filter({ line => line.contains("best (1)") })[0]
         let old = std.json.decode<spleen.suggest.Seen>(last)?
         std.sys.write_text(log, "${std.sys.Fs.read_text(log)?}${std.json.encode(spleen.suggest.Seen { path: "trip/best (2).jpg", inode: st.inode, modified_ns: st.modified.ns, ..old })}\n")?
@@ -232,7 +232,7 @@ test "a photo that was let stay is not on the next page, until its contents chan
             assert http.call_req(http.TestReq.post("/secret/undo").json(UndoOrder { batch: 1 })).status == 200
             assert paths(page()?) == ["Screenshot_2.png"]
         }
-        let log = "$state/seen-2.jsonl"
+        let log = "$state/seen-3.jsonl"
         std.sys.write_text(log, std.sys.Fs.read_text(log)?.replace("\"sha\":\"bill.jpg\"", "\"sha\":\"another bill\""))?
         provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
             assert paths(page()?) == ["Screenshot_2.png", "bill.jpg"]
