@@ -115,6 +115,12 @@ layer Fails: std.sys.Fs needs { std.sys.Fs } {
     ..
 }
 
+/// A disk that can't list a folder for a moment.
+layer Stumbles: std.sys.Fs needs { std.sys.Fs } {
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { fail std.sys.io_of(std.os.EIO, dir) }
+    ..
+}
+
 test "an undo is about the newest photos that Spleen's own deletions left in the trash" {
     provide { std.sys.MemFs, spleen.moves.SimNames } {
         let notes = Notes { folder: "/state/trash" }
@@ -123,17 +129,21 @@ test "an undo is about the newest photos that Spleen's own deletions left in the
         let numbers = [number("$name.jpg")? for name in ["a", "b", "c", "d"]]
         for (first, end) in [(0u64, 1u64), (1, 3), (3, 4)] { let _ = notes.add([n.clone() for n in numbers[first..end]])? }
         // The phone still asks about the last one. The person said no to the others.
-        assert notes.tidy(3)? is .None && notes.numbers() == [3]
-        assert notes.tidy(0)? is .None && notes.numbers().is_empty()
+        assert notes.tidy(3)? is .None && notes.numbers()? == [3]
+        assert notes.tidy(0)? is .None && notes.numbers()?.is_empty()
         for (first, end) in [(0u64, 1u64), (1, 3)] { let _ = notes.add([n.clone() for n in numbers[first..end]])? }
         std.sys.Fs.make_dir_all("/trash")?
         for name in ["a", "b", "c"] { std.sys.Fs.rename("/phone/$name.jpg", "/trash/$name.jpg")? }
         // A person can take photos out of the trash or empty it without Spleen.
         std.sys.Fs.remove("/trash/b.jpg")?
         for says in [false, true] { assert provide { Reticent(says) } { notes.tidy(0)? } is .None }
-        assert provide { Fails } { notes.tidy(0)? } is .None && notes.numbers() == [1, 2]
+        assert provide { Fails } { notes.tidy(0)? } is .None && notes.numbers()? == [1, 2]
         assert notes.tidy(0)? == .Some(2) && notes.trashed(2) == [numbers[2].clone()]
+        // No new note may take the place of an old one.
+        assert provide { Stumbles } { try notes.add([numbers[3].clone()]) } is .Err(_) && notes.trashed(2) == [numbers[2].clone()]
         std.sys.Fs.rename("/trash/c.jpg", "/phone/c.jpg")?
+        // A phone that shows only some of its photos still shows this one, so its note goes. The other one is not seen.
+        assert provide { Reticent(true) } { notes.tidy(0)? } is .None && notes.numbers()? == [1]
         assert notes.tidy(0)? == .Some(1) && notes.trashed(1) == [numbers[0].clone()]
         // Somebody else puts it there again, and later also one that stayed when Spleen wanted to delete it.
         std.sys.Fs.rename("/phone/c.jpg", "/trash/c.jpg")?

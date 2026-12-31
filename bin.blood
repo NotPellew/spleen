@@ -74,10 +74,12 @@ pub fn pick(root: str, choices: Vec<Choice>) -> Picked needs { std.sys.Fs, splee
 /// Where Spleen writes down what it asked for, one file for each time.
 pub struct Notes { folder: str }
 
-/// The numbers of all notes, oldest first.
-fn Notes.numbers(n: Notes) -> Vec<u64> needs { std.sys.Fs } {
+/// The numbers of all notes, oldest first. A folder that can't be read now is not an empty one, or the next note would
+/// take the place of an old one.
+fn Notes.numbers(n: Notes) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<u64> = []
-    for entry in (try std.sys.Fs.list(n.folder)).ok() ?? [] {
+    if !std.sys.Fs.exists(n.folder)? { return out }
+    for entry in std.sys.Fs.list(n.folder)? {
         if entry.name.ends_with(".json") && (try std.num.parse_u64(entry.name[0..entry.name.len() - 5])).ok() is .Some(number) { out.push(number) }
     }
     out.sort()
@@ -97,7 +99,7 @@ pub fn Notes.forget(n: Notes, number: u64) needs { std.sys.Fs } fails { std.sys.
 
 /// Writes down what the system is about to be asked for, and returns the note's number.
 pub fn Notes.add(n: Notes, photos: Vec<str>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
-    let known = n.numbers()
+    let known = n.numbers()?
     let number = if known.is_empty() { 1 } else { known[known.len() - 1] + 1 }
     std.sys.Fs.make_dir_all(n.folder)?
     std.sys.Fs.write_durable(n.path(number), std.json.encode(photos), .Stable)?
@@ -110,17 +112,18 @@ pub fn Notes.add(n: Notes, photos: Vec<str>) -> u64 needs { std.sys.Fs } fails {
 pub fn Notes.tidy(n: Notes, asking: u64) -> Option<u64> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
     let there = spleen.system.Names.trashed()?
     let newest: Option<u64> = .None
-    for number in n.numbers() {
+    for number in n.numbers()? {
         if number == asking { continue }
         // One that can't be read may be about photos that are there.
         let .Some(photos) = n.photos(number) else { continue }
-        let rest = [photo.clone() for photo in photos if there.photos.contains(photo)]
+        // If the list leaves some out, only a photo that is seen elsewhere has surely left the trash.
+        let rest = [photo.clone() for photo in photos if there.photos.contains(photo) || !there.has_all && !(spleen.system.Names.find(photo) is .At { .. })]
         if rest.is_empty() {
-            if there.has_all { std.sys.Fs.remove(n.path(number))? }
+            std.sys.Fs.remove(n.path(number))?
             continue
         }
-        if there.has_all && rest.len() < photos.len() { std.sys.Fs.write_durable(n.path(number), std.json.encode(rest), .Stable)? }
-        newest = .Some(number)
+        if rest.len() < photos.len() { std.sys.Fs.write_durable(n.path(number), std.json.encode(rest), .Stable)? }
+        if ![true for photo in rest if there.photos.contains(photo)].is_empty() { newest = .Some(number) }
     }
     newest
 }
