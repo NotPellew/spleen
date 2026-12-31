@@ -121,7 +121,7 @@ fn complain(message: str) -> u8 needs { std.sys.Stdio } {
 
 fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
 
-fn scan(o: Order, beside: str) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
+fn scan(o: Order, beside: str) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience, spleen.scan.Catalog } {
     try {
         let report = spleen.scan.run(o.folder, "", beside, o.words)?
         let drops = spleen.scan.drops(o.folder)?
@@ -295,7 +295,7 @@ fn has_work(folder: str) -> bool needs { std.sys.Fs, spleen.system.Names, std.sy
 
 /// Asks for a folder, looks through it and opens the review. Whether all of that worked and the person finished; if
 /// not, the window says why.
-fn tidy(beside: str, words: spleen.window.Words) -> bool needs { spleen.dialog.Dialog, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, spleen.desktop.Desktop, spleen.trash.Trash, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
+fn tidy(beside: str, words: spleen.window.Words) -> bool needs { spleen.dialog.Dialog, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, spleen.desktop.Desktop, spleen.trash.Trash, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience, spleen.scan.Catalog } {
     if (try spleen.scan.model_file(beside)) is .Err(problem) {
         let _ = complain(words.scanning(problem, ""))
         return false
@@ -325,7 +325,7 @@ fn tidy(beside: str, words: spleen.window.Words) -> bool needs { spleen.dialog.D
 }
 
 /// What a double-click does. Every problem stays on the screen until the person presses Enter or closes the window.
-fn guide(beside: str, words: spleen.window.Words) -> u8 needs { spleen.dialog.Dialog, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, spleen.desktop.Desktop, spleen.trash.Trash, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience } {
+fn guide(beside: str, words: spleen.window.Words) -> u8 needs { spleen.dialog.Dialog, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, spleen.desktop.Desktop, spleen.trash.Trash, std.sys.Stdio, std.tasks.Tasks, spleen.scan.Patience, spleen.scan.Catalog } {
     std.sys.Stdio.eprintln("${words.purpose()}\n")
     let typed = std.bytes.Bytes.new()
     loop {
@@ -380,7 +380,7 @@ pub fn main() -> u8 {
         if args.is_empty() && spleen.system.has_own_window() {
             // For the dialog's functions, which are called by their addresses. Nothing else here needs it.
             return provide { std.Unsafe } {
-                provide { spleen.dialog.Shell } { provide { spleen.dialog.OfWindows, std.tasks.PoolTasks, spleen.scan.Endless } { guide(beside, spleen.window.Words { language: spleen.system.language() }) } }
+                provide { spleen.dialog.Shell } { provide { spleen.dialog.OfWindows, std.tasks.PoolTasks, spleen.scan.Endless, spleen.scan.NoCatalog } { guide(beside, spleen.window.Words { language: spleen.system.language() }) } }
             }
         }
         if asks_for_help(args) {
@@ -389,7 +389,7 @@ pub fn main() -> u8 {
         if args.len() >= 3 && args[0] == "judge" { return judge(args.slice(1, args.len())) }
         if understand(args) is .Some(o) {
             match (o.command, o.photos.is_empty()) {
-                ("scan", true) => return provide { std.tasks.PoolTasks, spleen.scan.Endless } { scan(o, beside) },
+                ("scan", true) => return provide { std.tasks.PoolTasks, spleen.scan.Endless, spleen.scan.NoCatalog } { scan(o, beside) },
                 ("list", true) => return list(o),
                 ("drop", false) => return drop(o, true),
                 ("undrop", false) => return drop(o, false),

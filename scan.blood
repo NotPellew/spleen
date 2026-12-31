@@ -107,6 +107,26 @@ priv fn is_ours(found: [std.sys.DirEntry]) -> bool {
 @derive(Copy, Eq)
 pub enum Device { Computer, Phone }
 
+/// The system's own list of photos, which is much faster than a walk through all folders. Only phones have one.
+pub shareable service Catalog default NoCatalog {
+    /// The full paths of all photos, or nothing if the system can't say.
+    fn photos() -> Option<Vec<str>>;
+}
+
+pub layer NoCatalog: Catalog { fn photos() -> Option<Vec<str>> { .None } }
+
+/// The photos below `root`, from the system's list if it has one.
+priv fn find(root: str, device: Device) -> Names needs { std.sys.Fs, Catalog } {
+    let .Some(all) = Catalog.photos() else { return walk(root, device) }
+    let out = Names { photos: [], unsupported: 0, unreachable: 0, only_online: 0 }
+    for path in all {
+        if !path.starts_with("$root/") || path.contains("/.") { continue }
+        if has_extension(path, LATER) { out.unsupported += 1 }
+        if has_extension(path, READABLE) { out.photos.push(path[root.len() + 1..path.len()].clone()) }
+    }
+    move out
+}
+
 /// Every photo below `root`, without hidden files and symbolic links. On a computer Clutter stays out: the one of
 /// this folder, and those that Spleen made in folders further down. On a phone, folders that apps mark as no photo
 /// albums stay out, for example those with stickers. Android's own list leaves them out as well.
@@ -155,9 +175,9 @@ priv fn album_of(path: str) -> str {
 }
 
 /// What a person can choose from in a phone's `storage`: all of it, then its albums by name. Nothing if it has no photos.
-pub fn albums(storage: str) -> Vec<Folder> needs { std.sys.Fs } {
+pub fn albums(storage: str) -> Vec<Folder> needs { std.sys.Fs, Catalog } {
     let inside: Map<str, u64> = Map.new<str, u64>()
-    let photos = walk(storage, .Phone).photos
+    let photos = find(storage, .Phone).photos
     if photos.is_empty() { return [] }
     for photo in photos {
         let album = album_of(photo)
@@ -233,7 +253,7 @@ pub fn model_file(beside: str) -> str needs { std.sys.Fs, std.sys.Env } fails { 
 
 /// Reads all photos of the library in `folder` that are new or have changed. `top` is as for `libraries`, and
 /// `beside` as for `model_file`.
-pub fn run(folder: str, top: str = "", beside: str = "", words: spleen.window.Words = spleen.window.Words {}, device: Device = .Computer) -> Report needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience }
+pub fn run(folder: str, top: str = "", beside: str = "", words: spleen.window.Words = spleen.window.Words {}, device: Device = .Computer) -> Report needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, Patience, Catalog }
 fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights, Stopped } {
     let (root, state) = places(folder)?
     // On a phone nothing is moved.
@@ -241,7 +261,7 @@ fails { std.sys.IoError, Problem, spleen.moves.Problem, spleen.vision.BadWeights
     for l in all { recover(l, words)? }
     std.sys.Fs.make_dir_all(state)?
     let known = remembered(state)?
-    let names = walk(root, device)
+    let names = find(root, device)
     let photos: Vec<spleen.suggest.Seen> = []
     let fresh: Vec<u64> = []
     for path in names.photos {
@@ -384,9 +404,9 @@ pub fn sharing(top: str) -> Vec<spleen.moves.Library> needs { std.sys.Fs, std.sy
 }
 
 /// The photos that are in `folder` now.
-pub fn names(folder: str, device: Device = .Computer) -> Names needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+pub fn names(folder: str, device: Device = .Computer) -> Names needs { std.sys.Fs, std.sys.Env, Catalog } fails { std.sys.IoError, Problem } {
     let (root, _) = places(folder)?
-    walk(root, device)
+    find(root, device)
 }
 
 /// What the last scan of `folder` saw, or the running one so far, without photos that changed or

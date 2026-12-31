@@ -14,8 +14,12 @@ test "Clutter that Spleen made further down is no photo folder, but somebody's o
     }
 }
 
+layer Listed: Catalog {
+    fn photos() -> Option<Vec<str>> { .Some(["/phone/DCIM/Camera/a.jpg", "/phone/DCIM/Camera/b.heic", "/phone/Download/c.png", "/phone/Download/.hidden/d.jpg", "/phoney/e.jpg"]) }
+}
+
 test "on a phone all albums count, wherever they are, but not what apps keep out of them" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, NoCatalog, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/a"), ("LOCALAPPDATA", "/home/a")])?) } {
         for path in [
             "DCIM/Camera/2024/b.jpg", "DCIM/Camera/a.jpg", "DCIM/Clutter/Copies/Camera/old.jpg", "Download/c.png", "Android/media/chat/Media/Chat Images/Sent/d.jpg",
             "Android/media/chat/Media/Chat Images/e.jpg", "Android/media/chat/Media/Stickers/s.webp", "Download/.trashed-1-f.jpg", "loose.jpg", "Music/song.mp3",
@@ -30,11 +34,16 @@ test "on a phone all albums count, wherever they are, but not what apps keep out
             Folder { path: "Download", photos: 1 },
         ]
         assert albums("/phone/Music").is_empty()
+        // The system's own list says the same, as far as it goes.
+        provide { Listed } {
+            assert albums("/phone") == [Folder { path: WHOLE, photos: 2 }, Folder { path: "DCIM/Camera", photos: 1 }, Folder { path: "Download", photos: 1 }]
+            assert names("/phone/DCIM", .Phone)?.unsupported == 1
+        }
     }
 }
 
 test "Clutter goes to the folder at the top, and undo takes back older moves with Clutter further down as well" {
-    provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.SimNames, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/a"), ("LOCALAPPDATA", "/home/a")])?) } {
+    provide { std.sim.SimDisk, std.sys.SimFs, NoCatalog, spleen.moves.SimNames, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/a"), ("LOCALAPPDATA", "/home/a")])?) } {
         for name in ["1", "2", "3"] {
             std.sys.Fs.make_dir_all("/phone/DCIM/Camera/day")?
             std.sys.write_text("/phone/DCIM/Camera/day/$name.jpg", name)?

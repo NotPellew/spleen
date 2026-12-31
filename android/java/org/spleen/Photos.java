@@ -43,6 +43,22 @@ final class Photos {
         return lookUp(app, file);
     }
 
+    /** The paths of all photos on the list that are not in the trash, one per line, or null if Android can't say. */
+    static String all(Context app) {
+        try (Cursor c = app.getContentResolver().query(ALL, new String[] {MediaStore.Images.Media.DATA}, null, null, null)) {
+            if (c == null) return null;
+            StringBuilder out = new StringBuilder();
+            while (c.moveToNext()) {
+                String path = c.getString(0);
+                if (path != null && path.indexOf('\n') < 0) out.append(path).append('\n');
+            }
+            return out.toString();
+        } catch (RuntimeException refused) {
+            Log.w("Spleen", "Android does not list its photos", refused);
+            return null;
+        }
+    }
+
     private static String lookUp(Context app, File file) {
         try (Cursor c = app.getContentResolver().query(ALL, new String[] {MediaStore.Images.Media._ID}, MediaStore.Images.Media.DATA + "=?", new String[] {file.getPath()}, null)) {
             return c != null && c.moveToFirst() ? c.getLong(0) + "@" + version(app) : null;

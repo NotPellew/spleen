@@ -290,6 +290,8 @@ pub fn Model.permit(mut m: Model, access: Access) {
 /// Goes on with the folder from last time, or with the whole phone if `folder` is empty.
 pub fn Model.start(mut m: Model, folder: str) {
     m.choose(if folder.is_empty() { spleen.scan.WHOLE.clone() } else { folder.clone() })
+    // So that they are there before the person asks for them.
+    m.requests.push(.Folders)
 }
 
 priv fn Model.pick(mut m: Model) {
@@ -324,6 +326,9 @@ priv fn Model.choose(mut m: Model, folder: str) {
     }
     m.arrange()
 }
+
+/// The scan of `folder` has `photos` to look at. That is known long before the first look at them.
+pub fn Model.counted(mut m: Model, folder: str, photos: u64) { if folder == m.folder && m.scanning { m.photos = photos } }
 
 /// Takes in a fresh look at a folder. It may come late, when another folder is chosen already.
 pub fn Model.update(mut m: Model, move news: Looked) {
