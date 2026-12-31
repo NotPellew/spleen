@@ -65,6 +65,44 @@ pub struct Suggestion {
     doubtful: bool = false
 }
 
+/// What a photo that stays looks like most, so that a person finds it.
+@derive(Copy, Eq)
+pub enum Sort {
+    /// Both look the part, but not enough to be suggested.
+    Screenshot
+    Paper
+    Meme
+    /// Straight from a camera.
+    Camera
+    /// Received, saved or edited.
+    Other
+}
+
+/// One photo that a scan could read.
+@derive(Eq)
+pub struct Sorted {
+    file: spleen.moves.Stamp
+    sort: Sort
+}
+
+priv fn sort_of(path: str, facts: Facts) -> Sort {
+    if is_named_screenshot(path) { return .Screenshot }
+    let s = facts.shares
+    if s.paper > s.photo && s.paper > s.screenshot && s.paper > s.meme { return .Paper }
+    if facts.camera { return .Camera }
+    if s.screenshot > s.photo && s.screenshot > s.meme { return .Screenshot }
+    if s.meme > s.photo { return .Meme }
+    .Other
+}
+
+/// All photos that could be read, newest first, whether they are suggested or not.
+pub fn sorted(photos: Vec<Seen>) -> Vec<Sorted> {
+    let out: Vec<Sorted> = []
+    for seen in photos { if seen.facts is .Some(facts) { out.push(Sorted { file: seen.stamp(), sort: sort_of(seen.path, facts) }) } }
+    out.sort_by { a, b => if a.file.modified_ns != b.file.modified_ns { b.file.modified_ns.cmp(a.file.modified_ns) } else { a.file.path.cmp(b.file.path) } }
+    move out
+}
+
 priv struct Candidate {
     file: spleen.moves.Stamp
     facts: Facts

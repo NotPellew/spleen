@@ -186,3 +186,43 @@ test "in the large view a swipe leads to the next photo, and a zoomed photo move
     m.update(seen(["new", "shot 1"], ""))
     assert sees(m) == 1
 }
+
+/// The photos in the list, row by row.
+fn listed(m: Model) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in m.rows { if row.what is .Photos { first, count, .. } { for i in first..first + count { out.push(m.offers[i].file.path.clone()) } } }
+    move out
+}
+
+test "all other photos are there to look through, sorted and folded, and what is marked in them goes even when folded" {
+    let m = Model { width: 400.0, height: 800.0, folder: "Pictures" }
+    let news = seen(["shot", "old", "maybe"], "old")
+    news.found[2].suggestion.doubtful = true
+    news.found.push(copy_of("a 1", "b"))
+    for (path, sort) in [("b", spleen.suggest.Sort.Other), ("beach", .Camera), ("shot", .Screenshot), ("joke", .Meme), ("old", .Screenshot), ("a 1", .Other), ("maybe", .Screenshot), ("sea", .Camera)] {
+        news.all.push(spleen.suggest.Sorted { file: suggested(path, .Copy).file, sort })
+    }
+    m.update(news.clone())
+    assert listed(m) == ["shot", "b", "a 1", "maybe"]
+    assert m.approved() == 2
+
+    tap(mut m, .Fold(.Camera))
+    assert listed(m) == ["shot", "b", "a 1", "maybe", "beach", "sea"]
+    tap(mut m, .Open(5))
+    // Folded photos are not next to the last one in the list.
+    assert m.wishes().len() == 2
+    tap(mut m, .Flip(5))
+    tap(mut m, .Close)
+    tap(mut m, .Fold(.Camera))
+    tap(mut m, .Fold(.Screenshot))
+    m.update(news)
+    // The one turned down long ago is among them.
+    assert listed(m) == ["shot", "b", "a 1", "maybe", "old"]
+    assert ordered(mut m)? == ["shot", "a 1", "sea"]
+
+    let tidy = seen([], "")
+    tidy.all.push(spleen.suggest.Sorted { file: suggested("beach", .Copy).file, sort: .Camera })
+    m.busy = false
+    m.update(move tidy)
+    assert m.status().starts_with("Nothing to tidy up.")
+}

@@ -65,3 +65,21 @@ test "a narrow picture is a doubtful screenshot if no part of it looks like one"
 test "a file that cannot be read is never suggested" {
     assert suggestions([Seen { path: "Screenshot_1.png", inode: 1, bytes: 1, modified_ns: 0, facts: .None }]).is_empty()
 }
+
+test "whatever is not suggested is sorted by what it looks like, newest first" {
+    let photos: Vec<Seen> = [
+        seen("beach.jpg", "1", 9, detailed(0), true, spleen.vision.Shares { photo: 0.9, meme: 0.1 }),
+        seen("letter.jpg", "2", 9, detailed(0), true, spleen.vision.Shares { photo: 0.4, paper: 0.5, meme: 0.1 }),
+        seen("tv.jpg", "3", 9, detailed(0), true, spleen.vision.Shares { photo: 0.1, screenshot: 0.9 }),
+        seen("chat.jpg", "4", 9, detailed(0), false, spleen.vision.Shares { photo: 0.4, screenshot: 0.5, meme: 0.1 }),
+        seen("joke.jpg", "5", 9, detailed(0), false, spleen.vision.Shares { photo: 0.3, meme: 0.7 }),
+        seen("sent.jpg", "6", 9, detailed(0), false, spleen.vision.Shares { photo: 1.0 }),
+        // A scan doesn't look at these any closer.
+        seen("Screenshot_1.png", "7", 0, detailed(0), false, spleen.vision.Shares {}),
+    ]
+    for i in 0..photos.len() { photos[i].modified_ns = i.to_i64() }
+    let sorts: [Sort; 7] = [.Screenshot, .Other, .Meme, .Screenshot, .Camera, .Paper, .Camera]
+    let found = sorted(photos)
+    assert found.len() == 7 && found[0].file.path == "Screenshot_1.png" && found[6].file.path == "beach.jpg"
+    for i in 0..7u64 { assert found[i].sort == sorts[i] }
+}

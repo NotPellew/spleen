@@ -170,6 +170,7 @@ fails { std.sys.IoError, spleen.scan.Problem } {
     let drops = spleen.scan.drops(folder)?
     let found: Vec<spleen.phone.Found> = []
     let read = known.len()
+    let all = spleen.suggest.sorted(known)
     for suggestion in move spleen.suggest.suggestions(move known) {
         let dropped = drops.has(suggestion)
         found.push(spleen.phone.Found { suggestion, dropped })
@@ -182,6 +183,7 @@ fails { std.sys.IoError, spleen.scan.Problem } {
         photos: names.photos.len()
         skipped: names.unsupported
         found
+        all
         // That takes a while, and nobody can undo anything during a scan.
         undo: if scanning { .None } else { notes().newest() }
     }

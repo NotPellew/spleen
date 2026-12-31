@@ -17,6 +17,8 @@ pub struct Looked {
     /// Photos in formats Spleen does not know yet.
     skipped: u64
     found: Vec<Found>
+    /// All photos that could be read, whether they are in `found` or not.
+    all: Vec<spleen.suggest.Sorted> = []
     /// What an undo would bring back from the trash, if there is something.
     undo: Option<u64>
 }

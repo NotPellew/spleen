@@ -19,6 +19,10 @@ const BELOW_PHOTO: u64 = 1_000_000
 pub enum Msg {
     Flip { offer: u64 }
     All { group: Group, stays: bool }
+    /// Scrolls to the photos that stay.
+    Rest
+    /// Unfolds or folds the photos of this sort.
+    Fold { sort: spleen.suggest.Sort }
     Open { offer: u64 }
     Close
     /// A finger on the large photo, at `now` in nanoseconds.
@@ -39,17 +43,20 @@ pub enum Access { Unknown, Denied, Chosen, Given }
 @derive(Copy, Eq)
 priv enum Said { Nothing, Trouble { trouble: Trouble }, Report { report: Report } }
 
-/// Photos under one heading. The doubtful ones come last, whatever they may be, and stay unless the person says so.
+/// Photos under one heading. After the clutter come the doubtful ones, whatever they may be, and then all others. These
+/// two stay unless the person says so.
 @derive(Copy, Eq)
-pub enum Group { Sure { kind: spleen.moves.Kind }, Doubtful }
+pub enum Group { Sure { kind: spleen.moves.Kind }, Doubtful, Rest { sort: spleen.suggest.Sort } }
 
-const GROUPS: [Group; 4] = [.Sure(.Screenshot), .Sure(.Paper), .Sure(.Copy), .Doubtful]
+/// Those most likely to hold more clutter come first, so nobody has to scroll past all the real photos.
+const GROUPS: [Group; 9] = [.Sure(.Screenshot), .Sure(.Paper), .Sure(.Copy), .Doubtful, .Rest(.Screenshot), .Rest(.Paper), .Rest(.Meme), .Rest(.Other), .Rest(.Camera)]
 
 /// A photo that the person decides about.
 pub struct Offer {
     file: spleen.moves.Stamp
     group: Group
-    /// Absent for the best version in a group of copies. Spleen does not suggest it, but the person may choose it.
+    /// Absent for the best version in a group of copies and for the rest. Spleen does not suggest them, but the person may
+    /// choose them.
     suggestion: Option<spleen.suggest.Suggestion>
     stays: bool
 }
@@ -58,6 +65,8 @@ pub struct Offer {
 priv enum What {
     Title
     Heading { group: Group, count: u64 }
+    /// The heading above all groups of the rest.
+    Rest
     /// Photos next to each other, in a row with room for `across`.
     Photos { first: u64, count: u64, across: u64 }
     /// A folder to choose.
@@ -68,8 +77,9 @@ priv enum What {
 priv fn What.key(w: What) -> Option<u64> {
     match w {
         .Title => .Some(0),
-        .Heading { group, .. } => .Some(match group { .Sure { kind: .Screenshot } => 1, .Sure { kind: .Paper } => 2, .Sure { kind: .Copy } => 3, .Doubtful => 4 }),
-        .Place { folder } => .Some(5 + folder),
+        .Heading { group, .. } => .Some(match group { .Sure { kind: .Screenshot } => 1, .Sure { kind: .Paper } => 2, .Sure { kind: .Copy } => 3, .Doubtful => 4, .Rest { sort: .Screenshot } => 5, .Rest { sort: .Paper } => 6, .Rest { sort: .Meme } => 7, .Rest { sort: .Other } => 8, .Rest { sort: .Camera } => 9 }),
+        .Rest => .Some(10),
+        .Place { folder } => .Some(11 + folder),
         .Photos { .. } => .None,
     }
 }
@@ -126,7 +136,11 @@ pub struct Model {
     photos: u64 = 0
     priv skipped: u64 = 0
     priv said: Said = .Nothing
+    /// Those of folded groups come last.
     offers: Vec<Offer> = []
+    /// How many of `offers` are in the list, and which sorts of the rest are unfolded.
+    priv shown: u64 = 0
+    priv unfolded: Vec<spleen.suggest.Sort> = []
     /// What the person decided since the app started, by path.
     decided: Map<str, bool> = Map.new<str, bool>()
     undo: Option<u64> = .None
@@ -198,12 +212,24 @@ priv fn add_row(mut rows: Vec<Row>, what: What, top: f32, height: f32) -> f32 {
     top + height
 }
 
+priv fn Model.is_folded(m: Model, group: Group) -> bool { if group is .Rest { sort } { !m.unfolded.any({ s => s == sort }) } else { false } }
+
+/// Brings the offers into the order of their headings, with folded groups at the end.
+priv fn Model.sort_out(mut m: Model, offers: Vec<Offer>) {
+    let out: Vec<Offer> = []
+    for folded in [false, true] {
+        for group in GROUPS { if m.is_folded(group) == folded { for o in offers { if o.group == group { out.push(o.clone()) } } } }
+        if !folded { m.shown = out.len() }
+    }
+    m.offers = move out
+}
+
 /// Where the group of copies with this offer starts and ends. The best version comes first.
 priv fn Model.group(m: Model, offer: u64) -> (u64, u64) {
     let first = offer
     while m.offers[first].suggestion is .Some(_) { first -= 1 }
     let end = first + 1
-    while end < m.offers.len() && m.offers[end].suggestion is .Some(_) { end += 1 }
+    while end < m.offers.len() && m.offers[end].group == .Sure(.Copy) && m.offers[end].suggestion is .Some(_) { end += 1 }
     (first, end)
 }
 
@@ -217,13 +243,23 @@ pub fn Model.arrange(mut m: Model) {
         m.show_rows(move rows)
         return
     }
+    let has_rest = false
     for group in GROUPS {
         let is_copy = group == .Sure(.Copy)
         let members = [i for i in 0..m.offers.len() if m.offers[i].group == group]
         if members.is_empty() { continue }
+        if group is .Rest { .. } {
+            if !has_rest { top = add_row(mut rows, .Rest, top, m.height_of(.Rest, 92.0)) }
+            has_rest = true
+            let heading = What.Heading { group, count: members.len() }
+            top = add_row(mut rows, heading, top, m.height_of(heading, 72.0))
+            if m.is_folded(group) { continue }
+        }
         let suggested = [i for i in members if m.offers[i].suggestion is .Some(_)]
-        let heading = What.Heading { group, count: suggested.len() }
-        top = add_row(mut rows, heading, top, m.height_of(heading, if is_copy || group is .Doubtful { 92.0 } else { 68.0 }))
+        if !(group is .Rest { .. }) {
+            let heading = What.Heading { group, count: suggested.len() }
+            top = add_row(mut rows, heading, top, m.height_of(heading, if is_copy || group is .Doubtful { 92.0 } else { 68.0 }))
+        }
         // Offers are in the order of their headings and copies, so members follow each other.
         let end = members[0] + members.len()
         let at = members[0]
@@ -316,6 +352,8 @@ priv fn Model.choose(mut m: Model, folder: str) {
         m.photos = 0
         m.skipped = 0
         m.offers = []
+        m.shown = 0
+        m.unfolded = []
         m.decided = Map.new<str, bool>()
         m.undo = .None
     }
@@ -348,7 +386,7 @@ pub fn Model.update(mut m: Model, move news: Looked) {
             if (if f.suggestion.doubtful { Group.Doubtful } else { Group.Sure(f.suggestion.kind) }) != group { continue }
             let file = f.suggestion.file.clone()
             let decision = m.decided.get_cloned(file.path)
-            // Suggestions that were turned down before the app started do not come back.
+            // What was turned down before the app started does not come back as a suggestion.
             if decision is .None && f.dropped { continue }
             let offer = Offer { file, group, suggestion: .Some(f.suggestion.clone()), stays: decision ?? f.suggestion.doubtful }
             let .Some(better) = f.suggestion.better else {
@@ -364,10 +402,16 @@ pub fn Model.update(mut m: Model, move news: Looked) {
         }
     }
     for copies in move groups { offers.append_move(move copies) }
-    m.offers = move offers
+    let offered: Set<str> = Set.new<str>()
+    for o in offers { let _ = offered.insert(o.file.path.clone()) }
+    for one in news.all {
+        if offered.contains(one.file.path) { continue }
+        offers.push(Offer { file: one.file.clone(), group: .Rest(one.sort), suggestion: .None, stays: m.decided.get_cloned(one.file.path) ?? true })
+    }
+    m.sort_out(offers)
     if m.open is .Some(view) {
         let place: Option<u64> = .None
-        for i in 0..m.offers.len() { if shown is .Some(path) && m.offers[i].file.path == path { place = .Some(i) } }
+        for i in 0..m.shown { if shown is .Some(path) && m.offers[i].file.path == path { place = .Some(i) } }
         m.open = if place is .Some(at) { .Some(Viewer { at, ..view }) } else { .None }
     }
     m.arrange()
@@ -434,7 +478,7 @@ pub fn Model.wishes(m: Model) -> Vec<Wish> {
         out.push(m.wish(view.at, .Large))
         // There is room for the neighbours or for a sharper picture, not for both.
         if view.is_zoomed() { out.push(m.wish(view.at, .Sharp)) } else {
-            if view.at + 1 < m.offers.len() { out.push(m.wish(view.at + 1, .Large)) }
+            if view.at + 1 < m.shown { out.push(m.wish(view.at + 1, .Large)) }
             if view.at > 0 { out.push(m.wish(view.at - 1, .Large)) }
         }
         return move out
@@ -469,7 +513,7 @@ priv fn Model.fitted(m: Model, offer: u64) -> Option<(ui.ImageId, f32, f32)> {
 priv fn Model.stage(m: Model, at: u64) -> Stage {
     let (_, width, height) = m.room()
     let picture = match m.fitted(at) { .Some((_, w, h)) => Spot { x: w, y: h }, .None => Spot { x: width, y: height } }
-    Stage { size: Spot { x: width, y: height }, picture, count: m.offers.len() }
+    Stage { size: Spot { x: width, y: height }, picture, count: m.shown }
 }
 
 /// Two fingers around `x`, `y` moved by `dx`, `dy`, and apart by `ratio`.
@@ -548,7 +592,7 @@ pub fn Model.status(m: Model) -> str {
     }
     if !m.looked { return "" }
     let skipped = if m.skipped == 0 { "" } else { m.words.skipped(m.skipped) }
-    if m.offers.is_empty() { "${m.words.tidy()} $skipped" } else { skipped }
+    if m.offers.any({ o => !(o.group is .Rest { .. }) }) { skipped } else { "${m.words.tidy()} $skipped" }
 }
 
 priv fn font(size: f32, face: u8) -> ui.Font { ui.Font { size_pt: size, face, explicit_face: true } }
@@ -583,19 +627,26 @@ priv fn link(look: Look) -> Button { Button { size: 15.0, least: 44.0, side: 10.
 
 /// A folder to choose: its name, and below that where it is and what it holds.
 priv fn Model.place(m: Model, mut v: ui.View<Msg>, at: u64, folder: u64) {
-    let look = m.look()
     let place = (m.folders ?? [])[folder]
-    let is_chosen = place.path == m.folder
+    let is_whole = place.path == spleen.scan.WHOLE
+    let name = if is_whole { m.words.whole() } else { std.path.file_name(place.path) ?? place.path.clone() }
+    let around = if is_whole { "" } else { surroundings(place.path) }
+    m.card(mut v, at, name, "${if around.is_empty() { "" } else { "$around, " }}${m.words.photos(place.photos)}", "", place.path == m.folder, .Choose(folder))
+}
+
+/// A row to tap, with a name, a line below it and what a tap does, if that has to be said.
+priv fn Model.card(m: Model, mut v: ui.View<Msg>, at: u64, name: str, below: str, action: str, is_chosen: bool, msg: Msg) {
+    let look = m.look()
     let edge = if is_chosen { colour(RED) } else { look.line }
     let style = v.style(ui.Style { bg: .Some(look.card), pressed_bg: .Some(look.line), border: .Some(edge), border_w: if is_chosen { 3.0 } else { 1.0 }, radius: 10.0, pad: ui.Insets.xy(14.0, 10.0) })
     v.col_at("row", at, ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: GAP } }) { mut v =>
-        v.col("place", ui.Box { min_h: 64.0, gap: 2.0, justify: .Center, style }) { mut v =>
-            v.on_click(.Choose(folder))
-            let is_whole = place.path == spleen.scan.WHOLE
-            let name = if is_whole { m.words.whole() } else { std.path.file_name(place.path) ?? place.path.clone() }
-            let around = if is_whole { "" } else { surroundings(place.path) }
-            v.text_box("name", name, .Fill, .Hug, m.text(mut v, 17.0, ui.FACE_SEMIBOLD, look.ink))
-            v.text_box("count", "${if around.is_empty() { "" } else { "$around, " }}${m.words.photos(place.photos)}", .Fill, .Hug, m.text(mut v, 14.0, ui.FACE_REGULAR, look.soft))
+        v.row("place", ui.Box { min_h: 64.0, gap: GAP, align: .Center, style }) { mut v =>
+            v.on_click(msg)
+            v.col("texts", ui.Box { gap: 2.0 }) { mut v =>
+                v.text_box("name", name, .Fill, .Hug, m.text(mut v, 17.0, ui.FACE_SEMIBOLD, look.ink))
+                v.text_box("count", below, .Fill, .Hug, m.text(mut v, 14.0, ui.FACE_REGULAR, look.soft))
+            }
+            if !action.is_empty() { v.text("action", action, m.text(mut v, 15.0, ui.FACE_SEMIBOLD, look.red)) }
         }
     }
 }
@@ -631,7 +682,7 @@ priv fn Model.photo(m: Model, mut v: ui.View<Msg>, offer: u64, across: u64) {
                 }
             }
             let badge = v.style(ui.Style { bg: .Some(if moves { colour(RED) } else { colour(0x444a54) }) })
-            let state = if moves { m.words.goes() } else if m.offers[offer].suggestion is .None { m.words.best() } else { m.words.stays() }
+            let state = if moves { m.words.goes() } else if m.offers[offer].suggestion is .None && m.offers[offer].group == .Sure(.Copy) { m.words.best() } else { m.words.stays() }
             let size = m.fitting(mut v, state, 14.0, w - 8.0)
             v.row("badge", ui.Box { min_h: std.num.max<f32>(28.0, size * 1.6), align: .Center, justify: .Center, style: badge }) { mut v =>
                 v.text("state", state, v.style(ui.Style { font: font(size, ui.FACE_SEMIBOLD), color: .Some(colour(0xffffff)) }))
@@ -696,8 +747,22 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
                     v.text_box("plan", m.words.plan(), .Fill, .Hug, m.text(mut v, 16.0, ui.FACE_SEMIBOLD, look.ink))
                     v.text_box("help", m.words.help(), .Fill, .Hug, m.text(mut v, 16.0, ui.FACE_REGULAR, look.soft))
                     if m.offers.any({ o => is_from_app(in_storage(m.folder, o.file.path)) }) { v.text_box("apps", m.words.apps(), .Fill, .Hug, m.text(mut v, 16.0, ui.FACE_REGULAR, look.soft)) }
+                    let rest = [true for o in m.offers if o.group is .Rest { .. }].len()
+                    if rest > 0 && rest < m.offers.len() { m.button(mut v, "rest", m.words.see_rest(rest), .Hug, Button { size: 15.0, least: 44.0, side: 16.0, fill: look.line, pressed: look.card, ink: look.ink }, .Rest) }
                 }
             }
+        },
+        .Rest => {
+            v.col_at("row", at, ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 12.0 } }) { mut v =>
+                v.text_box("rest", m.words.rest(), .Fill, .Hug, m.text(mut v, 20.0, ui.FACE_SEMIBOLD, look.ink))
+                v.describe_heading()
+                v.text_box("note", m.words.browse(), .Fill, .Hug, m.text(mut v, 15.0, ui.FACE_REGULAR, look.soft))
+            }
+        },
+        .Heading { group: .Rest { sort }, count } => {
+            let marked = [true for o in m.offers if o.group == .Rest(sort) && !o.stays].len()
+            let action = if m.is_folded(.Rest(sort)) { m.words.show() } else { m.words.hide() }
+            m.card(mut v, at, m.words.sort(sort), m.words.inside(count, marked), action, false, .Fold(sort))
         },
         .Heading { group, count } => {
             v.col_at("row", at, ui.Box { pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 8.0 } }) { mut v =>
@@ -778,7 +843,7 @@ priv fn Model.large(m: Model, mut v: ui.View<Msg>, view: Viewer) {
     let o = m.offers[view.at]
     let white = colour(0xffffff)
     let grey = colour(0x343a43)
-    let count = m.offers.len()
+    let count = m.shown
     let (_, width, height) = m.room()
     let style = v.style(ui.Style { bg: .Some(colour(0x0c0d0f)), overlay: true })
     v.col("large", ui.Box { h: .Fill, style, pad: ui.Insets { left: 0.0, top: m.edges.top, right: 0.0, bottom: m.edges.bottom } }) { mut v =>
@@ -877,6 +942,13 @@ impl ui.App<Msg> for Model {
             .Flip { offer } => m.decide([offer], !m.offers[offer].stays),
             // "Mark all" means the suggestions, so the best version of a group of copies stays.
             .All { group, stays } => m.decide([i for i in 0..m.offers.len() if m.offers[i].group == group && (stays || m.offers[i].suggestion is .Some(_))], stays),
+            .Rest => for row in m.rows { if row.what is .Rest { m.aim = .Some(row.top - m.edges.top) } },
+            .Fold { sort } => {
+                if m.is_folded(.Rest(sort)) { m.unfolded.push(sort) } else { m.unfolded = [s for s in m.unfolded if s != sort] }
+                let offers = m.offers.clone()
+                m.sort_out(offers)
+                m.arrange()
+            },
             .Open { offer } => m.open = .Some(Viewer { at: offer }),
             .Finger { touch, spot, now } => if m.open is .Some(view) {
                 let next = view
