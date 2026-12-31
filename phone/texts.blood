@@ -118,6 +118,13 @@ pub fn Words.best(w: Words) -> str { w.say("Best, stays", "Bestes, bleibt") }
 pub fn Words.larger(w: Words) -> str { w.say("Larger", "Groß ansehen") }
 pub fn Words.no_preview(w: Words) -> str { w.say("No picture", "Keine Vorschau") }
 
+const MONTHS: [str; 12] = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"]
+/// The month in which a file changed last.
+pub fn Words.month(w: Words, modified_ns: i64) -> str {
+    let day = std.time.civil_from_days(modified_ns / 86_400_000_000_000)
+    "${w.say(std.time.month_long(day.month), MONTHS[day.month.to_u64() - 1])} ${day.year}"
+}
+
 // The large view.
 pub fn Words.previous(w: Words) -> str { w.say("Previous", "Zurück") }
 pub fn Words.next(w: Words) -> str { w.say("Next", "Weiter") }

@@ -112,6 +112,7 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, t_ns: u64, reduc
             let heights: Vec<(u64, f32)> = []
             for (key, id) in app.model.texts() { if app.surface.inner.window.rect_of(id) is .Some(drawn) { heights.push((key, drawn.h)) } }
             if app.model.measured(heights) { app.surface.inner.window.invalidate() }
+            if app.surface.inner.window.rect_of(app.list()) is .Some(drawn) && app.model.framed(drawn.h) { app.surface.inner.window.invalidate() }
             if app.has_reader { app.readable = app.surface.project_reader([]) }
         }
     }

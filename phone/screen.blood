@@ -12,6 +12,10 @@ const AT_ONCE: u64 = 2000
 /// The heights of the bars above and below a large photo, unless the letters need more.
 const HEAD: f32 = 60.0
 const FOOT: f32 = 130.0
+/// The knob for scrolling fast: its height, the room for a finger on it, and how many screens a list has to fill to get one.
+const KNOB: f32 = 56.0
+const GRIP: f32 = 36.0
+const LONG: f32 = 4.0
 /// Where `Model.heights` has the bar below a large photo.
 const BELOW_PHOTO: u64 = 1_000_000
 
@@ -19,6 +23,8 @@ const BELOW_PHOTO: u64 = 1_000_000
 pub enum Msg {
     Flip { offer: u64 }
     All { group: Group, stays: bool }
+    /// A finger on the knob beside the list. `y` is its place on the screen.
+    Slide { touch: Touch, y: f32 }
     /// Turns the suggestion of memes on or off.
     Memes
     /// Scrolls to the photos that stay.
@@ -160,6 +166,12 @@ pub struct Model {
     priv offset: f32 = 0.0
     priv first: u64 = 0
     priv last: u64 = 0
+    /// The height of the list on the screen, where its knob was drawn, and where on the knob a finger holds it.
+    priv view: f32 = 0.0
+    priv knob: f32 = 0.0
+    priv grip: Option<f32> = .None
+    /// Whether the list races past under the knob, too fast to see a photo.
+    priv races: bool = false
     priv slots: Map<Wish, Slot> = Map.new<Wish, Slot>()
     /// To be sent after each event.
     requests: Vec<Request> = []
@@ -476,7 +488,63 @@ pub fn Model.scrolled(mut m: Model, offset: f32) -> bool {
     let changed = first != m.first || last != m.last
     m.first = first
     m.last = last
+    if m.rail() is .Some(rail) {
+        let knob = rail.knob(offset)
+        if (knob - m.knob).abs() >= 0.5 {
+            m.knob = knob
+            changed = true
+        }
+    }
     changed
+}
+
+/// Takes over the height of the list on the screen. Says whether it changed.
+pub fn Model.framed(mut m: Model, view: f32) -> bool {
+    if (m.view - view).abs() < 0.5 { return false }
+    m.view = view
+    let _ = m.scrolled(m.offset)
+    true
+}
+
+/// The way of the knob: where it is at the start of the list, how far it goes, and how far the list scrolls meanwhile.
+@derive(Copy)
+struct Rail {
+    top: f32
+    length: f32
+    most: f32
+}
+
+fn Rail.knob(r: Rail, offset: f32) -> f32 { r.top + r.length * (offset / r.most).clamp(0.0, 1.0) }
+
+/// Only long lists have one.
+fn Model.rail(m: Model) -> Option<Rail> {
+    if m.rows.is_empty() || m.view <= 0.0 { return .None }
+    let end = m.rows[m.rows.len() - 1]
+    let all = end.top + end.height + MARGIN
+    let top = m.edges.top + GAP
+    let length = m.view - top - GAP - KNOB
+    if all < m.view * LONG || length < KNOB { .None } else { .Some(Rail { top, length, most: all - m.view }) }
+}
+
+/// What is at the top of the list now: the group, and for photos that are in the order of time also the month.
+fn Model.whereabouts(m: Model) -> str {
+    for row in m.rows {
+        if row.top + row.height <= m.offset + m.edges.top + GAP { continue }
+        match row.what {
+            .Heading { group, .. } => return m.name_of(group),
+            .Photos { first, .. } => {
+                let o = m.offers[first]
+                return if o.group is .Rest { .. } { m.words.month(o.file.modified_ns) } else { m.name_of(o.group) }
+            },
+            .Rest => return m.words.rest(),
+            _ => return "",
+        }
+    }
+    ""
+}
+
+priv fn Model.name_of(m: Model, group: Group) -> str {
+    match group { .Sure { kind } => m.words.kind(kind), .Doubtful => m.words.doubtful(), .Rest { sort } => m.words.sort(sort) }
 }
 
 priv fn Model.wish(m: Model, offer: u64, size: Size) -> Wish { Wish { folder: m.folder.clone(), path: m.offers[offer].file.path.clone(), size } }
@@ -536,8 +604,8 @@ pub fn Model.pinch(mut m: Model, ratio: f32, x: f32, y: f32, dx: f32, dy: f32) {
     m.open = .Some(view)
 }
 
-/// Whether the large view wants every movement of the finger that is down.
-pub fn Model.holds(m: Model) -> bool { if m.open is .Some(view) { view.is_held() } else { false } }
+/// Whether the large view or the knob wants every movement of the finger that is down.
+pub fn Model.holds(m: Model) -> bool { if m.open is .Some(view) { view.is_held() } else { m.grip is .Some(_) } }
 
 /// Keeps the list behind the large view at the photo that is shown.
 priv fn Model.follow(mut m: Model) {
@@ -552,6 +620,7 @@ priv fn Model.follow(mut m: Model) {
 
 /// Asks for pictures that are missing.
 pub fn Model.fetch(mut m: Model) {
+    if m.races { return }
     for wish in move m.wishes() {
         if m.slots.contains(wish) { continue }
         m.slots.insert(wish.clone(), .Asked)
@@ -792,7 +861,7 @@ priv fn Model.row(m: Model, mut v: ui.View<Msg>, at: u64) {
             v.col_at("row", at, ui.Box { pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 8.0 } }) { mut v =>
                 let any_moves = m.offers.any({ o => o.group == group && !o.stays })
                 let label = if any_moves { m.words.keep_all() } else { m.words.mark_all() }
-                let name = "${if group is .Sure { kind } { m.words.kind(kind) } else { m.words.doubtful() }} (${m.words.language.number(count)})"
+                let name = "${m.name_of(group)} (${m.words.language.number(count)})"
                 let style = m.text(mut v, 20.0, ui.FACE_SEMIBOLD, look.ink)
                 let wide = m.width_of(mut v, label, link(look))
                 let fits = m.fits(mut v, name, 20.0, wide)
@@ -938,6 +1007,37 @@ priv fn Model.large(m: Model, mut v: ui.View<Msg>, view: Viewer) {
     }
 }
 
+/// The knob that a finger can pull through a long list. While it does, a label says what is there.
+priv fn Model.slider(m: Model, mut v: ui.View<Msg>, rail: Rail) {
+    let look = m.look()
+    let is_held = m.grip is .Some(_)
+    let top = rail.knob(m.offset)
+    v.col("slider", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("over", .Fill, .Fixed(top))
+        v.row("line", ui.Box { h: .Fixed(KNOB), align: .Center, justify: .End, gap: 12.0 }) { mut v =>
+            let label = if is_held { m.whereabouts() } else { "" }
+            if !label.is_empty() {
+                let style = v.style(ui.Style { bg: .Some(look.ink), radius: 18.0, pad: ui.Insets.xy(16.0, 8.0) })
+                v.row("label", ui.Box { w: .Hug, style }) { mut v => v.text("text", label, m.text(mut v, 17.0, ui.FACE_SEMIBOLD, look.paper)) }
+            }
+            v.row("knob", ui.Box { w: .Fixed(GRIP), h: .Fixed(KNOB), justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+                let wide: f32 = if is_held { 10.0 } else { 7.0 }
+                v.rect("pill", ui.Box { w: .Fixed(wide), h: .Fixed(KNOB), style: v.style(ui.Style { bg: .Some(if is_held { look.red } else { look.soft }), radius: wide / 2.0 }) })
+            }
+            v.on_input { move e =>
+                let y = e.rect.y + e.y
+                match e.kind {
+                    .Down { .. } => .Send(.Slide { touch: .Down, y }),
+                    .Move => if is_held { .Send(.Slide { touch: .Drag, y }) } else { .Pass },
+                    .Up { .. } => .Send(.Slide { touch: .Up, y }),
+                    .Cancel => .Send(.Slide { touch: .Cancel, y }),
+                    _ => .Pass,
+                }
+            }
+        }
+    }
+}
+
 impl ui.App<Msg> for Model {
     fn draw(m: Self, mut v: ui.View<Msg>) {
         let look = m.look()
@@ -957,7 +1057,7 @@ impl ui.App<Msg> for Model {
             }
             // Photos that scroll past stay out of the phone's own top line.
             v.rect("clock", ui.Box { h: .Fixed(m.edges.top), style: v.style(ui.Style { bg: .Some(look.paper.with_alpha(0.88)) }) })
-            if m.open is .Some(view) { m.large(mut v, view) }
+            if m.open is .Some(view) { m.large(mut v, view) } else if m.rail() is .Some(rail) { m.slider(mut v, rail) }
         }
     }
 
@@ -966,6 +1066,17 @@ impl ui.App<Msg> for Model {
             .Flip { offer } => m.decide([offer], !m.offers[offer].stays),
             // "Mark all" means the suggestions, so the best version of a group of copies stays.
             .All { group, stays } => m.decide([i for i in 0..m.offers.len() if m.offers[i].group == group && (stays || m.offers[i].suggestion is .Some(_))], stays),
+            .Slide { touch, y } => if m.rail() is .Some(rail) {
+                match touch {
+                    .Down => m.grip = .Some(y - rail.knob(m.offset)),
+                    .Drag => if m.grip is .Some(grip) {
+                        let aim = ((y - grip - rail.top) / rail.length).clamp(0.0, 1.0) * rail.most
+                        m.races = (aim - m.offset).abs() > m.view
+                        m.aim = .Some(aim)
+                    },
+                    .Up | .Cancel => { m.grip = .None; m.races = false },
+                }
+            } else { m.grip = .None; m.races = false },
             .Memes => if !m.busy {
                 m.memes = !m.memes
                 m.requests.push(.Memes(m.memes))

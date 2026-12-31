@@ -245,3 +245,37 @@ test "the switch for memes is kept, and a late look does not turn it back" {
     later.update(move news)
     assert later.memes && names(later) == ["shot", "joke"]
 }
+
+test "the knob beside a long list leads to every part of it and says the month, and short lists have none" {
+    let m = Model { width: 400.0, height: 800.0, folder: "Pictures" }
+    let _ = m.framed(700.0)
+    m.update(seen(["shot"], ""))
+    assert m.rail() is .None
+    let news = seen([], "")
+    // One photo a day, the newest from 31 March 2024.
+    for i in 0..600u64 {
+        let file = suggested("sea ${1000 + i}", .Copy).file
+        file.modified_ns = (19_813 - i.to_i64()) * 86_400_000_000_000
+        news.all.push(spleen.suggest.Sorted { file, sort: .Camera })
+    }
+    m.update(move news)
+    tap(mut m, .Fold(.Camera))
+    let .Some(rail) = m.rail() else { assert false; return }
+    let _ = m.scrolled(0.0)
+    tap(mut m, .Slide { touch: .Down, y: rail.top + 20.0 })
+    assert m.holds()
+    for (part, month) in [(0.0f32, ""), (0.1, "February 2024"), (0.5, "June 2023"), (1.0, "August 2022")] {
+        tap(mut m, .Slide { touch: .Drag, y: rail.top + 20.0 + part * rail.length })
+        // Nobody sees what races past, so it is not worth a picture.
+        m.requests = []
+        m.fetch()
+        assert m.requests.is_empty() == (part > 0.0)
+        let aim = std.mem.take(mut m.aim) ?? -1.0
+        assert (aim - part * rail.most).abs() < 1.0
+        let _ = m.scrolled(aim)
+        assert month.is_empty() || m.whereabouts() == month
+    }
+    tap(mut m, .Slide { touch: .Up, y: 0.0 })
+    m.fetch()
+    assert !m.holds() && !m.requests.is_empty()
+}
