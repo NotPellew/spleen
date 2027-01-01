@@ -112,27 +112,28 @@ priv fn Library.holds(l: Library, home: str, sha: str, mut read: Map<str, bool>)
     answer
 }
 
-/// How many files a person sees in the Clutter folder in `language`. Folders that can't be read are somebody else's.
-/// With the English name, it counts whatever is in it.
-priv fn Library.visible(l: Library, language: spleen.language.Language) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
-    let count: u64 = 0
+/// The places of all files that a person sees in the Clutter folder in `language`. Folders that can't be read are
+/// somebody else's. With the English name, it counts whatever is in it.
+priv fn Library.visible(l: Library, language: spleen.language.Language) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
     let open: Vec<str> = []
-    let top = l.at(folder_in(language))
-    if look(top)? is .Some(st) && st.kind is .Dir && (language is .English || l.uses(language)?) { open.push(top) }
+    let top = folder_in(language)
+    if look(l.at(top))? is .Some(st) && st.kind is .Dir && (language is .English || l.uses(language)?) { open.push(top) }
     while (try open.pop()).ok() is .Some(folder) {
-        for entry in (try std.sys.Fs.list(folder)).ok() ?? [] {
+        for entry in (try std.sys.Fs.list(l.at(folder))).ok() ?? [] {
             if entry.hidden || entry.name.starts_with(".") { continue }
-            if entry.kind is .Dir { open.push(std.path.join(folder, entry.name)) } else { count += 1 }
+            let place = below(folder, entry.name)
+            if entry.kind is .Dir { open.push(place) } else { out.push(place) }
         }
     }
-    count
+    move out
 }
 
 /// The Clutter folder, if a person sees any file in it and it is no link to somewhere else. Both, if both are there:
 /// nothing may be deleted that its person was not shown.
 pub fn Library.clutter(l: Library) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<str> = []
-    for language in BOTH { if l.visible(language)? > 0 { out.push(l.at(folder_in(language))) } }
+    for language in BOTH { if !l.visible(language)?.is_empty() { out.push(l.at(folder_in(language))) } }
     out
 }
 
@@ -146,14 +147,9 @@ priv fn top_of(e: Entry) -> str { e.clutter[0..e.clutter.find("/") ?? e.clutter.
 pub fn Library.contents(l: Library) -> Contents needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     let known: Vec<Entry> = []
     let there: Vec<(Entry, str)> = []
-    let visible: u64 = 0
     // What nobody can be shown is not deleted.
-    let shown: Vec<str> = []
-    for language in BOTH {
-        let files = l.visible(language)?
-        visible += files
-        if files > 0 { shown.push(folder_in(language)) }
-    }
+    let visible: Set<str> = Set.new<str>()
+    for language in BOTH { for place in l.visible(language)? { let _ = visible.insert(place.clone()) } }
     let numbers = if look(l.records)? is .None { [] } else { l.numbers()? }
     for number in numbers {
         // What an unreadable record is about stays, like all that Spleen knows nothing of.
@@ -162,11 +158,11 @@ pub fn Library.contents(l: Library) -> Contents needs { std.sys.Fs, spleen.syste
         batch.renumber(l.folder()?)
         for e in batch.entries {
             known.push(e.clone())
-            if batch.stage is .Gone && shown.contains(top_of(e)) && l.is_in_clutter(e) { there.push((e.clone(), batch.mark.clone())) }
+            if batch.stage is .Gone && visible.contains(e.clutter) && l.is_in_clutter(e) { there.push((e.clone(), batch.mark.clone())) }
         }
     }
     let residents = [Resident { entry: e.clone(), mark: mark.clone(), ground: l.standing(e, known) } for (e, mark) in there]
-    Contents { library: l.clone(), known, residents, visible }
+    Contents { library: l.clone(), known, residents, visible: visible.len() }
 }
 
 /// Whether a person sees any file there.

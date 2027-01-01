@@ -682,11 +682,17 @@ fn Library.begin(l: Library, move mark: str, transfers: Vec<Transfer>, move left
 /// Moves the files of a batch that has its record, one way or the other. `resumes` if a crash interrupted that before.
 priv fn Library.carry_out(l: Library, number: u64, move batch: Batch, resumes: bool) -> Vec<Handled> needs { std.sys.Fs, spleen.system.Names } fails { Problem } {
     let known: Map<str, bool> = Map.new<str, bool>()
-    let clutter = [e.clutter.clone() for e in batch.entries]
     let is_undo = batch.stage is .Returning
+    // Where Spleen may have made folders, or emptied some.
+    let used: Vec<str> = []
     let tried: Vec<Tried> = []
     for e in batch.entries {
-        tried.push(if !is_undo { if (try l.is_right_side(e.clutter)) is .Ok(true) { l.rename(e.home, e.clutter, .Some(e.clone()), batch.mark, mut known) } else { .Failed(.Changed) } }
+        if !is_undo && !((try l.is_right_side(e.clutter)) is .Ok(true)) {
+            tried.push(.Failed(.Changed))
+            continue
+        }
+        used.push(e.clutter.clone())
+        tried.push(if !is_undo { l.rename(e.home, e.clutter, .Some(e.clone()), batch.mark, mut known) }
             else if l.see(e.clutter, e) is .Nothing { if resumes { .Unknown } else { .Failed(.Missing) } }
             else { l.rename(e.clutter, e.home, .None, batch.mark, mut known) })
     }
@@ -698,7 +704,7 @@ priv fn Library.carry_out(l: Library, number: u64, move batch: Batch, resumes: b
     } catch {
         std.sys.IoError { path, .. } => fail .Halfway(path),
     }
-    l.tidy(clutter)
+    l.tidy(used)
     move handled
 }
 

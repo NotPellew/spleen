@@ -928,8 +928,11 @@ test "a move that was planned for one folder does not go there once the other is
         assert is_tree(l, ["Aussortiert/Kopien/a.jpg=a.jpg", "b.jpg=b.jpg", "c.jpg=c.jpg"])?
         assert l.side(.English)? == .German
         // Nobody can be shown what is in a folder that can't be listed, so it can't be deleted either.
-        let hidden = provide { Unreadable("${l.root}/Aussortiert") } { l.contents()?.deletable().files }
-        assert hidden == 0 && l.contents()?.deletable().files == 1
+        for folder in ["Aussortiert", "Aussortiert/Kopien"] {
+            let hidden = provide { Unreadable("${l.root}/$folder") } { l.contents()?.deletable().files }
+            assert hidden == 0
+        }
+        assert l.contents()?.deletable().files == 1
         let _ = l.undo()?
         let late = plan_all(l, ["c.jpg"], l.side(.German)?)?
         put("${l.root}/Aussortiert/Urlaub/mine.jpg", "mine")?
@@ -938,6 +941,9 @@ test "a move that was planned for one folder does not go there once the other is
         assert is_tree(l, untouched)?
         std.sys.Fs.remove_tree("${l.root}/Aussortiert")?
         let last = plan_all(l, ["a.jpg", "b.jpg"], .German)?
+        std.sys.Fs.make_dir_all("${l.root}/Aussortiert")?
+        assert outcomes(l.apply(last)?) == [.Changed, .Changed] && std.sys.Fs.exists("${l.root}/Aussortiert")?
+        std.sys.Fs.remove_tree("${l.root}/Aussortiert")?
         let nothing = provide { Latecomer("${l.root}/Aussortiert/Urlaub/mine.jpg") } { outcomes(l.apply(last)?) }
         assert nothing == [.Changed, .Changed] && is_tree(l, untouched)? && has_no_records(l)?
     }
