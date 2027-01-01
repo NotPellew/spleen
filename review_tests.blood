@@ -166,6 +166,7 @@ test "the folder has a name in the person's language, stays the only one, and is
             assert http.call_req(http.TestReq.post("/secret/show")).status == 204 && Watched.seen() == ["$FOLDER/Aussortiert", "$FOLDER/Clutter", "$FOLDER/Aussortiert"]
             delete_all()?
             assert !std.sys.Fs.exists("$FOLDER/Aussortiert/Belege/bill.jpg")? && std.sys.Fs.read_text("$FOLDER/Clutter/mine.jpg")? == "mine"
+            assert page()?.undo is .None
             // Somebody's own folder with the German name is neither shown nor filled.
             std.sys.Fs.remove_tree("$FOLDER/Aussortiert")?
             std.sys.Fs.remove_tree("$FOLDER/Clutter")?

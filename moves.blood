@@ -750,6 +750,12 @@ pub fn Library.newest(l: Library) -> Option<Undoable> needs { std.sys.Fs, spleen
     .Some(Undoable { batch, files })
 }
 
+/// The same for the page, which offers no undo once nothing of any batch is left.
+pub fn Library.undoable(l: Library) -> Option<Undoable> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
+    let newest = l.newest()?
+    if newest is .Some(_) && l.away()?.is_empty() && !l.is_about_another()? { .None } else { newest }
+}
+
 /// The current batch, marked as on its way back, and whether it was before. It must be `expected`, if that is given.
 priv fn Library.turn_back(l: Library, expected: Option<u64>) -> (u64, Batch, bool) needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     let .Some((number, batch, is_here)) = l.current()? else { fail .NothingToUndo }

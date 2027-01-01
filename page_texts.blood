@@ -33,6 +33,8 @@ pub struct Words {
     // The folder with what was moved.
     clutter: str
     open: str
+    /// Windows does not let Spleen bring it to the front.
+    opened: str
     /// For one photo. Otherwise, {n} is their number.
     delete_one: str
     delete_all: str
@@ -87,6 +89,7 @@ pub fn words(l: spleen.language.Language) -> Words {
             none_left: "No suggestions left."
             clutter: "Everything you might want to delete is in the folder Clutter."
             open: "Open Clutter"
+            opened: "The folder is open, maybe behind this window."
             delete_one: "Delete 1 photo"
             delete_all: "Delete all {n}"
             sure: "Put {photos} in the trash?"
@@ -136,6 +139,7 @@ pub fn words(l: spleen.language.Language) -> Words {
             none_left: "Keine Vorschläge mehr."
             clutter: "Alles, was du vielleicht löschen willst, liegt jetzt in einem Ordner."
             open: "Ordner öffnen"
+            opened: "Der Ordner ist offen, vielleicht hinter diesem Fenster."
             delete_one: "1 Foto löschen"
             delete_all: "Alle {n} löschen"
             sure: "{photos} in den Papierkorb legen?"

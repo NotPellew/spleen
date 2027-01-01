@@ -10,7 +10,7 @@ priv fn Words.number(w: Words, n: u64) -> str { w.language.number(n) }
 
 // From the start to the choice of a folder.
 pub fn Words.purpose(w: Words) -> str { w.say("Spleen finds screenshots, papers and copies among your photos.", "Spleen findet Screenshots, Belege und Kopien unter deinen Fotos.") }
-pub fn Words.choose(w: Words) -> str { w.say("Please choose the folder with your photos in the other window.", "Wähl im anderen Fenster den Ordner mit deinen Fotos.") }
+pub fn Words.choose(w: Words) -> str { w.say("Please choose the folder with your photos in the other window. Windows shows only folders there, not the photos in them.", "Wähl im anderen Fenster den Ordner mit deinen Fotos. Windows zeigt dort nur Ordner, nicht die Fotos darin.") }
 pub fn Words.title(w: Words) -> str { w.say("Spleen: choose the folder with your photos", "Spleen: Wähl den Ordner mit deinen Fotos") }
 pub fn Words.no_choice(w: Words) -> str { w.say("No folder was chosen.", "Du hast keinen Ordner gewählt.") }
 pub fn Words.no_dialog(w: Words) -> str { w.say("Windows did not show its window for choosing a folder", "Windows hat das Fenster zum Auswählen eines Ordners nicht gezeigt") }

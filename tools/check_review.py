@@ -55,6 +55,18 @@ unseen = windows and on_windows.is_out_of_sight()
 LOADED = "[...document.images].every(image => !image.src || image.complete)"
 
 
+# How far the letters of the button to delete stand out from it, as WCAG counts it. A canvas turns any colour into numbers.
+CONTRAST = """() => {
+  const light = colour => {
+    const pen = new OffscreenCanvas(1, 1).getContext('2d'); pen.fillStyle = colour; pen.fillRect(0, 0, 1, 1);
+    const [r, g, b] = [...pen.getImageData(0, 0, 1, 1).data].map(n => (n /= 255) <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
+  };
+  const style = getComputedStyle(document.querySelector('#delete')), pair = [light(style.color), light(style.backgroundColor)];
+  return Math.max(...pair) / Math.min(...pair);
+}"""
+
+
 def check(holds: bool, what: str) -> None:
     if not holds:
         faults.append(what)
@@ -231,6 +243,7 @@ with sync_playwright() as playwright:
         (base / "link").unlink()
         page.click("#open")
         check(link_from(process) == str(library / "Clutter"), "the button opened another folder")
+        until(page, "document.querySelector('#status').textContent.startsWith('The folder is open')")
     if pictures:
         page.screenshot(path=pictures / "moved.png")
     page.click("#undo")
@@ -454,6 +467,10 @@ with sync_playwright() as playwright:
     process, link = start()
     page.goto(link)
     until(page, "document.querySelector('#delete').textContent === 'Delete all 11'")
+    for scheme in ("dark", "light"):
+        page.emulate_media(color_scheme=scheme)
+        contrast = page.evaluate(CONTRAST)
+        check(contrast >= 4.5, f"the button to delete is hard to read in {scheme} mode: {contrast:.1f} to 1")
     before = tree(library)
     page.click("#delete")
     if pictures:

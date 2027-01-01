@@ -295,7 +295,7 @@ fn has_work(folder: str) -> bool needs { std.sys.Fs, spleen.system.Names, std.sy
     for s in spleen.scan.suggestions(folder)? {
         if !drops.has(s) { return true }
     }
-    spleen.scan.library(folder)?.newest()? is .Some(_)
+    spleen.scan.library(folder)?.undoable()? is .Some(_)
 }
 
 /// Asks for a folder, looks through it and opens the review. Whether all of that worked and the person finished; if
