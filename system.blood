@@ -46,6 +46,7 @@ pub shareable extern service Kernel {
     fn console_window() -> u64 = "GetConsoleWindow";
     fn language() -> u16 = "GetUserDefaultUILanguage";
     fn program(module: u64, @ptr mut path: [u16], most: u32) -> u32 = "GetModuleFileNameW";
+    fn final_path(handle: u64, @ptr mut path: [u16], most: u32, flags: u32) -> u32 = "GetFinalPathNameByHandleW";
 }
 
 @target(os: "linux")
@@ -218,6 +219,26 @@ pub fn program_folder() -> Option<str> needs { Kernel, std.sys.Fs } {
     (try std.path.parent_in(if std.os.target() is .Windows { .Windows } else { .Posix }, file)).ok()
 }
 
+/// Where Windows says `path` really is, in the disk's own spelling. It begins with `\\?\`.
+priv fn final_path(path: str) -> str needs { Kernel } fails { std.sys.IoError } {
+    let handle = Kernel.create_file(std.sys.to_win32_wide_path(path), 0, SHARE_ALL, .None, OPEN_EXISTING, BACKUP_SEMANTICS, 0)
+    if handle == INVALID_HANDLE { fail std.sys.io_of(std.sys.win32_error_to_errno(Kernel.last_error()), path) }
+    let out: Vec<u16> = Vec.filled(LONGEST_PATH, 0)
+    let length = Kernel.final_path(handle, mut out, LONGEST_PATH.to_u32(), 0)
+    let error = if length == 0 { Kernel.last_error() } else { 0 }
+    let _ = Kernel.close(handle)
+    if error != 0 { fail std.sys.io_of(std.sys.win32_error_to_errno(error), path) }
+    try { std.sys.utf16_slice_to_utf8(out[0..length.to_u64()])? } catch { std.sys.Utf16Invalid { .. } => fail std.sys.io(.Invalid, path) }
+}
+
+/// The same as people write it, if that leads to the same place. It doesn't for names that only the long form can have.
+/// Blood has this as `physical_path`, but 0.0.26 refuses a layer that calls it on Windows.
+priv fn true_path(path: str) -> str needs { Kernel } fails { std.sys.IoError } {
+    let long = final_path(path)?
+    let plain = if long.starts_with("\\\\?\\UNC\\") { "\\\\${long[8..]}" } else if long.starts_with("\\\\?\\") { long[4..].clone() } else { long.clone() }
+    if (try final_path(plain)) is .Ok(again) && again == long { plain } else { long }
+}
+
 /// Changes the disk calls that don't do what `moves.blood` and `scan.blood` rely on.
 pub layer Files: std.sys.Fs needs { std.sys.Fs, std.os.Libc, Kernel } {
     /// Blood's own does nothing on Windows, and on Linux it takes a disk that can't flush folders for one that did.
@@ -248,13 +269,7 @@ pub layer Files: std.sys.Fs needs { std.sys.Fs, std.os.Libc, Kernel } {
 
     /// The path as the disk spells it, so that `c:\photos` and `C:\Photos` are one library.
     fn resolve(path: str) -> str fails { std.sys.IoError } {
-        if std.os.target() is .Windows {
-            try {
-                std.os.physical_path(path)?
-            } catch {
-                std.os.Errno { code } => fail std.sys.io_of(code, path),
-            }
-        } else { std.sys.Fs.resolve(path)? }
+        if std.os.target() is .Windows { true_path(path)? } else { std.sys.Fs.resolve(path)? }
     }
     /// Lists files as `kind_of` says. Blood's own listing leaves the attributes out, and also names that are not
     /// valid text. Asking for the attributes of each file would miss one of them (RECALL_ON_OPEN).

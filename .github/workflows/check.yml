@@ -31,3 +31,5 @@ jobs:
       - run: blood test
       - run: blood build spleen.main --release -o spleen
       - run: ./spleen --help
+      # Some mistakes show only when Blood compiles for Windows.
+      - run: blood build spleen.main --emit ir --target windows-x64 -o spleen.ir

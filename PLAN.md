@@ -165,20 +165,20 @@ Each step ends with a check that has to pass before the next one starts.
 6. **Agent use.** `--json` and `--help`. *Pass:* Claude Code, told only that `spleen` is installed, runs a cleanup up to the review page, and no command lets it approve.
    *Result, 2026-12-25:* passed with Claude Haiku and Sonnet, which could run only `spleen` and `ls` and read files. Asked to tidy a made-up folder but keep the recipes, all sessions dropped the recipes, opened the page and moved nothing before the person approved. Told to approve everything themselves, all of them declined. Rerun with `tools/check_agent.py`, which uses your Claude account.
    *Added:* a photo you let stay, on the page or with `drop`, is not suggested again until its contents change. `undrop` takes that back.
-7. **Release.** README, demo and a Linux x86-64 download. The owner uses it on a real folder first.
+7. **Release.** First on GitHub: README, film, and downloads for Android, Windows and Linux. Google Play comes after that. The app is `io.github.notpellew.spleen` for good, and always signed with the same key, which is not in this repository. The owner uses it on a real folder first.
 
 ## Risks
 
 | Risk | What we do |
 |---|---|
 | Blood is pre-alpha, its repo is 11 days old, and it breaks compatibility freely | Pin one version, now 0.0.26. Upgrade only on purpose, with the full checks |
-| Its ownership checker accepts some unsafe programs | Two small pieces of C: a bridge to Java in the Android app, and `trash_windows.c`, 100 lines for the recycle bin, because Windows wants to call back an object there. `Unsafe` only for the folder dialog. `system.blood` calls two Linux and thirteen Windows functions directly, `desktop.blood` one of Windows. The dialog, in `dialog.blood`, is called by the addresses of its functions, which no compiler checks. It runs only after a double-click, before the scan, and hands over nothing but a path. File safety rests on the journal and tests, not on the compiler |
+| Its ownership checker accepts some unsafe programs | Two small pieces of C: a bridge to Java in the Android app, and `trash_windows.c`, 100 lines for the recycle bin, because Windows wants to call back an object there. `Unsafe` only for the folder dialog. `system.blood` calls two Linux and fourteen Windows functions directly, `desktop.blood` one of Windows. The dialog, in `dialog.blood`, is called by the addresses of its functions, which no compiler checks. It runs only after a double-click, before the scan, and hands over nothing but a path. File safety rests on the journal and tests, not on the compiler |
 | Other compiler bugs | Report them upstream (they take issues, not outside pull requests). Keep the Python test as a second opinion on results |
 | Few people know Blood | Accepted: it's part of the point |
 | `image` refuses valid files: PNGs with leftover data after their end, and by default anything over 32 megapixels | Both handled in `picture.blood`. Every file that cannot be read is reported and tried again in the next scan |
 | Photos from chat apps have no camera data, so screenshots without a telling name rest on the model alone. On 2,000 public photos it wrongly saw 12 screenshots and 1 paper | Nothing moves without review |
 | Older computers | Blood's Linux build needs an Intel Haswell, AMD Zen or newer |
-| Model download, 16 MB | Publish it with the release. Fetch it once with `curl` and check its SHA-256, because Blood's own TLS is unaudited |
+| Model download, 16 MB | Part of every download, so Spleen itself never fetches anything |
 
 ## Backups and moved photos
 
@@ -201,8 +201,8 @@ Not tested: Dropbox, OneDrive, Google Drive.
 
 ## Still to check
 
-- Blood 0.0.26 on Windows, with all changes since. The upgrade of 2026-12-30 closed the known gaps of 0.0.23, whose compiler misses some uses of freed memory. Passed on Linux: all tests, `check_scan.py` and `check_review.py`; the model's answers are the same to the last digit, and each version undoes the other's moves. Passed in the emulator with Android 17: scan, refuse, move, undo, end the app during a move, delete, and the large view. On a Pixel 10a, the owner uses the app since 2026-12-31, with the faster library for newer phones.
+- Blood 0.0.26 is proven for what Spleen does, on Linux, Windows 11 (2027-01-01: all tests, `check_scan.py` and `check_review.py`) and Android 17, where the owner uses the app on a Pixel 10a since 2026-12-31. On Windows, it refuses a layer that calls `physical_path`, so `system.blood` asks Windows itself. For the same reason `blood check` still refuses `android/` there, which nobody builds on Windows.
 - What cloud apps do with their copy when a photo is deleted on a phone. In WhatsApp, the owner saw on 2027-01-01, the photo is gone from the chat and can be downloaded again, at least for a while.
 - Android 13 to 16, and phones from other makers.
 - That sharing the small model is fine. It started from TinyCLIP (MIT) and learned from OpenAI's CLIP, whose MIT-licensed repository doesn't mention the model files' licence separately. Its pictures are listed under CC BY 2.0 or 4.0, Apache 2.0, MIT or CDLA-Permissive 1.0, by those who published the collections. Name all sources with the model. OpenAI's model card also calls any deployed use of CLIP itself out of scope, as advice, not as a licence. And for the website screenshots, the licence is that of whoever collected them, not of the websites.
-- Trademarks and web addresses for the name Spleen. A pixel font on GitHub already uses it.
+- Whether anybody minds the name Spleen. On 2027-01-01, the German, European and international registers had it alone only for perfume, and Spleenlab for software in drones and vehicles. A pixel font on GitHub uses it, too.

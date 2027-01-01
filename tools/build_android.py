@@ -2,6 +2,7 @@
 
 Run `blood pkg fetch` first. Needs `blood`, `git` and `java` on the PATH, ANDROID_NDK_HOME, and ANDROID_HOME with a platform and build tools.
 MODEL is the image model, kinds-1.spleen. --test lets the app open over the lock screen.
+For a release, SPLEEN_KEY is the keystore with the key `spleen`, and SPLEEN_KEY_PASSWORD its password.
 """
 import os
 import shutil
@@ -53,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix="spleen-apk-", dir="/var/tmp") as folder
     manifest = (repo / "android/AndroidManifest.xml").read_text()
     if test:
         manifest = manifest.replace('android:launchMode=', 'android:showWhenLocked="true" android:turnScreenOn="true" android:launchMode=')
-        # With this, `adb shell appops set org.spleen MANAGE_MEDIA allow` answers the question about moving photos.
+        # With this, `adb shell appops set io.github.notpellew.spleen MANAGE_MEDIA allow` answers the question about moving photos.
         manifest = manifest.replace("  <application ", '  <uses-permission android:name="android.permission.MANAGE_MEDIA"/>\n  <application ')
         manifest = manifest.replace("<application ", '<application android:debuggable="true" ')
     (work / "AndroidManifest.xml").write_text(manifest)
@@ -67,10 +68,13 @@ with tempfile.TemporaryDirectory(prefix="spleen-apk-", dir="/var/tmp") as folder
         for library in work.glob("libspleen*.so"):
             apk.write(library, f"lib/arm64-v8a/{library.name}")
         apk.write(model, "assets/kinds-1.spleen")
+        apk.write(repo / "LICENSE", "assets/LICENSE.txt")
+        apk.write(repo / "docs/NOTICES.txt", "assets/NOTICES.txt")
     run(tools / "zipalign", "-f", "-P", "16", "4", work / "app.apk", work / "aligned.apk")
-    # A key for trying the app out. Updates install over each other only while it stays the same.
-    key = cache / "debug.jks"
-    if not key.exists():
+    # Updates install over each other only while the key stays the same. Without the one for releases, this is one for trying the app out.
+    release = os.environ.get("SPLEEN_KEY")
+    key = Path(release) if release else cache / "debug.jks"
+    if not release and not key.exists():
         run("keytool", "-genkeypair", "-keystore", key, "-storepass", "android", "-keypass", "android", "-alias", "debug", "-keyalg", "RSA", "-validity", "10000", "-dname", "CN=Spleen debug")
-    run(tools / "apksigner", "sign", "--ks", key, "--ks-pass", "pass:android", "--out", output, work / "aligned.apk")
+    run(tools / "apksigner", "sign", "--ks", key, "--ks-pass", "env:SPLEEN_KEY_PASSWORD" if release else "pass:android", "--out", output, work / "aligned.apk")
 print(output, output.stat().st_size // 1_000_000, "MB")

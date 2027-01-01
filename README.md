@@ -1,4 +1,4 @@
-![A small, cracked, purple spleen with a monocle beside a receipt for a toaster, in candlelight](docs/banner.jpg)
+![A purple spleen with a monocle mops up the paint that drips from a sign: Spleen, written in Blood](docs/banner.jpg)
 
 # Spleen, the photo tidier
 
@@ -7,6 +7,10 @@
 By hand, you would open thousands of photos one by one. Spleen looks at all of them, sorts the clutter into groups and marks it for you. You look it over, tap what should stay, and press one button.
 
 Your spleen filters your blood. This one filters your photos, and it is written in [Blood](https://github.com/anomalyco/blood).
+
+**[Get Spleen](#install)** · [Watch the film, 53 seconds](https://github.com/NotPellew/spleen/releases/latest/download/spleen-film.mp4)
+
+![The phone app twice: screenshots marked for the trash, and below them copies, of which the best one stays](docs/phone.png)
 
 ## It learns what you call clutter
 
@@ -52,69 +56,29 @@ Spleen is new, though, so keep a backup, as you should anyway.
 
 ## Install
 
-**There is no download yet.** For now, Spleen is for people who can build a program themselves. You need two things: the program, which takes a few minutes, and the image model, which takes a strong graphics card. Without the model, Spleen builds and passes its tests, but can't scan photos.
+Get the file for your device from the [latest release](https://github.com/NotPellew/spleen/releases/latest). The image model is included, and nothing else is downloaded later.
 
-### 1. The image model
+**Android 13 or newer:** open `spleen-android.apk` on your phone, and allow your browser to install apps if Android asks. Android may warn you about an app from outside its store, and in some countries it makes you wait a day first.
 
-Spleen looks for a file named `kinds-1.spleen` (16 MB). It isn't in this repository, and is planned as a download with the first release. Until then, you can train one on Linux with an Nvidia card with 16 GB, [uv](https://docs.astral.sh/uv/), and common fonts such as DejaVu or Liberation:
+**Windows 11:** unpack `spleen-windows.zip` and double-click `spleen.exe`. Windows doesn't know who made it and says so. *More info*, then *Run anyway* starts it.
 
-```sh
-mkdir model
-uv run --script tools/train/pictures.py model
-uv run --script tools/train/train.py model kinds-1.spleen
-```
+1. Choose the folder with your photos. A window shows how far Spleen is.
+2. The review opens in your browser. Press *Finish* there when you are done, or close Spleen's window.
+3. To undo a move later, double-click again and choose the same folder.
 
-The first script downloads about 18 GB of public pictures and keeps 3 GB. The second takes about 25 minutes on a GeForce RTX 5070 Ti. Your model will not be exactly the one that the numbers above are about.
+If something goes wrong, the window stays open and says what to do. In a terminal, `.\spleen --help` lists the commands.
 
-### 2. The program
-
-Spleen needs exactly Blood 0.0.26, because Blood still changes a lot between versions. If you already have a newer one, set `BLOOD_TOOLCHAIN_AUTO=1`, and it gets the right one by itself on Linux.
-
-#### Linux
-
-You need an Intel Haswell, AMD Zen or newer processor, `git`, `curl` and Clang 16 or newer. On Ubuntu 24.04, `sudo apt install git curl clang` is enough.
+**Linux, such as Ubuntu 22.04 or newer:**
 
 ```sh
-curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.26
-export PATH="$HOME/.blood/bin:$PATH"
-
-git clone https://github.com/NotPellew/spleen && cd spleen
-blood pkg fetch
-blood build spleen.main --release -o spleen
+tar -xzf spleen-linux.tar.gz && cd spleen
+./spleen scan ~/Pictures
+./spleen review ~/Pictures
 ```
 
-Put `kinds-1.spleen` beside `spleen` or in `~/.local/share/spleen/`. If both have one, the one beside it counts. Then run `./spleen scan ~/Pictures` and `./spleen review ~/Pictures`. The review opens in your browser.
+The review opens in your browser.
 
-#### Windows 11
-
-You need an Intel Haswell, AMD Zen or newer processor, Clang 16 or newer with `lld-link` (both part of LLVM), the Visual Studio Build Tools with a Windows SDK, and [Blood 0.0.26 for Windows](https://github.com/anomalyco/blood/releases/tag/v0.0.26).
-
-```powershell
-blood pkg fetch
-blood build spleen.main --release -o spleen.exe
-python tools/windows_icon.py spleen.exe
-```
-
-The last line gives the program its icon and needs Python. You can leave it out.
-
-1. Put `kinds-1.spleen` beside `spleen.exe`, or in `%LOCALAPPDATA%\spleen`. The one beside it goes first.
-2. Double-click `spleen.exe` and choose the folder with your photos. A window shows how far Spleen is.
-3. The review opens in your browser. Press *Finish* there when you are done, or close Spleen's window.
-
-If something goes wrong, the window stays open and says what to do. To undo a move later, double-click again and choose the same folder. In a terminal, Spleen takes commands: `.\spleen --help` lists them.
-
-#### Android 13 or newer
-
-The app is built on Linux, with Blood and the packages from above. You also need a JDK (21 works), the Android NDK (r30 works), and the Android SDK with a platform and build tools (37 works).
-
-```sh
-export JAVA_HOME=... ANDROID_NDK_HOME=... ANDROID_HOME=...
-export PATH="$JAVA_HOME/bin:$PATH"
-python3 tools/build_android.py kinds-1.spleen spleen.apk
-```
-
-The app contains the model. Install it with `adb install spleen.apk`, and open it. It is signed with a key that the script makes on your computer, so it can't be updated later by an app from somebody else, including a future release.
+On a computer, you need an Intel Haswell, AMD Zen or newer processor, so most from 2013 on. `SHA256SUMS` in the release has a checksum for every file. You can also [build Spleen yourself](docs/BUILDING.md).
 
 ## Good to know
 
@@ -148,7 +112,7 @@ Any agent with a shell can use Spleen: `spleen --help` tells it everything. It c
 
 ## Develop
 
-[Install](#install) says what you need. The developer tools also need `uv`.
+[Build Spleen yourself](docs/BUILDING.md) says what you need. The developer tools also need `uv`.
 
 | Command | What it does |
 |---|---|
@@ -160,6 +124,7 @@ Any agent with a shell can use Spleen: `spleen --help` tells it everything. It c
 | `tools/check_scan.py`, `tools/check_review.py` | Check a built `spleen` on a made-up folder, the second one in Google Chrome. Both take `./spleen CACHE_DIR` and run with `uv run --script`, on Windows too. `CACHE_DIR` needs `kinds-1.spleen` and a folder `images` with some photos |
 | `tools/check_agent.py` | Lets Claude Code tidy a made-up folder. Uses your Claude account |
 | `tools/build_android.py MODEL OUTPUT.apk` | Builds the Android app. With `--test`, it also opens over the lock screen |
+| `tools/package.py LINUX WINDOWS APK MODEL FOLDER` | Packs the downloads for a release |
 | `tools/windows_icon.py spleen.exe` | Puts the icon into a built `spleen.exe`, on Windows |
 | `tools/make_icons.py` | Makes the icons for Android and Windows from `docs/icon.svg` and `docs/icon-one-colour.svg`. Needs Google Chrome. Run it with `uv run --script` |
 | `tools/train/pictures.py`, then `tools/train/train.py` | Make the image model. Needs an Nvidia card with 16 GB |
@@ -187,4 +152,4 @@ Any agent with a shell can use Spleen: `spleen --help` tells it everything. It c
 
 ## Licence
 
-Spleen's code is under the [MIT licence](LICENSE). The image model started from [TinyCLIP](https://github.com/wkcn/TinyCLIP) (MIT) and learned from [OpenAI's CLIP](https://github.com/openai/CLIP) (its repository is under MIT and doesn't mention the model files separately), with made-up pictures and public ones listed under CC BY 2.0 or 4.0, Apache 2.0, MIT or CDLA-Permissive 1.0. [`tools/train/pictures.py`](tools/train/pictures.py) names every collection.
+Spleen's code is under the [MIT licence](LICENSE). The image model started from [TinyCLIP](https://github.com/wkcn/TinyCLIP) (MIT) and learned from [OpenAI's CLIP](https://github.com/openai/CLIP) (its repository is under MIT and doesn't mention the model files separately), with made-up pictures and public ones listed under CC BY 2.0 or 4.0, Apache 2.0, MIT or CDLA-Permissive 1.0. [`tools/train/pictures.py`](tools/train/pictures.py) names every collection. [`docs/NOTICES.txt`](docs/NOTICES.txt) has the licences of everything that is part of a download.
