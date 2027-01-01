@@ -104,7 +104,7 @@ On a computer, you need an Intel Haswell, AMD Zen or newer processor, so most fr
 - Network drives over NFS.
 - Undo works only in the very folder the photos were moved in, not in a copy of it from a backup.
 
-**Not tested yet:** what cloud apps on a phone do when you delete, Windows 10, Android 13 to 16, phones other than Pixels, a full recycle bin, a real OneDrive account, Dropbox, Google Drive, network drives on Windows, a real power cut.
+**Not tested yet:** what cloud apps on a phone do when you delete, Windows 10, Android 13, phones other than Pixels (Android 14 to 16 ran only in an emulator), a full recycle bin, a real OneDrive account, Dropbox, Google Drive, network drives on Windows, a real power cut.
 
 ## Use it with an AI agent
 
