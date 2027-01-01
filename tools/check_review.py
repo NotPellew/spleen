@@ -302,6 +302,14 @@ with sync_playwright() as playwright:
     check(tree() == before, "the undo in German did not restore the folder")
     if pictures:
         german.screenshot(path=pictures / "german undone.png")
+    # A move made in German goes to a folder with a German name, and from there to the trash like any other.
+    until(german, "!document.querySelector('#move').disabled")
+    german.click("#move")
+    until(german, f"document.querySelector('#status').textContent.startsWith('{count - 1} Fotos aussortiert.')")
+    check({name.split("/")[1] for name in tree() if name.startswith("Aussortiert/")} == {"Screenshots", "Kopien"} and not (library / "Clutter").exists(), f"unexpected folders: {sorted(tree())}")
+    german.click("#undo")
+    until(german, f"document.querySelector('#status').textContent === '{count - 1} Fotos zurückgelegt.'")
+    check(tree() == before and not (library / "Aussortiert").exists(), "the undo of a German move did not restore the folder")
     until(german, LOADED)
     german.context.close()
 
@@ -423,7 +431,7 @@ with sync_playwright() as playwright:
     move_all()
     shutil.rmtree(library / "Clutter")
     undone = run("undo")
-    check(undone.returncode == 0 and f"{rest} files are not in Clutter any more" in undone.stdout, f"unexpected answer to an undo without Clutter: {undone.stdout}")
+    check(undone.returncode == 0 and f"{rest} files are not where Spleen put them any more" in undone.stdout, f"unexpected answer to an undo without Clutter: {undone.stdout}")
     check(run("undo").returncode == 1 and run("scan").returncode == 0, "cannot go on after Clutter was deleted")
 
     # The delete button, in a library of its own.

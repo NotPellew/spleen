@@ -243,12 +243,13 @@ priv fn ordered(view: std.sync.Mutex<View>, number: u64, photos: Vec<u64>) -> Ve
 }
 
 /// Moves the chosen photos, as far as each one is still suggested for the reason on the page.
-priv fn move_out(folder: str, view: std.sync.Mutex<View>, order: MoveOrder) -> Done
+priv fn move_out(folder: str, view: std.sync.Mutex<View>, order: MoveOrder, language: spleen.language.Language) -> Done
 needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem, Refusal } {
     let chosen = ordered(view, order.view, order.photos)?
     let current = spleen.scan.suggestions(folder)?
     let library = spleen.scan.library(folder)?
     let reserved = library.reserved()?
+    let side = library.side(language)?
     let transfers: Vec<spleen.moves.Transfer> = []
     let left: Vec<Left> = []
     // Each file once, with its better version and the offer it was shown for.
@@ -263,7 +264,7 @@ needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, 
             left.push(Left { path: file.path.clone(), why: .Changed })
             continue
         }
-        try { transfers.push(library.plan(offer.kind, file, better, mut reserved)?) } catch {
+        try { transfers.push(library.plan(offer.kind, side, file, better, mut reserved)?) } catch {
             std.NotFound { .. } => left.push(Left { path: file.path.clone(), why: .Missing }),
             std.sys.IoError { .. } => left.push(Left { path: file.path.clone(), why: .Refused }),
         }
@@ -298,7 +299,7 @@ priv fn work(
                 http.Response.no_content()
             },
             MOVE => {
-                let result = move_out(folder, view, req.json<MoveOrder>()?)?
+                let result = move_out(folder, view, req.json<MoveOrder>()?, language)?
                 let _ = moved.fetch_add(result.moved, .AcqRel)
                 http.Response.json(200, result)
             },

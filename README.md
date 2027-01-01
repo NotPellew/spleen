@@ -28,7 +28,7 @@ In a test with the author's own photos, it found 321 of 403 deleted photos that 
 |---|---|---|
 | Looks at | The whole phone, or one folder | One folder |
 | Marks | Screenshots, papers and receipts, copies, what you usually delete, and memes if you want | Screenshots, papers and receipts, copies |
-| Then | *Delete* puts them in the phone's trash | One button moves them to the folder `Clutter`, *Delete all* puts them in the trash |
+| Then | *Delete* puts them in the phone's trash | One button moves them to the folder `Clutter` (in German `Aussortiert`), *Delete all* puts them in the trash |
 | Undo | For 30 days, until Android empties its trash | Until you delete them |
 | Learns from you | Yes | Not yet |
 

@@ -46,10 +46,10 @@ fn page() -> Shown needs { http.App } fails { std.Malformed, std.json.Bad } {
     std.json.decode<Shown>(http.call_req(http.TestReq.get("/secret/data")).body_text()?)?
 }
 
-/// Moves the photos with these paths, as shown on `page`.
-fn move_these(page: Shown, paths: Vec<str>) -> Done needs { http.App } fails { std.Malformed, std.json.Bad } {
+/// Moves the photos with these paths, as shown on `page`, for somebody who reads `language`.
+fn move_these(page: Shown, paths: Vec<str>, language: str = "en") -> Done needs { http.App } fails { std.Malformed, std.json.Bad } {
     let photos = [o.id for o in page.offers if paths.contains(o.path)]
-    std.json.decode<Done>(http.call_req(http.TestReq.post("/secret/move").json(MoveOrder { view: page.view, photos })).body_text()?)?
+    std.json.decode<Done>(http.call_req(http.TestReq.post("/secret/move").header("accept-language", language).json(MoveOrder { view: page.view, photos })).body_text()?)?
 }
 
 fn paths(page: Shown) -> Vec<str> { [o.path.clone() for o in page.offers] }
@@ -138,6 +138,30 @@ test "only the chosen photos move, and undo takes back the batch it was asked fo
             // A page from before does not undo what came after.
             assert move_these(page()?, ["bill.jpg"])?.moved == 1
             for batch in [2u64, 1] { assert http.call_req(http.TestReq.post("/secret/undo").json(UndoOrder { batch })).status == 409 }
+        }
+    }
+}
+
+test "the folder has a name in the person's language, stays the only one, and is never somebody else's" {
+    provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.SimNames, std.sys.Env.Fixed(home()?), std.sim.SimClockStore, std.sim.SimClock, spleen.trash.InFolders, Window } {
+        set_up()?
+        provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
+            assert move_these(page()?, ["bill.jpg", "trip/best (1).jpg"], "de")?.moved == 2
+            assert std.sys.Fs.exists("$FOLDER/Aussortiert/Belege/bill.jpg")? && std.sys.Fs.exists("$FOLDER/Aussortiert/Kopien/trip/best (1).jpg")?
+            // In another language, the same folder goes on.
+            assert move_these(page()?, ["Screenshot_1.png"], "en")?.moved == 1
+            assert std.sys.Fs.exists("$FOLDER/Aussortiert/Screenshots/Screenshot_1.png")? && !std.sys.Fs.exists("$FOLDER/Clutter")?
+            assert http.call_req(http.TestReq.post("/secret/show")).status == 204 && Watched.seen() == ["$FOLDER/Aussortiert"]
+            for batch in [2u64, 1] { assert http.call_req(http.TestReq.post("/secret/undo").json(UndoOrder { batch })).status == 200 }
+            assert paths(page()?) == ALL && !std.sys.Fs.exists("$FOLDER/Aussortiert")?
+            // Somebody's own folder with that name is neither shown nor filled.
+            put("Aussortiert/Urlaub/mine.jpg", "mine")?
+            assert !page()?.clutter && move_these(page()?, ["bill.jpg"], "de")?.moved == 1
+            assert std.sys.Fs.exists("$FOLDER/Clutter/Papers/bill.jpg")?
+            // All that Spleen brought can be deleted, and nothing else.
+            let ready = page()?.deletable
+            assert ready.files == 1 && http.call_req(http.TestReq.post("/secret/delete").json(DeleteOrder { id: ready.id })).status == 200
+            assert !std.sys.Fs.exists("$FOLDER/Clutter/Papers/bill.jpg")? && std.sys.Fs.read_text("$FOLDER/Aussortiert/Urlaub/mine.jpg")? == "mine"
         }
     }
 }

@@ -8,9 +8,12 @@ fn put(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 test "Clutter that Spleen made further down is no photo folder, but somebody's own is" {
     provide { std.sys.MemFs } {
         for path in ["a.jpg", "Clutter/b.jpg", "trip/c.jpg", "trip/Clutter/Copies/d.jpg", "room/Clutter/Copies/e.jpg", "room/Clutter/f.jpg"] { put("/photos/$path")? }
+        for path in ["Aussortiert/Kopien/g.jpg", "Aussortiert/mine.jpg", "trip/Aussortiert/Belege/h.jpg", "room/Aussortiert/Belege/i.jpg", "room/Aussortiert/j.jpg"] { put("/photos/$path")? }
         let found = walk("/photos", .Computer).photos
         found.sort()
-        assert found == ["a.jpg", "room/Clutter/Copies/e.jpg", "room/Clutter/f.jpg", "trip/c.jpg"]
+        assert found == ["a.jpg", "room/Aussortiert/Belege/i.jpg", "room/Aussortiert/j.jpg", "room/Clutter/Copies/e.jpg", "room/Clutter/f.jpg", "trip/c.jpg"]
+        put("/others/Aussortiert/Urlaub/k.jpg")?
+        assert walk("/others", .Computer).photos == ["Aussortiert/Urlaub/k.jpg"]
     }
 }
 

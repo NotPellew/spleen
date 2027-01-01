@@ -12,7 +12,8 @@ const USAGE: str = "usage: spleen COMMAND [--json] FOLDER [PHOTO...]
 spleen --help explains more."
 
 const HELP: str = "Spleen finds clutter in a photo folder: screenshots, papers and receipts, and copies.
-A person approves on a local page, and the approved photos move to FOLDER/Clutter.
+A person approves on a local page, and the approved photos move to FOLDER/Clutter,
+or to FOLDER/Aussortiert if that page was in German.
 Nothing is deleted unless the person presses Delete on the review page, and that goes to the trash.
 
 usage: spleen COMMAND [--json] FOLDER [PHOTO...]
@@ -270,7 +271,7 @@ fn undo(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, st
             for path in result.unsure { say("not the file that Spleen moved, because it was edited or replaced since: ${plain(path)}")? }
             // People delete what is in Clutter, so that can be many.
             let gone = [l.path.clone() for l in result.left if l.why is .Missing].len()
-            if gone > 0 { say("$gone files are not in ${spleen.moves.CLUTTER} any more")? }
+            if gone > 0 { say("$gone files are not where Spleen put them any more")? }
             say("${result.put_back} of ${handled.len()} files are back")?
         }
         if result.left.any({ l => !(l.why is .Missing) }) { 1 } else { 0 }

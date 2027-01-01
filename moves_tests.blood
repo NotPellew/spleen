@@ -72,7 +72,7 @@ fn plan_all(l: Library, places: Vec<str>) -> Vec<Transfer> needs { std.sys.Fs } 
     let out: Vec<Transfer> = []
     for place in places {
         let st = std.sys.Fs.lstat("${l.root}/$place")?
-        out.push(l.plan(.Copy, Stamp { path: place.clone(), inode: st.inode, bytes: st.len, modified_ns: st.modified.ns }, .None, mut reserved)?)
+        out.push(l.plan(.Copy, .English, Stamp { path: place.clone(), inode: st.inode, bytes: st.len, modified_ns: st.modified.ns }, .None, mut reserved)?)
     }
     move out
 }

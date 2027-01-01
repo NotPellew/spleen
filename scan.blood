@@ -101,12 +101,13 @@ pub const WHOLE: str = "."
 
 priv fn is_clutter(name: str) -> bool { spleen.system.is_same_name(name, spleen.moves.CLUTTER) }
 
-/// Whether `found` is all that is in a Clutter folder made by Spleen.
-priv fn is_ours(found: [std.sys.DirEntry]) -> bool {
-    for entry in found {
-        if !(entry.kind is .Dir) || !(entry.name == "Screenshots" || entry.name == "Papers" || entry.name == "Copies") { return false }
-    }
-    found.len() > 0
+/// Whether the folder at `place` with `found` in it is a Clutter folder made by Spleen. That of a library itself stays
+/// one when its person puts something else there, too.
+priv fn is_ours(place: str, found: [std.sys.DirEntry]) -> bool {
+    let name = std.path.file_name(place) ?? ""
+    let language = if is_clutter(name) { spleen.language.Language.English } else if spleen.system.is_same_name(name, spleen.moves.SORTED_OUT) { spleen.language.Language.German } else { return false }
+    let ours = [true for entry in found if spleen.moves.is_kind_folder(entry, language)].len()
+    ours > 0 && (ours == found.len() || place == name)
 }
 
 /// What a scan runs on. A phone has no Clutter: what an older Spleen moved there counts like any other photo.
@@ -154,7 +155,7 @@ priv fn walk(root: str, device: Device) -> Names needs { std.sys.Fs } {
             continue
         }
         if !folder.is_empty() && match device {
-            .Computer => is_clutter(std.path.file_name(folder) ?? "") && is_ours(found.entries),
+            .Computer => is_ours(folder, found.entries),
             .Phone => found.entries.any({ entry => entry.name == ".nomedia" }),
         } { continue }
         out.unreachable += found.invalid.len()
