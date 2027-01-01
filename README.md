@@ -119,7 +119,7 @@ The app contains the model. Install it with `adb install spleen.apk`, and open i
 ## Good to know
 
 **Phones**
-- Spleen sees the photos of all apps, also downloads and those from WhatsApp. If you delete a photo from there, it will probably be missing from the chat, too.
+- Spleen sees the photos of all apps, also downloads and those from WhatsApp. If you delete a photo from WhatsApp, it will be gone from the chat, too.
 - Android asks you before the app may see your photos, before each deletion and before each undo.
 - One deletion takes up to 2,000 photos, because Android accepts no more in one question. Then there is a next one.
 - After a deletion, everything that you left counts as worth keeping, also what you didn't scroll to. The more you look through, the better it learns.

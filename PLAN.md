@@ -202,7 +202,7 @@ Not tested: Dropbox, OneDrive, Google Drive.
 ## Still to check
 
 - Blood 0.0.26 on Windows, with all changes since. The upgrade of 2026-12-30 closed the known gaps of 0.0.23, whose compiler misses some uses of freed memory. Passed on Linux: all tests, `check_scan.py` and `check_review.py`; the model's answers are the same to the last digit, and each version undoes the other's moves. Passed in the emulator with Android 17: scan, refuse, move, undo, end the app during a move, delete, and the large view. On a Pixel 10a, the owner uses the app since 2026-12-31, with the faster library for newer phones.
-- Whether a photo that is deleted from WhatsApp's folder disappears from the chat, and what cloud apps do with their copy.
+- What cloud apps do with their copy when a photo is deleted on a phone. In WhatsApp, the owner saw on 2027-01-01, the photo is gone from the chat and can be downloaded again, at least for a while.
 - Android 13 to 16, and phones from other makers.
 - That sharing the small model is fine. It started from TinyCLIP (MIT) and learned from OpenAI's CLIP, whose MIT-licensed repository doesn't mention the model files' licence separately. Its pictures are listed under CC BY 2.0 or 4.0, Apache 2.0, MIT or CDLA-Permissive 1.0, by those who published the collections. Name all sources with the model. OpenAI's model card also calls any deployed use of CLIP itself out of scope, as advice, not as a licence. And for the website screenshots, the licence is that of whoever collected them, not of the websites.
 - Trademarks and web addresses for the name Spleen. A pixel font on GitHub already uses it.
