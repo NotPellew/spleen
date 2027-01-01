@@ -146,6 +146,14 @@ priv fn top_of(e: Entry) -> str { e.clutter[0..e.clutter.find("/") ?? e.clutter.
 pub fn Library.contents(l: Library) -> Contents needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     let known: Vec<Entry> = []
     let there: Vec<(Entry, str)> = []
+    let visible: u64 = 0
+    // What nobody can be shown is not deleted.
+    let shown: Vec<str> = []
+    for language in BOTH {
+        let files = l.visible(language)?
+        visible += files
+        if files > 0 { shown.push(folder_in(language)) }
+    }
     let numbers = if look(l.records)? is .None { [] } else { l.numbers()? }
     for number in numbers {
         // What an unreadable record is about stays, like all that Spleen knows nothing of.
@@ -154,12 +162,10 @@ pub fn Library.contents(l: Library) -> Contents needs { std.sys.Fs, spleen.syste
         batch.renumber(l.folder()?)
         for e in batch.entries {
             known.push(e.clone())
-            if batch.stage is .Gone && l.is_in_clutter(e) { there.push((e.clone(), batch.mark.clone())) }
+            if batch.stage is .Gone && shown.contains(top_of(e)) && l.is_in_clutter(e) { there.push((e.clone(), batch.mark.clone())) }
         }
     }
     let residents = [Resident { entry: e.clone(), mark: mark.clone(), ground: l.standing(e, known) } for (e, mark) in there]
-    let visible: u64 = 0
-    for language in BOTH { visible += l.visible(language)? }
     Contents { library: l.clone(), known, residents, visible }
 }
 

@@ -587,7 +587,8 @@ pub fn Library.side(l: Library, asked: spleen.language.Language) -> spleen.langu
     if l.uses(other)? || asked is .German && look(l.at(SORTED_OUT))? is .Some(_) { other } else { asked }
 }
 
-/// Whether `place` is still on the side that photos go to. Another Spleen or a person may have made a folder since.
+/// Whether `place` is still on the side that photos go to. Another Spleen or a person may have made a folder since, so
+/// this is asked right before each move.
 priv fn Library.is_right_side(l: Library, place: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let side = if place.starts_with("$SORTED_OUT/") { spleen.language.Language.German } else { spleen.language.Language.English }
     l.side(side)? == side
@@ -636,7 +637,7 @@ fn Library.ready(l: Library, t: Transfer, reserved: Reserved) -> Identity needs 
     if reserved.places.contains(as_reserved(t.to)) { fail Outcome.Taken }
     if !l.has_real_folders(t.from)? || !l.has_real_folders(t.to)? { fail Outcome.Refused }
     let .Some(st) = look(l.at(t.from))? else { fail Outcome.Missing }
-    if !t.file.is(st) || !l.is_right_side(t.to)? { fail Outcome.Changed }
+    if !t.file.is(st) { fail Outcome.Changed }
     if look(l.at(t.to))? is .Some(_) { fail Outcome.Taken }
     let .Some(file) = identity(st) else { fail Outcome.Unsupported }
     file
@@ -685,7 +686,7 @@ priv fn Library.carry_out(l: Library, number: u64, move batch: Batch, resumes: b
     let is_undo = batch.stage is .Returning
     let tried: Vec<Tried> = []
     for e in batch.entries {
-        tried.push(if !is_undo { l.rename(e.home, e.clutter, .Some(e.clone()), batch.mark, mut known) }
+        tried.push(if !is_undo { if (try l.is_right_side(e.clutter)) is .Ok(true) { l.rename(e.home, e.clutter, .Some(e.clone()), batch.mark, mut known) } else { .Failed(.Changed) } }
             else if l.see(e.clutter, e) is .Nothing { if resumes { .Unknown } else { .Failed(.Missing) } }
             else { l.rename(e.clutter, e.home, .None, batch.mark, mut known) })
     }
