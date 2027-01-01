@@ -729,7 +729,7 @@ pub fn Model.status(m: Model) -> str {
     }
     if !m.looked { return "" }
     let skipped = if m.skipped == 0 { "" } else { m.words.skipped(m.skipped) }
-    if m.offers.any({ o => !(o.group is .Rest { .. }) }) { skipped } else { "${m.words.tidy()} $skipped" }
+    if m.approved() > 0 || m.offers.any({ o => !(o.group is .Rest { .. }) }) { skipped } else { "${m.words.tidy()} $skipped" }
 }
 
 priv fn font(size: f32, face: u8) -> ui.Font { ui.Font { size_pt: size, face, explicit_face: true } }

@@ -351,7 +351,7 @@ fails { std.sys.IoError, spleen.scan.Problem, spleen.moves.Problem, spleen.visio
             let done = [true for photo in o.photos if match spleen.system.Names.find(photo) { .Trashed => !o.is_undo, .At { .. } => o.is_undo, _ => false }].len()
             let report = spleen.phone.Report { is_undo: o.is_undo }
             if answer.agreed { report = spleen.phone.Report { is_undo: o.is_undo, done, refused: o.photos.len() - done + o.unlisted, changed: o.changed, lonely: o.lonely } }
-            if !o.is_undo && !answer.agreed { notes().forget(Turn.asked_about())? }
+            if !o.is_undo { if answer.agreed { notes().answered(Turn.asked_about())? } else { notes().forget(Turn.asked_about())? } }
             Turn.ask_about(0)
             // The screen waits for this one like for a scan, because it may mark more photos.
             let learns = answer.agreed && !o.is_undo && done > 0 && !std.sys.Fs.exists(unlearned())?

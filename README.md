@@ -16,7 +16,7 @@ Your spleen filters your blood. This one filters your photos, and it is written 
 
 Your clutter isn't mine. So the phone app looks at what is in your phone's trash and what you left alone, and marks photos like those you deleted, in a group of their own. After each deletion it looks again, and often finds more. That works for any kind of picture, not only for those Spleen knows.
 
-- It starts once 20 photos are in the trash and at least 50 stay. What you deleted before you had Spleen counts, too.
+- It starts once 20 photos are in the trash and at least 50 stay. Screenshots and copies don't count, because Spleen finds those anyway. What you deleted before you had Spleen counts, too.
 - Undo takes the lesson back. A photo that you let stay counts three times.
 - What it learned stays on your phone. A switch turns it off, and then Spleen forgets everything.
 

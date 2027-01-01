@@ -96,7 +96,7 @@ pub fn Words.learning(w: Words, done: u64, all: u64) -> str {
 pub fn Words.learn(w: Words) -> str { w.say("Learn from what I delete", "Aus meinem Löschen lernen") }
 pub fn Words.learned(w: Words, learns: bool, went: u64) -> str {
     if !learns { return w.say("Off. Spleen forgot what it learned.", "Aus. Spleen hat alles Gelernte vergessen.") }
-    if went == 0 { return w.say("Starts once ${spleen.learn.LEAST} photos are in your trash and at least ${spleen.learn.LEAST_KEPT} stay. It all stays on your phone.", "Beginnt, sobald ${spleen.learn.LEAST} Fotos im Papierkorb sind und mindestens ${spleen.learn.LEAST_KEPT} bleiben. Alles bleibt auf deinem Handy.") }
+    if went == 0 { return w.say("Starts once ${spleen.learn.LEAST} photos are in your trash and at least ${spleen.learn.LEAST_KEPT} stay. Screenshots and copies don't count. It all stays on your phone.", "Beginnt, sobald ${spleen.learn.LEAST} Fotos im Papierkorb sind und mindestens ${spleen.learn.LEAST_KEPT} bleiben. Screenshots und Kopien zählen nicht mit. Alles bleibt auf deinem Handy.") }
     w.say("Learned from ${w.photos(went)}. It all stays on your phone.", "Aus ${w.photos(went)} gelernt. Alles bleibt auf deinem Handy.")
 }
 pub fn Words.memes(w: Words) -> str { w.say("Suggest memes, too", "Auch Memes vorschlagen") }

@@ -88,6 +88,10 @@ fn Notes.numbers(n: Notes) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoEr
 
 priv fn Notes.path(n: Notes, number: u64) -> str { std.path.join(n.folder, "$number.json") }
 
+/// This file is there until the system has answered. If Spleen is stopped while its person is asked, the question can
+/// stay on the screen, and a yes still counts.
+priv fn Notes.open_question(n: Notes, number: u64) -> str { std.path.join(n.folder, "$number.asked") }
+
 /// Nothing if the note can't be read now.
 priv fn Notes.photos(n: Notes, number: u64) -> Option<Vec<str>> needs { std.sys.Fs } {
     let text = (try std.sys.Fs.read_text(n.path(number))).ok()?
@@ -95,20 +99,27 @@ priv fn Notes.photos(n: Notes, number: u64) -> Option<Vec<str>> needs { std.sys.
 }
 
 /// Throws a note away, because the system did not do what it says.
-pub fn Notes.forget(n: Notes, number: u64) needs { std.sys.Fs } fails { std.sys.IoError } { if std.sys.Fs.exists(n.path(number))? { std.sys.Fs.remove(n.path(number))? } }
+pub fn Notes.forget(n: Notes, number: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(n.path(number))? { std.sys.Fs.remove(n.path(number))? }
+    n.answered(number)?
+}
+
+/// The system has answered, so from now on only its trash says what this note is about.
+pub fn Notes.answered(n: Notes, number: u64) needs { std.sys.Fs } fails { std.sys.IoError } { if std.sys.Fs.exists(n.open_question(number))? { std.sys.Fs.remove(n.open_question(number))? } }
 
 /// Writes down what the system is about to be asked for, and returns the note's number.
 pub fn Notes.add(n: Notes, photos: Vec<str>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     let known = n.numbers()?
     let number = if known.is_empty() { 1 } else { known[known.len() - 1] + 1 }
     std.sys.Fs.make_dir_all(n.folder)?
+    std.sys.Fs.write_durable(n.open_question(number), "", .Stable)?
     std.sys.Fs.write_durable(n.path(number), std.json.encode(photos), .Stable)?
     number
 }
 
 /// The newest note with a photo that is in the trash now, for an undo. All others leave their notes: if one of them gets
 /// there later, somebody else put it there. So this has to be called whenever something may have changed. The system may
-/// still be asking its person about the note `asking`, so that one has to wait.
+/// still be asking its person about the note `asking`, so that one has to wait. One without an answer stays as it is.
 pub fn Notes.tidy(n: Notes, asking: u64) -> Option<u64> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
     let there = spleen.system.Names.trashed()?
     let newest: Option<u64> = .None
@@ -118,11 +129,13 @@ pub fn Notes.tidy(n: Notes, asking: u64) -> Option<u64> needs { std.sys.Fs, sple
         let .Some(photos) = n.photos(number) else { continue }
         // If the list leaves some out, only a photo that is seen elsewhere has surely left the trash.
         let rest = [photo.clone() for photo in photos if there.photos.contains(photo) || !there.has_all && !(spleen.system.Names.find(photo) is .At { .. })]
+        let is_open = std.sys.Fs.exists(n.open_question(number))?
         if rest.is_empty() {
+            if is_open { continue }
             std.sys.Fs.remove(n.path(number))?
             continue
         }
-        if rest.len() < photos.len() { std.sys.Fs.write_durable(n.path(number), std.json.encode(rest), .Stable)? }
+        if rest.len() < photos.len() && !is_open { std.sys.Fs.write_durable(n.path(number), std.json.encode(rest), .Stable)? }
         if ![true for photo in rest if there.photos.contains(photo)].is_empty() { newest = .Some(number) }
     }
     newest
