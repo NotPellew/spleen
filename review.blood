@@ -338,8 +338,9 @@ priv fn random_name() -> str needs { std.sys.Random } fails { std.os.Errno } {
 }
 
 /// Opens the review page for `folder` in the browser and serves it until the page is finished or
-/// the program is interrupted.
-pub fn run(folder: str, words: spleen.window.Words) -> Totals needs { std.sys.Stdio, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, spleen.desktop.Desktop, spleen.trash.Trash }
+/// the program is interrupted. Only with `own_window`, where a person reads along and no agent, is the page's secret
+/// address printed.
+pub fn run(folder: str, words: spleen.window.Words, own_window: bool) -> Totals needs { std.sys.Stdio, std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, spleen.desktop.Desktop, spleen.trash.Trash }
 fails { std.sys.IoError, std.os.Errno, http.RouteConflict, Problem, spleen.scan.Problem, spleen.moves.Problem } {
     let _ = spleen.scan.suggestions(folder)?
     let library = spleen.scan.library(folder)?
@@ -350,8 +351,10 @@ fails { std.sys.IoError, std.os.Errno, http.RouteConflict, Problem, spleen.scan.
     defer { std.sys.Signals.close(move signals) ?? () }
     let listener = http.listen_on(http.LOOPBACK, 0)?
     defer { std.sys.Net.close(move listener) ?? () }
-    if (try spleen.desktop.Desktop.browse("http://127.0.0.1:${std.sys.Net.local_port(listener)?}/open/$code")) is .Err(_) { fail .NoBrowser }
+    let address = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+    if (try spleen.desktop.Desktop.browse("$address/open/$code")) is .Err(_) { fail .NoBrowser }
     std.sys.Stdio.eprintln(words.page_open())
+    if own_window { std.sys.Stdio.eprintln(words.way_back("$address/$secret/")) }
     let options = http.ServeOptions { tick_ms: .Some(200), drain_ms: 1000 }
     provide { Session.Page(library.root.clone(), spleen.scan.drops(folder)?, move code, move secret) } {
         http.serve_on_signals(listener, signals, options) { _ => if Session.is_finished() { .Stop } else { .Continue } }?

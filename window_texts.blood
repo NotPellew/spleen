@@ -44,6 +44,9 @@ pub fn Words.next(w: Words) -> str {
     )
 }
 pub fn Words.page_open(w: Words) -> str { w.say("The review page is open in the browser. This command ends when Finish is pressed there.", "Die Seite ist im Browser offen. Dieses Fenster geht zu, wenn du dort auf Fertig klickst.") }
+pub fn Words.way_back(w: Words, link: str) -> str {
+    w.say("If you don't see it, hold Ctrl and click this link, or copy it into your browser:\n$link", "Falls du sie nicht siehst, klick mit gedrückter Strg-Taste auf diesen Link oder kopier ihn in den Browser:\n$link")
+}
 pub fn Words.totals(w: Words, moved: u64, put_back: u64, deleted: u64) -> str {
     let trashed = if deleted == 0 { "" } else { w.say(", ${w.number(deleted)} put in the trash", ", ${w.number(deleted)} in den Papierkorb gelegt") }
     "${w.say("${w.number(moved)} photos moved to Clutter, ${w.number(put_back)} put back", "${w.language.photos(moved)} nach Clutter verschoben, ${w.number(put_back)} zurückgelegt")}$trashed"

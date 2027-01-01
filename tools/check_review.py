@@ -73,7 +73,8 @@ def start(window: bool = False) -> tuple[subprocess.Popen[bytes], str]:
     """`window` is for Windows, and gives Spleen a window that can be closed."""
     (base / "link").unlink(missing_ok=True)
     flags = (subprocess.CREATE_NEW_CONSOLE if window else subprocess.CREATE_NO_WINDOW) if windows else 0
-    process = subprocess.Popen([spleen, "review", library], env=environment, cwd=base / "bin", creationflags=flags)
+    with (base / "said").open("ab") as said:
+        process = subprocess.Popen([spleen, "review", library], env=environment, cwd=base / "bin", creationflags=flags, stderr=said)
     return process, link_from(process)
 
 
@@ -123,9 +124,10 @@ def in_trash() -> dict[str, Path]:
     """The files of `library` in the system's trash, by where they were in it."""
     if windows:
         return {old.relative_to(library).as_posix(): file for old, (file, _) in on_windows.in_bin(library).items()}
-    notes = (base / "data/Trash/info").glob("*.trashinfo")
-    places = {base / "data/Trash/files" / note.stem: unquote(note.read_text().splitlines()[1].removeprefix("Path=")) for note in notes}
-    return {Path(place).relative_to(library).as_posix(): file for file, place in places.items() if file.exists() and Path(place).is_relative_to(library)}
+    # A note is complete before its file comes. Without a file, it may have been cut off.
+    notes = {file: (base / "data/Trash/info" / f"{file.name}.trashinfo").read_text() for file in (base / "data/Trash/files").glob("*")}
+    places = {file: Path(unquote(note.splitlines()[1].removeprefix("Path="))) for file, note in notes.items()}
+    return {place.relative_to(library).as_posix(): file for file, place in places.items() if place.is_relative_to(library)}
 
 
 def take_back() -> None:
@@ -561,6 +563,9 @@ with sync_playwright() as playwright:
         on_windows.press_enter(first)
         on_windows.choose_folder(first, chosen)
         page.goto(link_from(first))
+        # The window shows the way back to the page, for somebody who closed it.
+        on_windows.wait_for_text(first, page.url)
+        page.reload()
         # A second one for the same folder meanwhile has its own page, and no photo moves twice.
         second = double_click()
         on_windows.choose_folder(second, chosen)
@@ -585,6 +590,8 @@ with sync_playwright() as playwright:
         check(tree(chosen) == whole, "a double-click did not leave the folder as it was after undo")
     browser.close()
 
+said = (base / "said").read_text("utf-8", "replace")
+check("review page is open" in said and "http" not in said, "the command showed the page's link, which would let an agent approve")
 if windows:
     on_windows.stop_sync(library)
 print("\n".join(faults + complaints) or "ok")

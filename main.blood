@@ -109,6 +109,8 @@ priv struct Order {
     json: bool
     dropped: bool
     words: spleen.window.Words = spleen.window.Words {}
+    /// Whether a double-click opened a window just for this.
+    own_window: bool = false
 }
 
 /// `text` without anything that could break a line or control a terminal.
@@ -222,7 +224,7 @@ fn drop(o: Order, dropped: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.
 
 fn review(o: Order) -> u8 needs { std.sys.Fs, spleen.system.Names, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, spleen.desktop.Desktop, spleen.trash.Trash, std.sys.Stdio } {
     try {
-        let totals = spleen.review.run(o.folder, o.words)?
+        let totals = spleen.review.run(o.folder, o.words, o.own_window)?
         say(if o.json { std.json.encode(totals) } else { o.words.totals(totals.moved, totals.put_back, totals.deleted) })?
         0
     } catch {
@@ -315,7 +317,7 @@ fn tidy(beside: str, words: spleen.window.Words) -> bool needs { spleen.dialog.D
         },
     }
     std.sys.Stdio.eprintln("\n${words.looking(plain(folder))}")
-    let order = Order { command: "", folder, photos: [], json: false, dropped: false, words }
+    let order = Order { command: "", folder, photos: [], json: false, dropped: false, words, own_window: true }
     if scan(order, beside) != 0 { return false }
     // If this fails, the review will, too, and say why.
     if !((try has_work(order.folder)).ok() ?? true) {
