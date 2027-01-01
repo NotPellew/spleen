@@ -65,18 +65,11 @@ test "only photos that Spleen moved and that are still the same go to the trash,
         }
         assert delete_all(l)?.gone == 2 && trashed()? == ["again", "again", "one", "two"]
         assert std.sys.Fs.exists("$TRASH/files/a (2).2.jpg")? && std.sys.Fs.exists("$TRASH/info/${"ü".repeat(120)}.jpg.trashinfo")?
-        // The folder with the German name is no different, also if both are there.
-        put("${l.root}/b.jpg", "german")?
-        put("${l.root}/Aussortiert/mine.jpg", "somebody else's")?
-        let taken = l.reserved()?
-        let _ = l.apply([l.plan(.Copy, .German, stamp(l, "b.jpg")?, .None, mut taken)?])?
-        assert std.sys.Fs.exists("${l.root}/Aussortiert/Kopien/b.jpg")? && delete_all(l)? == Deleted { gone: 1, others: 3 }
-        assert trashed()?.contains("german") && std.sys.Fs.exists("${l.root}/Aussortiert/mine.jpg")?
         // Without a trash, all stay.
         put("${l.root}/a.jpg", "last")?
         move_copy(l, "a.jpg", "")?
         let refused = provide { spleen.trash.Full } { delete_all(l)? }
-        assert refused == Deleted { refused: 1, why: .NoRoom, others: 3 } && ready_to_go(l)? == 1
+        assert refused == Deleted { refused: 1, why: .NoRoom, others: 2 } && ready_to_go(l)? == 1
     }
 }
 

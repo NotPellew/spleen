@@ -142,6 +142,12 @@ test "only the chosen photos move, and undo takes back the batch it was asked fo
     }
 }
 
+/// Deletes the one photo that can be deleted.
+fn delete_all() needs { http.App } fails { std.Malformed, std.json.Bad } {
+    let ready = page()?.deletable
+    assert ready.files == 1 && http.call_req(http.TestReq.post("/secret/delete").json(DeleteOrder { id: ready.id })).status == 200
+}
+
 test "the folder has a name in the person's language, stays the only one, and is never somebody else's" {
     provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.SimNames, std.sys.Env.Fixed(home()?), std.sim.SimClockStore, std.sim.SimClock, spleen.trash.InFolders, Window } {
         set_up()?
@@ -154,14 +160,20 @@ test "the folder has a name in the person's language, stays the only one, and is
             assert http.call_req(http.TestReq.post("/secret/show")).status == 204 && Watched.seen() == ["$FOLDER/Aussortiert"]
             for batch in [2u64, 1] { assert http.call_req(http.TestReq.post("/secret/undo").json(UndoOrder { batch })).status == 200 }
             assert paths(page()?) == ALL && !std.sys.Fs.exists("$FOLDER/Aussortiert")?
-            // Somebody's own folder with that name is neither shown nor filled.
+            // Somebody's own folder with the other name is shown as well, because nobody deletes what they were not shown.
+            assert move_these(page()?, ["bill.jpg"], "de")?.moved == 1
+            put("Clutter/mine.jpg", "mine")?
+            assert http.call_req(http.TestReq.post("/secret/show")).status == 204 && Watched.seen() == ["$FOLDER/Aussortiert", "$FOLDER/Clutter", "$FOLDER/Aussortiert"]
+            delete_all()?
+            assert !std.sys.Fs.exists("$FOLDER/Aussortiert/Belege/bill.jpg")? && std.sys.Fs.read_text("$FOLDER/Clutter/mine.jpg")? == "mine"
+            // Somebody's own folder with the German name is neither shown nor filled.
+            std.sys.Fs.remove_tree("$FOLDER/Aussortiert")?
+            std.sys.Fs.remove_tree("$FOLDER/Clutter")?
             put("Aussortiert/Urlaub/mine.jpg", "mine")?
-            assert !page()?.clutter && move_these(page()?, ["bill.jpg"], "de")?.moved == 1
-            assert std.sys.Fs.exists("$FOLDER/Clutter/Papers/bill.jpg")?
-            // All that Spleen brought can be deleted, and nothing else.
-            let ready = page()?.deletable
-            assert ready.files == 1 && http.call_req(http.TestReq.post("/secret/delete").json(DeleteOrder { id: ready.id })).status == 200
-            assert !std.sys.Fs.exists("$FOLDER/Clutter/Papers/bill.jpg")? && std.sys.Fs.read_text("$FOLDER/Aussortiert/Urlaub/mine.jpg")? == "mine"
+            assert !page()?.clutter && move_these(page()?, ["Screenshot_2.png"], "de")?.moved == 1
+            assert std.sys.Fs.exists("$FOLDER/Clutter/Screenshots/Screenshot_2.png")?
+            delete_all()?
+            assert !std.sys.Fs.exists("$FOLDER/Clutter/Screenshots/Screenshot_2.png")? && std.sys.Fs.read_text("$FOLDER/Aussortiert/Urlaub/mine.jpg")? == "mine"
         }
     }
 }

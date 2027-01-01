@@ -67,12 +67,12 @@ fn tree(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } 
     move out
 }
 
-fn plan_all(l: Library, places: Vec<str>) -> Vec<Transfer> needs { std.sys.Fs } fails { std.sys.IoError, NotFound, Problem } {
+fn plan_all(l: Library, places: Vec<str>, side: spleen.language.Language = .English) -> Vec<Transfer> needs { std.sys.Fs } fails { std.sys.IoError, NotFound, Problem } {
     let reserved = l.reserved()?
     let out: Vec<Transfer> = []
     for place in places {
         let st = std.sys.Fs.lstat("${l.root}/$place")?
-        out.push(l.plan(.Copy, .English, Stamp { path: place.clone(), inode: st.inode, bytes: st.len, modified_ns: st.modified.ns }, .None, mut reserved)?)
+        out.push(l.plan(.Copy, side, Stamp { path: place.clone(), inode: st.inode, bytes: st.len, modified_ns: st.modified.ns }, .None, mut reserved)?)
     }
     move out
 }
@@ -906,6 +906,24 @@ test "a file that changed since it was approved stays where it is" {
 fn undo_newest(l: Library) -> Vec<Outcome> needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError, Problem } {
     let .Some(newest) = l.newest()? else { fail .NothingToUndo }
     outcomes(l.undo(.Some(newest.batch))?)
+}
+
+test "a move that was planned for one folder does not go there once the other is in use, or somebody made one like it" {
+    provide { std.sim.SimDisk, std.sys.SimFs, SimNames } {
+        let l = library()
+        for place in ["a.jpg", "b.jpg", "c.jpg"] { put("${l.root}/$place", place)? }
+        // Two Spleens plan at the same time, for people with different languages.
+        let german = plan_all(l, ["a.jpg"], .German)?
+        let english = plan_all(l, ["b.jpg"])?
+        assert outcomes(l.apply(german)?) == [.Moved] && outcomes(l.apply(english)?) == [.Changed]
+        assert is_tree(l, ["Aussortiert/Kopien/a.jpg=a.jpg", "b.jpg=b.jpg", "c.jpg=c.jpg"])?
+        assert l.side(.English)? == .German
+        let _ = l.undo()?
+        let late = plan_all(l, ["c.jpg"], l.side(.German)?)?
+        put("${l.root}/Aussortiert/Urlaub/mine.jpg", "mine")?
+        assert outcomes(l.apply(late)?) == [.Changed] && l.side(.German)? == .English
+        assert is_tree(l, ["Aussortiert/Urlaub/mine.jpg=mine", "a.jpg=a.jpg", "b.jpg=b.jpg", "c.jpg=c.jpg"])?
+    }
 }
 
 test "after people deleted some or all of what is in Clutter, undo brings back the rest and everything goes on" {

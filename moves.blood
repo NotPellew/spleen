@@ -568,12 +568,15 @@ pub fn Library.reserved(l: Library) -> Reserved needs { std.sys.Fs } fails { std
     Reserved { places }
 }
 
-/// Whether Spleen's folder in `language` is in use. "Aussortiert" is a name that people give to folders of their own, so
-/// it counts only with one of Spleen's folders in it.
+/// Whether Spleen's folder in `language` is in use. People give the same name to folders of their own, so it counts only
+/// with one of Spleen's folders in it.
 fn Library.uses(l: Library, language: spleen.language.Language) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = l.at(folder_in(language))
     if !(look(path)? is .Some(st) && st.kind is .Dir) { return false }
-    language is .English || ((try std.sys.Fs.list(path)).ok() ?? []).any({ entry => is_kind_folder(entry, language) })
+    try { std.sys.Fs.list(path)?.any({ entry => is_kind_folder(entry, language) }) } catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound | .Denied => false,
+        e => fail e,
+    }
 }
 
 /// The language of the folder that photos go to if their person reads `asked`. A folder in use stays the only one, and
@@ -582,6 +585,12 @@ pub fn Library.side(l: Library, asked: spleen.language.Language) -> spleen.langu
     if l.uses(asked)? { return asked }
     let other = match asked { .English => spleen.language.Language.German, .German => spleen.language.Language.English }
     if l.uses(other)? || asked is .German && look(l.at(SORTED_OUT))? is .Some(_) { other } else { asked }
+}
+
+/// Whether `place` is still on the side that photos go to. Another Spleen or a person may have made a folder since.
+priv fn Library.is_right_side(l: Library, place: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let side = if place.starts_with("$SORTED_OUT/") { spleen.language.Language.German } else { spleen.language.Language.English }
+    l.side(side)? == side
 }
 
 /// Where `file` goes, which may be a copy of `better`: the same path under the folder for `kind` on this `side`, with a number added if that name exists
@@ -627,7 +636,7 @@ fn Library.ready(l: Library, t: Transfer, reserved: Reserved) -> Identity needs 
     if reserved.places.contains(as_reserved(t.to)) { fail Outcome.Taken }
     if !l.has_real_folders(t.from)? || !l.has_real_folders(t.to)? { fail Outcome.Refused }
     let .Some(st) = look(l.at(t.from))? else { fail Outcome.Missing }
-    if !t.file.is(st) { fail Outcome.Changed }
+    if !t.file.is(st) || !l.is_right_side(t.to)? { fail Outcome.Changed }
     if look(l.at(t.to))? is .Some(_) { fail Outcome.Taken }
     let .Some(file) = identity(st) else { fail Outcome.Unsupported }
     file

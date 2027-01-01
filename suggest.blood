@@ -123,7 +123,7 @@ priv fn percent(share: f32) -> u64 { (share * 100.0f32 + 0.5f32).to_u64() }
 /// put theirs, and last what Spleen itself once set aside.
 priv fn place(path: str) -> u64 {
     let folders = [part.clone() for part in path.split("/")]
-    if folders.any({ f => f == spleen.moves.CLUTTER || f == spleen.moves.SORTED_OUT }) { 2 } else if folders.any({ f => f == "DCIM" }) { 0 } else { 1 }
+    if folders.any({ f => f == spleen.moves.CLUTTER }) { 2 } else if folders.any({ f => f == "DCIM" }) { 0 } else { 1 }
 }
 
 /// Best first: more pixels, then straight from a camera, then more bytes, then the better place, then the shorter name.

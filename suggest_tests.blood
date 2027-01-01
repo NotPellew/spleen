@@ -23,6 +23,8 @@ test "identical files are copies even without any detail, similar blank ones are
     // The one in the camera's folder stays, however long its path is.
     assert lines([photo("Download/x.jpg", "1", 100, blank), photo("DCIM/Camera/2024/x.jpg", "1", 100, blank), photo("DCIM/Clutter/Copies/x.jpg", "1", 100, blank)])
         == ["DCIM/Clutter/Copies/x.jpg: copy of DCIM/Camera/2024/x.jpg", "Download/x.jpg: copy of DCIM/Camera/2024/x.jpg"]
+    // A folder that people name like Spleen's German one is as good as any other.
+    assert lines([photo("Download/x.jpg", "1", 100, blank), photo("DCIM/Aussortiert/x.jpg", "1", 100, blank)]) == ["Download/x.jpg: copy of DCIM/Aussortiert/x.jpg"]
 }
 
 test "a photo is a copy only if it is close to the one that stays, not through a third one" {
