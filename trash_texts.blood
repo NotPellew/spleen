@@ -13,14 +13,14 @@ priv fn stayed(n: u64) -> str { if n == 1 { "ist geblieben" } else { "sind gebli
 
 pub fn Refusal.text(r: Refusal, l: spleen.language.Language) -> str {
     match r {
-        .NoTrash => l.say("this drive has no trash. You can still open Clutter and delete there", "dieses Laufwerk keinen Papierkorb hat. Du kannst aber Clutter öffnen und dort löschen"),
+        .NoTrash => l.say("this drive has no trash. You can still open Clutter and delete there", "dieses Laufwerk keinen Papierkorb hat. Du kannst aber den Ordner öffnen und dort löschen"),
         .NoRoom => l.say(
             "the trash is too full, and Windows would delete older things in it for good. Empty it first, or open Clutter and delete there",
-            "der Papierkorb zu voll ist und Windows ältere Sachen darin endgültig löschen würde. Leer ihn erst, oder öffne Clutter und lösch dort"
+            "der Papierkorb zu voll ist und Windows ältere Sachen darin endgültig löschen würde. Leer ihn erst, oder öffne den Ordner und lösch dort"
         ),
         .UnknownRoom => l.say(
             "Windows does not say how much fits in the trash. You can still open Clutter and delete there",
-            "Windows nicht sagt, wie viel in den Papierkorb passt. Du kannst aber Clutter öffnen und dort löschen"
+            "Windows nicht sagt, wie viel in den Papierkorb passt. Du kannst aber den Ordner öffnen und dort löschen"
         ),
         .NotAllowed => l.say("the system did not allow it, or another program is in the way", "das System es nicht erlaubt hat oder ein anderes Programm im Weg war"),
     }

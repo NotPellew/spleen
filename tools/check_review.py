@@ -288,7 +288,7 @@ with sync_playwright() as playwright:
     german = browser.new_context(locale="de-DE", viewport={"width": 320, "height": 700}).new_page()
     german.goto(page.url)
     until(german, "document.querySelectorAll('.frame[aria-pressed]').length > 0")
-    check(german.inner_text("#move") == f"{count - 1} Fotos nach Clutter verschieben" and german.inner_text("#hidden").startswith("1 Foto nicht"), "the page is not German")
+    check(german.inner_text("#move") == f"{count - 1} Fotos aussortieren" and german.inner_text("#hidden").startswith("1 Foto nicht"), "the page is not German")
     page.click("#move")
     until(page, "document.querySelector('#status').textContent.startsWith('Moved')")
     german.reload()
