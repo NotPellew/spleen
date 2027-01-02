@@ -9,7 +9,7 @@ Package {
     test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi {
         symbols: [
-            "renameat2", "openat", "unlinkat", "mkdirat", "statx", "statfs", "fstatfs", "CreateFileW", "FlushFileBuffers", "CloseHandle", "MoveFileExW", "RemoveDirectoryW", "FindFirstFileExW", "FindNextFileW", "FindClose",
+            "renameat2", "openat", "unlinkat", "mkdirat", "statx", "statfs", "CreateFileW", "FlushFileBuffers", "CloseHandle", "MoveFileExW", "RemoveDirectoryW", "FindFirstFileExW", "FindNextFileW", "FindClose",
             "GetLastError", "GetConsoleProcessList", "GetConsoleWindow", "GetModuleFileNameW", "GetFinalPathNameByHandleW", "GetUserDefaultUILanguage",
             // For trash.blood.
             "spleen_recycle", "spleen_bin_room",
