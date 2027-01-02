@@ -1,0 +1,48 @@
+/// Who may talk to the review page. The link that starts the browser stands in the list of processes, where every account
+/// on a Linux computer can read it, and could be faster than the browser. So connections of other accounts are closed
+/// before they can say anything. Windows doesn't show an account the command lines of others.
+namespace spleen.visitors
+
+const ROOT: u32 = 0
+/// The state of a connection that is open on both sides. What its program has closed belongs to nobody any more, and
+/// Linux says 0 then, like for root.
+const OPEN: str = "01"
+
+/// Whose end of the connection from port `from` to our port `to`, both on this computer, it is. `table` is what Linux has
+/// in `/proc/net/tcp`.
+fn account(table: str, from: u16, to: u16) -> Option<u32> {
+    // 127.0.0.1, as Linux writes it. In the table for IPv6, something stands before it.
+    let (theirs, ours) = (place(from), place(to))
+    for line in table.split("\n") {
+        let parts = [part.clone() for part in line.split(" ") if !part.is_empty()]
+        if parts.len() > 7 && parts[1].ends_with(theirs) && parts[2].ends_with(ours) && parts[3] == OPEN { return (try std.num.parse_u32(parts[7])).ok() }
+    }
+    .None
+}
+
+priv fn place(port: u16) -> str { "0100007F:${std.enc.hex_str([(port >> 8).to_u8(), (port & 0xff).to_u8()]).upper()}" }
+
+/// Whether the other end of `visitor` belongs to this account. Root can do everything anyway, and brings the browser of
+/// Windows into its Linux.
+priv fn is_own(visitor: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Fs, std.os.Libc } {
+    if !(std.os.target() is .Linux) { return true }
+    let (who, length) = (std.os.SockAddrIn { len: 0, family: 0, port: 0, addr: 0, zero: [0; 120] }, std.os.SockLen { len: 128 })
+    let _ = (try std.os.Libc.getpeername(visitor.borrow().raw_fd(), mut who, mut length)).ok() ?? return false
+    let .Some(.V4 { port, .. }) = (try std.os.sockaddr_decode(who, length.len)).ok() else { return false }
+    let .Ok(own) = (try std.sys.Net.local_port(visitor)) else { return false }
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        if account((try std.sys.Fs.read_text(table)).ok() ?? "", port, own) is .Some(id) { return id == ROOT || std.os.current_euid() == .Some(id) }
+    }
+    false
+}
+
+pub layer OwnOnly: std.sys.Net needs { std.sys.Net, std.sys.Fs, std.os.Libc } {
+    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        loop {
+            let visitor = std.sys.Net.accept_nonblocking(listener)?
+            if is_own(visitor) { return visitor }
+            let _ = try std.sys.Net.close(move visitor)
+        }
+    }
+    ..
+}

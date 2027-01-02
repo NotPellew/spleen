@@ -382,7 +382,7 @@ fn asks_for_help(args: Vec<str>) -> bool {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, spleen.system.Kernel, spleen.system.Renaming, spleen.system.RealNames, spleen.system.Files, spleen.desktop.Shell, spleen.desktop.OfSystem, spleen.trash.Bin, spleen.trash.InFolders, spleen.trash.OfSystem } {
+    provide { std.sys.Host, std.os.Libc, spleen.system.Kernel, spleen.system.Renaming, spleen.system.RealNames, spleen.system.Files, spleen.visitors.OwnOnly, spleen.desktop.Shell, spleen.desktop.OfSystem, spleen.trash.Bin, spleen.trash.InFolders, spleen.trash.OfSystem } {
         let args = std.os.args()
         let beside = spleen.system.program_folder() ?? ""
         if args.is_empty() && spleen.system.has_own_window() {
