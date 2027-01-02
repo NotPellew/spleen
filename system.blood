@@ -101,9 +101,8 @@ pub struct Trashed {
 pub struct Note {
     disk: u64
     inode: u64
-    /// Whether others could have put their own folder in the place of the trash. Then it has to belong to this account,
-    /// and others may not be able to change more in it than in the folder that the photo comes from.
-    is_shared: bool
+    /// Whether the photo comes back out of the trash, instead of going there.
+    is_back: bool
 }
 
 /// The only ways in which Spleen changes names in a photo folder. None can end a file. And how to tell files apart.
@@ -113,7 +112,9 @@ pub struct Note {
 pub shareable service Names {
     /// Gives whatever is at `from` the name `to` in one step, unless something has that name. Fails with `ENOTSUP`
     /// if the disk can't promise that.
-    /// For a move to the trash, `note` has to be there beside the folder that `to` is in. Windows has its own trash.
+    /// For a move to the trash or out of it, `note` has to be there beside the photo's folder in the trash. And the trash has to
+    /// belong to this account, and others may not be able to change more in it than in the photo's other folder. Windows has
+    /// its own trash.
     fn rename(from: str, to: str, note: Option<Note>) fails { std.sys.IoError };
     /// Removes the very note `note` at `path`, if nobody but this account can change what is in its folder. Otherwise it stays:
     /// somebody else could put the note about another photo there right after the look at it.
@@ -187,6 +188,20 @@ priv fn Note.is_at(n: Note, folder: std.os.Fd, place: std.ffi.CStr) -> bool need
     about.ino == n.inode && about.dev() == n.disk
 }
 
+/// Whether this is the note for `name` in `files`, in a trash of this account that others can't change more than `allowed`. So
+/// nobody without these rights can part the two any more.
+priv fn Note.is_beside(n: Note, files: std.os.Fd, name: str, allowed: u16) -> bool needs { std.os.Libc, Renaming } fails { std.os.Errno } {
+    let trash = open_folder_in(files, "..")?
+    defer std.os.close_quiet(move trash)
+    let info = open_folder_in(trash, "info")?
+    defer std.os.close_quiet(move info)
+    if !is_own(trash, allowed)? || !is_own(files, allowed)? || !is_own(info, allowed)? { return false }
+    provide { std.mem.Arena } {
+        let place = try { std.ffi.CStr.from_str("$name.trashinfo")? } catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+        n.is_at(info, place)?
+    }
+}
+
 /// Makes the folder `path` or removes it, in the very folder that it is in, whatever becomes of the way there.
 priv fn change_folder(path: str, is_new: bool) needs { std.os.Libc, Renaming } fails { std.sys.IoError } {
     provide { std.mem.Arena } {
@@ -244,8 +259,8 @@ pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
                     defer std.os.close_quiet(move target)
                     let (old, new) = (std.ffi.CStr.from_str(std.path.file_name(from) ?? "")?, std.ffi.CStr.from_str(std.path.file_name(to) ?? "")?)
                     if note is .Some(its) {
-                        let place = std.ffi.CStr.from_str("../info/${std.path.file_name(to) ?? ""}.trashinfo")?
-                        if !its.is_at(target, place)? || its.is_shared && !is_own(target, about(source)?.mode)? { fail std.os.Errno { code: std.os.EACCES } }
+                        let is_safe = if its.is_back { its.is_beside(source, std.path.file_name(from) ?? "", about(target)?.mode)? } else { its.is_beside(target, std.path.file_name(to) ?? "", about(source)?.mode)? }
+                        if !is_safe { fail std.os.Errno { code: std.os.EACCES } }
                     }
                     let _ = Renaming.rename(source.borrow().raw_fd(), old, target.borrow().raw_fd(), new, std.os.RENAME_NOREPLACE)?
                 } catch {
