@@ -44,3 +44,28 @@ test "a trash on a shared disk is used only if it is this account's own, and no 
         }
     }
 }
+
+test "a photo that stays after all takes back its own note, and never the one of another photo" {
+    // Windows has its own trash.
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, std.os.Libc, spleen.system.Kernel, spleen.system.Renaming, spleen.system.RealNames } {
+        let made = std.r#test.TempDir.with_prefix("spleen")?
+        let base = made.path().clone()
+        defer std.r#test.TempDir.close_quiet(move made)
+        std.sys.write_text("$base/a.jpg", "one")?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", base.clone())])?), InFolders } {
+            for is_replaced in [false, true] {
+                let target = Trash.expect("$base/a.jpg")?
+                let note = "${target.replace("/files/", "/info/")}.trashinfo"
+                assert std.sys.Fs.exists(note)?
+                if is_replaced {
+                    // The old one stays elsewhere, so that the new one can't get its number.
+                    std.sys.Fs.rename(note, "$base/old")?
+                    std.sys.write_text(note, "another photo's")?
+                }
+                Trash.forget(target)
+                assert std.sys.Fs.exists(note)? == is_replaced
+            }
+        }
+    }
+}
