@@ -127,7 +127,7 @@ priv fn note(place: Place, path: str) -> str needs { std.sys.Clock } {
 }
 
 /// Writes the note for a file and returns what it is. Fails if there is one with that name.
-priv fn write_note(path: str, text: str, is_shared: bool) -> spleen.system.Note needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn write_note(path: str, text: str, is_shared: bool) -> spleen.system.Note needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
     let file = std.sys.Fs.open(path, .CreateNew)?
     defer std.sys.Fs.close_quiet(move file)
     let st = std.sys.Fs.stat_fd(file)?
@@ -137,17 +137,11 @@ priv fn write_note(path: str, text: str, is_shared: bool) -> spleen.system.Note 
         std.sys.Fs.sync(file, .Stable)?
     } catch {
         e => {
-            remove_note(path, note)
+            spleen.system.Names.remove_note(path, note)
             fail e
         },
     }
     note
-}
-
-/// Removes the note at `path` if it is this very one. Another one there is about some other photo. On a shared disk, somebody
-/// else may put one there right after that look, so a note without a photo stays there. Alone, it does no harm.
-priv fn remove_note(path: str, note: spleen.system.Note) needs { std.sys.Fs } {
-    if !note.is_shared && (try std.sys.Fs.lstat(path)).ok() is .Some(st) && st.dev == note.disk && st.inode == note.inode { let _ = try std.sys.Fs.remove(path) }
 }
 
 priv fn note_for(trash: str, name: str) -> str { "$trash/info/$name.trashinfo" }
@@ -159,7 +153,7 @@ priv struct Prepared {
 }
 
 /// Finds a free name in the trash for the file at `path` and writes its note.
-priv fn announce(place: Place, path: str) -> Prepared needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn announce(place: Place, path: str) -> Prepared needs { std.sys.Fs, std.sys.Clock, spleen.system.Names } fails { std.sys.IoError } {
     let text = note(place, path)
     let whole = std.path.file_name(path) ?? "photo"
     let extension = std.path.extension(whole) ?? ""
@@ -202,7 +196,7 @@ pub layer InFolders: Trash needs { std.sys.Fs, std.sys.Env, std.sys.Clock, splee
     fn forget(target: str) {
         let trash = std.path.parent(std.path.parent(target) ?? "") ?? ""
         prepared.with { mut last =>
-            if last is .Some(made) && made.target == target { remove_note(note_for(trash, std.path.file_name(target) ?? ""), made.note) }
+            if last is .Some(made) && made.target == target { spleen.system.Names.remove_note(note_for(trash, std.path.file_name(target) ?? ""), made.note) }
         }
     }
     fn flush(folder: str) {

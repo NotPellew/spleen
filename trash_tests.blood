@@ -66,10 +66,14 @@ test "a photo that stays after all takes back its own note, and never the one of
                 Trash.forget(target)
                 assert std.sys.Fs.exists(note)? == is_replaced
             }
-            // On a shared disk, somebody else could put theirs there in between, so nothing is removed by its name.
-            let shared = write_note("$base/shared", "", true)?
-            remove_note("$base/shared", shared)
-            assert std.sys.Fs.exists("$base/shared")?
+            // Where others can write, somebody could put theirs there in between, so nothing is removed.
+            let target = Trash.expect("$base/a.jpg")?
+            let info = std.path.parent(target.replace("/files/", "/info/")) ?? ""
+            let folder = std.os.open(info, std.os.O_RDONLY, 0)?
+            defer std.os.close_quiet(move folder)
+            std.os.fchmod(folder.borrow().raw_fd(), 0o777)?
+            Trash.forget(target)
+            assert std.sys.Fs.exists("$info/${std.path.file_name(target) ?? ""}.trashinfo")?
         }
     }
 }

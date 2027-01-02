@@ -115,6 +115,9 @@ pub shareable service Names {
     /// if the disk can't promise that.
     /// For a move to the trash, `note` has to be there beside the folder that `to` is in. Windows has its own trash.
     fn rename(from: str, to: str, note: Option<Note>) fails { std.sys.IoError };
+    /// Removes the very note `note` at `path`, if nobody but this account can change what is in its folder. Otherwise it stays:
+    /// somebody else could put the note about another photo there right after the look at it.
+    fn remove_note(path: str, note: Note);
     /// Removes a folder with nothing in it. Fails for anything else.
     fn remove_folder(path: str) fails { std.sys.IoError };
     fn make_folder(path: str) fails { std.sys.IoError };
@@ -166,18 +169,21 @@ priv fn open_folder_in(folder: std.os.Fd, name: str) -> std.os.Fd needs { std.os
 /// The rights of other accounts to change what is in a folder.
 pub const OTHERS_WRITE: u16 = 0o022
 
-/// Whether the open `folder` belongs to this account, and others can't change more in it than in `beside`.
-priv fn is_own(folder: std.os.Fd, beside: std.os.Fd) -> bool needs { Renaming } fails { std.os.Errno } {
-    let (its, there) = (std.os.zero_statx(), std.os.zero_statx())
-    for one in [0u64, 1] {
-        let _ = if one == 0 { Renaming.about(folder.borrow().raw_fd(), c"", EMPTY_PATH, TYPE_MODE_OWNER, mut its)? } else { Renaming.about(beside.borrow().raw_fd(), c"", EMPTY_PATH, TYPE_MODE_OWNER, mut there)? }
-    }
-    std.os.current_euid() == .Some(its.uid) && its.mode & OTHERS_WRITE & ~there.mode == 0
+priv fn about(folder: std.os.Fd) -> std.os.StatxBuf needs { Renaming } fails { std.os.Errno } {
+    let out = std.os.zero_statx()
+    let _ = Renaming.about(folder.borrow().raw_fd(), c"", EMPTY_PATH, TYPE_MODE_OWNER, mut out)?
+    out
 }
 
-priv fn Note.is_at(n: Note, files: std.os.Fd, place: std.ffi.CStr) -> bool needs { Renaming } fails { std.os.Errno } {
+/// Whether the open `folder` belongs to this account, and others have no more rights to change it than `allowed`.
+priv fn is_own(folder: std.os.Fd, allowed: u16) -> bool needs { Renaming } fails { std.os.Errno } {
+    let its = about(folder)?
+    std.os.current_euid() == .Some(its.uid) && its.mode & OTHERS_WRITE & ~allowed == 0
+}
+
+priv fn Note.is_at(n: Note, folder: std.os.Fd, place: std.ffi.CStr) -> bool needs { Renaming } fails { std.os.Errno } {
     let about = std.os.zero_statx()
-    let _ = Renaming.about(files.borrow().raw_fd(), place, NO_LINKS, INODE, mut about)?
+    let _ = Renaming.about(folder.borrow().raw_fd(), place, NO_LINKS, INODE, mut about)?
     about.ino == n.inode && about.dev() == n.disk
 }
 
@@ -239,7 +245,7 @@ pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
                     let (old, new) = (std.ffi.CStr.from_str(std.path.file_name(from) ?? "")?, std.ffi.CStr.from_str(std.path.file_name(to) ?? "")?)
                     if note is .Some(its) {
                         let place = std.ffi.CStr.from_str("../info/${std.path.file_name(to) ?? ""}.trashinfo")?
-                        if !its.is_at(target, place)? || its.is_shared && !is_own(target, source)? { fail std.os.Errno { code: std.os.EACCES } }
+                        if !its.is_at(target, place)? || its.is_shared && !is_own(target, about(source)?.mode)? { fail std.os.Errno { code: std.os.EACCES } }
                     }
                     let _ = Renaming.rename(source.borrow().raw_fd(), old, target.borrow().raw_fd(), new, std.os.RENAME_NOREPLACE)?
                 } catch {
@@ -249,6 +255,17 @@ pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
                 }
             },
             _ => fail std.sys.io_of(std.os.ENOTSUP, to),
+        }
+    }
+    fn remove_note(path: str, note: Note) {
+        if !(std.os.target() is .Linux) { return }
+        provide { std.mem.Arena } {
+            let _: Option<()> = try {
+                let folder = open_folder_of(path)?
+                defer std.os.close_quiet(move folder)
+                let name = std.ffi.CStr.from_str(std.path.file_name(path) ?? "")?
+                if is_own(folder, 0)? && note.is_at(folder, name)? { let _ = Renaming.remove(folder.borrow().raw_fd(), name, 0)? }
+            }
         }
     }
     fn remove_folder(path: str) fails { std.sys.IoError } {
