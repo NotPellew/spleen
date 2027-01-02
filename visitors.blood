@@ -14,6 +14,7 @@ fn account(table: str, from: u16, to: u16) -> Option<u32> {
     // 127.0.0.1, as Linux writes it. In the table for IPv6, something stands before it.
     let (theirs, ours) = (place(from), place(to))
     for line in table.split("\n") {
+        if !line.contains(theirs) { continue }
         let parts = [part.clone() for part in line.split(" ") if !part.is_empty()]
         if parts.len() > 7 && parts[1].ends_with(theirs) && parts[2].ends_with(ours) && parts[3] == OPEN { return (try std.num.parse_u32(parts[7])).ok() }
     }
@@ -30,7 +31,8 @@ priv fn is_own(visitor: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Fs, std.
     let _ = (try std.os.Libc.getpeername(visitor.borrow().raw_fd(), mut who, mut length)).ok() ?? return false
     let .Some(.V4 { port, .. }) = (try std.os.sockaddr_decode(who, length.len)).ok() else { return false }
     let .Ok(own) = (try std.sys.Net.local_port(visitor)) else { return false }
-    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+    // Linux doesn't stop the connections while it writes the table, so one look could miss this one.
+    for table in ["/proc/net/tcp", "/proc/net/tcp6", "/proc/net/tcp", "/proc/net/tcp6"] {
         if account((try std.sys.Fs.read_text(table)).ok() ?? "", port, own) is .Some(id) { return id == ROOT || std.os.current_euid() == .Some(id) }
     }
     false
