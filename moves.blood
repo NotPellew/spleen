@@ -329,7 +329,7 @@ priv fn Library.rename(l: Library, from: str, to: str, expected: Option<Entry>, 
                 .Other => return .Failed(.Changed),
             }
         } else if !(look(l.at(from))? is .Some(st) && st.kind is .File) { return .Failed(.Refused) }
-        spleen.system.Names.rename(l.at(from), l.at(to))?
+        spleen.system.Names.rename(l.at(from), l.at(to), false)?
         .Renamed
     } catch {
         std.sys.IoError { kind, .. } => .Failed(match kind {

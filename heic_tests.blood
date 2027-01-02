@@ -43,7 +43,18 @@ const PHOTO: [str; 38] = [
     "0000010200b40078000000064578696600004d4d002a000000080002010f00020000000600000026011200030000000100030000000000004170706c6500",
 ]
 
-priv fn photo() -> Vec<u8> { std.text.from_hex(std.text.join([line.clone() for line in PHOTO], "")) ?? [] }
+/// 64 by 64 pixels, although its boxes speak of 1000 by 1000 and say to show a part that isn't there.
+const CUT_OUTSIDE: [str; 5] = [
+    "0000001c6674797068656963000000006d696631686569636d6961660000017f6d657461000000000000002168646c720000000000000000706963740000000000000000000000000000000022696c6f63000000004440000100010000000001a3000100",
+    "0000000000001a0000002369696e6600000000000100000015696e6665020000000001000068766331000000000e7069746d000000000001000000ff69707270000000df6970636f00000078687663430103700000009000000000001ef000fcfdf8f800",
+    "000f03600001001840010c01ffff03700000030090000003000003001eba0240610001002b42010103700000030090000003000003001ea020810596ea4929ae6e021a0c0800000300c800000300084062000100074401c172b0224000000013636f6c72",
+    "6e636c780001000d000680000000146973706500000000000003e8000003e80000001070697869000000000308080800000028636c6170000000640000000100000064000000010000012c000000010000012c000000010000001869706d610000000000",
+    "0000010001058102030405000000226d646174000000162801af1980f77c8537fff6ccc11cd1dbfd7c15e2d1c0",
+]
+
+priv fn photo() -> Vec<u8> { bytes_of(PHOTO) }
+
+priv fn bytes_of(lines: [str]) -> Vec<u8> { std.text.from_hex(std.text.join([line.clone() for line in lines], "")) ?? [] }
 
 /// What the picture has at `column`, `row` in red, green and blue before turning.
 fn shade(column: u64, row: u64) -> [f64; 3] {
@@ -72,13 +83,18 @@ test "a photo made of tiles comes out as it was, whole or smaller" {
     }
 }
 
+test "a part to show that the picture doesn't have is refused" {
+    assert spleen.picture.is_photo(photo()) && !spleen.picture.is_photo(bytes_of(CUT_OUTSIDE))
+    for long_side in [1u64, 50, 2000] { assert (try decode(bytes_of(CUT_OUTSIDE), long_side)) is .Err(_) }
+}
+
 test "no damage makes the reader fail" {
     let whole: u64 = 0
     for seed in 0..3000u64 {
         let random = std.tape.fresh(seed)
-        let bytes = photo()
+        let bytes = if seed % 4 == 3 { bytes_of(CUT_OUTSIDE) } else { photo() }
         // Half of them in the boxes before the pictures.
-        let reach = if seed % 2 == 0 { 1000 } else { bytes.len() }
+        let reach = if seed % 4 == 0 { 1000 } else { bytes.len() }
         for _ in 0..1 + random.pick(5) { bytes[random.pick(reach)] = random.pick(256).to_u8() }
         if seed % 9 == 0 { bytes.truncate(random.pick(bytes.len())) }
         let _ = facts(bytes)

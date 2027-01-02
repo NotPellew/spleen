@@ -127,7 +127,7 @@ layer Android: spleen.scan.Catalog needs { Photos, std.os.Libc } {
 
 /// On a phone, only the system changes names.
 layer NoMoves: spleen.system.Names needs { std.sys.Fs, std.os.Libc, Photos } {
-    fn rename(_from: str, to: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, to) }
+    fn rename(_from: str, to: str, _into_own: bool) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, to) }
     fn remove_folder(path: str) fails { std.sys.IoError } {
         try { std.os.rmdir(path)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
     }

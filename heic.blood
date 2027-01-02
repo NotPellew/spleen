@@ -294,8 +294,9 @@ pub fn decode(bytes: [u8], long_side: u64) -> image.Image fails { spleen.hevc.Pr
     let f = open(bytes)?
     let item = f.find_item(f.primary)?
     let (w, h) = f.size(item)?
-    // The small version, if that is enough. It has the same shape.
+    // The small version, if that is enough. It has the same shape. Of a photo that is cut, it could show more.
     for l in f.links {
+        if f.property(item, "clap") is .Some(_) { break }
         if l.kind != name("thmb") || !l.to.contains(f.primary) { continue }
         let small = f.find_item(l.from)?
         let (tw, th) = f.size(small)?
@@ -323,8 +324,11 @@ priv fn File.needed(f: File, long_side: u64) -> u64 fails { spleen.hevc.Problem 
     let (pw, ph) = part
     let halvings: u64 = 0
     while halvings < 6 && std.num.max<u64>(w, h) >> (halvings + 1) >= long_side && pw >> halvings & 1 == 0 && ph >> halvings & 1 == 0 { halvings += 1 }
-    pw * ph * 3 + (w * h * 4 >> 2 * halvings)
+    // And the coded bytes twice, apart from the file.
+    pw * ph * 3 + (w * h * 4 >> 2 * halvings) + 2 * f.length
 }
+
+priv fn at_least_one(n: u64) -> u64 { if n == 0 { 1 } else { n } }
 
 /// Paints what is to be seen of an item.
 priv fn File.paint(f: File, item: Item, long_side: u64) -> image.Image fails { spleen.hevc.Problem } {
@@ -336,8 +340,9 @@ priv fn File.paint(f: File, item: Item, long_side: u64) -> image.Image fails { s
     if cw == w && ch == h { return move all }
     let wide = all.w.to_u64()
     let (left, top) = (x >> halvings, y >> halvings)
-    let out = blank(std.num.min<u64>(cw, w - x), std.num.min<u64>(ch, h - y), halvings)
-    let (ow, oh) = (std.num.min<u64>(out.w.to_u64(), wide - left), std.num.min<u64>(out.h.to_u64(), all.h.to_u64() - top))
+    // The picture itself can be smaller than the boxes say.
+    if left >= wide || top >= all.h.to_u64() { fail .Malformed }
+    let (ow, oh) = (std.num.min<u64>(at_least_one(cw >> halvings), wide - left), std.num.min<u64>(at_least_one(ch >> halvings), all.h.to_u64() - top))
     let pixels: Vec<u8> = Vec.with_capacity<u8>(ow * oh * 4)
     for row in top..top + oh { for byte in all.pixels[(row * wide + left) * 4..(row * wide + left + ow) * 4] { pixels.push(byte) } }
     image.Image { w: ow.to_u32(), h: oh.to_u32(), pixels }

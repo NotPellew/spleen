@@ -7,7 +7,7 @@ fn library() -> Library { library_in("") }
 /// `spleen.system.RealNames` on a simulated disk, with a phone's list of photos. What is in `/trash`, or in place under
 /// a name of the system's own, is in the trash. No step of another program comes in between.
 layer SimNames: spleen.system.Names needs { std.sys.Fs } {
-    fn rename(from: str, to: str) fails { std.sys.IoError } {
+    fn rename(from: str, to: str, _into_own: bool) fails { std.sys.IoError } {
         if look(to)? is .Some(_) { fail std.sys.io(.Exists, to) }
         std.sys.Fs.rename(from, to)?
     }
@@ -385,9 +385,9 @@ layer Outsider(at: u64, end: u64, place: str, replaces: Replacement, takes_folde
 layer Nobody: Intruder { fn act(_is_rename: bool) {} }
 
 layer WatchedNames: spleen.system.Names needs { spleen.system.Names, Intruder } {
-    fn rename(from: str, to: str) fails { std.sys.IoError } {
+    fn rename(from: str, to: str, into_own: bool) fails { std.sys.IoError } {
         Intruder.act(true)?
-        spleen.system.Names.rename(from, to)?
+        spleen.system.Names.rename(from, to, into_own)?
     }
     fn remove_folder(path: str) fails { std.sys.IoError } {
         Intruder.act(false)?
@@ -576,7 +576,7 @@ test "a folder that is a symbolic link is refused, wherever it leads" {
 /// Somebody else who can write to the library puts a link in the place of a folder after Spleen's last look: of the one
 /// that `to` is in, or else of the one that `from` is in.
 layer SwapsFolder(base: str, at_target: bool): spleen.system.Names needs { std.sys.Fs, std.sys.Process, spleen.system.Names } {
-    fn rename(from: str, to: str) fails { std.sys.IoError } {
+    fn rename(from: str, to: str, into_own: bool) fails { std.sys.IoError } {
         let folder = std.path.parent(if at_target { to } else { from }) ?? ""
         std.sys.Fs.rename(folder, "$base/aside")?
         // The kind of link that Windows lets everybody make. Some Windows follow none that an ordinary account made.
@@ -586,7 +586,7 @@ layer SwapsFolder(base: str, at_target: bool): spleen.system.Names needs { std.s
         } else { std.sys.Fs.symlink("$base/elsewhere", folder)? }
         // Without the link, the test would prove nothing.
         if std.sys.Fs.lstat(folder)?.kind is .Symlink { std.sys.write_text("$base/linked", "")? }
-        spleen.system.Names.rename(from, to)?
+        spleen.system.Names.rename(from, to, into_own)?
     }
     ..
 }
@@ -623,6 +623,10 @@ test "Windows lets nobody replace a folder that Spleen holds, and a path that le
         let held = spleen.system.hold_folder_of("$base/photos/trip/a.jpg")?
         for folder in ["$base/photos/trip", "$base/photos"] { assert (try std.sys.Fs.rename(folder, "$base/aside")) is .Err(_) }
         let _ = spleen.system.Kernel.close(held)
+        // Names that only the long form of a path can have come with it, and the places below with slashes.
+        let long = spleen.system.hold_folder_of("\\\\?\\${base.replace("/", "\\")}/photos/trip/a.jpg")?
+        assert (try std.sys.Fs.rename("$base/photos/trip", "$base/aside")) is .Err(_)
+        let _ = spleen.system.Kernel.close(long)
         // Where this leads has another name, like a folder behind a link.
         assert (try spleen.system.hold_folder_of("$base/photos/other/../trip/a.jpg")) is .Err(_)
         std.sys.Fs.rename("$base/photos/trip", "$base/aside")?
@@ -645,9 +649,9 @@ layer EditsEarly: std.sys.Fs needs { std.sys.Fs } {
 
 /// An editor that saves trip/c.jpg right before it moves, and puts the photo back right after.
 layer EditsLate: spleen.system.Names needs { std.sys.Fs, spleen.system.Names } {
-    fn rename(from: str, to: str) fails { std.sys.IoError } {
+    fn rename(from: str, to: str, into_own: bool) fails { std.sys.IoError } {
         edit(library())?
-        spleen.system.Names.rename(from, to)?
+        spleen.system.Names.rename(from, to, into_own)?
         std.sys.Fs.rename("/photos/trip/aside.jpg", from)?
     }
     ..
@@ -781,7 +785,7 @@ test "no batch gets the number of an earlier one, or a place in Clutter that one
 
 /// A disk that cannot rename without replacing, such as NFS, and on which no empty folder can be removed.
 layer Clumsy(removes: bool): spleen.system.Names needs { std.sys.Fs, spleen.system.Names } {
-    fn rename(_from: str, to: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, to) }
+    fn rename(_from: str, to: str, _into_own: bool) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, to) }
     fn remove_folder(path: str) fails { std.sys.IoError } {
         if !removes { fail std.sys.io(.Denied, path) }
         spleen.system.Names.remove_folder(path)?
