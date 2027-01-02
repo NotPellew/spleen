@@ -11,6 +11,7 @@ layer SimNames: spleen.system.Names needs { std.sys.Fs } {
         if look(to)? is .Some(_) { fail std.sys.io(.Exists, to) }
         std.sys.Fs.rename(from, to)?
     }
+    fn remove_note(path: str, _note: spleen.system.Note) { let _ = try std.sys.Fs.remove(path) }
     fn remove_folder(path: str) fails { std.sys.IoError } {
         if !std.sys.Fs.list(path)?.is_empty() { fail std.sys.io(.NotEmpty, path) }
         std.sys.Fs.remove(path)?
