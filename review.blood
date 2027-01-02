@@ -26,7 +26,12 @@ pub enum Problem { NoBrowser }
 priv struct View {
     number: u64
     offers: Vec<spleen.suggest.Suggestion>
+    /// Doubtful photos that the person chose since this page was opened, by `choice`.
+    chosen: Set<str>
 }
+
+/// Counts as long as the photo at this path has these contents.
+priv fn choice(s: spleen.suggest.Suggestion) -> str { "${s.sha} ${s.file.path}" }
 
 @derive(std.Json)
 priv struct Shown {
@@ -48,8 +53,10 @@ priv struct ShownOffer {
     kind: spleen.moves.Kind
     path: str
     copy_of: Option<str>
-    /// Turned down, so it is not marked to move.
+    /// Turned down, or doubtful and not chosen, so it is not marked to move.
     stays: bool
+    /// Whether it may be a real photo.
+    doubtful: bool
 }
 
 /// Whether these photos stay from now on.
@@ -117,7 +124,7 @@ pub layer Session.Page(move folder: str, move earlier: spleen.drops.Drops, move 
     let moved: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let put_back: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let deleted: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
-    let view: std.sync.Mutex<View> = std.sync.Mutex.new<View>(View { number: 0, offers: [] })
+    let view: std.sync.Mutex<View> = std.sync.Mutex.new<View>(View { number: 0, offers: [], chosen: Set.new<str>() })
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/open/{code}", OPEN)?
@@ -191,10 +198,11 @@ needs { std.sys.Fs, std.sys.Env, spleen.system.Names } fails { std.sys.IoError, 
     }
     let drops = spleen.scan.drops(folder)?
     let library = spleen.scan.library(folder)?
+    let chosen = view.with { mut v => v.chosen.clone() }
     let shown: Vec<ShownOffer> = []
     for i in 0..current.len() {
         let copy_of: Option<str> = match current[i].better { .Some(better) => .Some(better.file.path.clone()), .None => .None }
-        shown.push(ShownOffer { id: i, kind: current[i].kind, path: current[i].file.path.clone(), copy_of, stays: drops.has(current[i]) || current[i].doubtful })
+        shown.push(ShownOffer { id: i, kind: current[i].kind, path: current[i].file.path.clone(), copy_of, stays: drops.has(current[i]) || current[i].doubtful && !chosen.contains(choice(current[i])), doubtful: current[i].doubtful })
     }
     let number = view.with { mut v =>
         if v.number == 0 || v.offers != current {
@@ -295,7 +303,11 @@ priv fn work(
         match req.route_id() {
             STAY => {
                 let order = req.json<StayOrder>()?
-                spleen.scan.decide(folder, ordered(view, order.view, order.photos)?, order.stays)?
+                let decided = ordered(view, order.view, order.photos)?
+                spleen.scan.decide(folder, decided, order.stays)?
+                view.with { mut v =>
+                    for s in decided { if s.doubtful { let _ = if order.stays { v.chosen.remove(choice(s)) } else { v.chosen.insert(choice(s)) } } }
+                }
                 http.Response.no_content()
             },
             MOVE => {

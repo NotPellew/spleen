@@ -26,7 +26,8 @@ usage: spleen COMMAND [--json] FOLDER [PHOTO...]
 
   list FOLDER
       Shows the suggestions of the last scan, one per line: the kind, the photo, and for a copy
-      the better version that stays. With --dropped, shows the dropped suggestions instead.
+      the better version that stays. Behind a photo, not sure means that it may be a real one.
+      With --dropped, shows the dropped suggestions instead.
 
   drop FOLDER PHOTO...
       Drops the suggestions for these photos, named as list shows them. The photos stay, and are
@@ -52,6 +53,7 @@ With --json, commands print one JSON value. In list, each suggestion has:
   score     with the reason Looks, how much it looks like one, from 60 to 100. Near 60, mistakes
             are more likely.
   copy_of   for a Copy, the better version that stays
+  doubtful  true if it may be a real photo. It stays unless the person chooses it on the page.
 
 For AI agents: do not open the photos. They are private, and opening one sends it to your
 provider. Go by names, reasons and scores, and leave doubtful ones for the person to judge.
@@ -83,6 +85,7 @@ priv struct Listed {
     reason: spleen.suggest.Reason
     score: Option<u64>
     copy_of: Option<str>
+    doubtful: bool
 }
 
 @derive(std.Json)
@@ -178,12 +181,12 @@ fn list(o: Order) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
         for s in spleen.scan.suggestions(o.folder)? {
             if drops.has(s) != o.dropped { continue }
             let copy_of: Option<str> = match s.better { .Some(better) => .Some(better.file.path.clone()), .None => .None }
-            found.push(Listed { path: s.file.path.clone(), kind: s.kind, reason: s.reason, score: s.score, copy_of })
+            found.push(Listed { path: s.file.path.clone(), kind: s.kind, reason: s.reason, score: s.score, copy_of, doubtful: s.doubtful })
         }
         if o.json { say(std.json.encode(found))? } else {
             for s in found {
                 let of = match s.copy_of { .Some(better) => "\tcopy of ${plain(better)}", .None => "" }
-                say("${s.kind.folder()}\t${plain(s.path)}$of")?
+                say("${s.kind.folder()}\t${plain(s.path)}$of${if s.doubtful { "\tnot sure" } else { "" }}")?
             }
         }
         0

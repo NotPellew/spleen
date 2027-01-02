@@ -277,6 +277,31 @@ test "a photo that was let stay is not on the next page, until its contents chan
     }
 }
 
+test "a doubtful photo stays until the person chooses it, also after the next look" {
+    provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.SimNames, std.sys.Env.Fixed(home()?), std.sim.SimClockStore, std.sim.SimClock, spleen.trash.InFolders, Window } {
+        set_up()?
+        let log = "${std.path.parent(spleen.scan.library(FOLDER)?.records) ?? "/"}/seen-3.jsonl"
+        // The paper becomes a narrow picture that only as a whole looks like a screenshot.
+        let lines = std.sys.Fs.read_text(log)?.split("\n")
+        let text = ""
+        for line in lines {
+            if line.is_empty() { continue }
+            let seen = std.json.decode<spleen.suggest.Seen>(line)?
+            if seen.path == "bill.jpg" && seen.facts is .Some(facts) { seen.facts = .Some(spleen.suggest.Facts { camera: false, shares: spleen.vision.Shares { screenshot: 0.9 }, closer: .Some(0.1), ..facts.clone() }) }
+            text.push("${std.json.encode(seen)}\n")
+        }
+        std.sys.write_text(log, text)?
+        provide { Session.Page(FOLDER.clone(), spleen.scan.drops(FOLDER)?, "code", "secret") } {
+            let first = page()?
+            assert [o.path.clone() for o in first.offers if o.doubtful] == ["bill.jpg"] && staying(first) == ["bill.jpg"]
+            assert let_stay(first, ["bill.jpg"], false) == 204
+            assert staying(page()?).is_empty()
+            assert let_stay(first, ["bill.jpg"], true) == 204
+            assert staying(page()?) == ["bill.jpg"]
+        }
+    }
+}
+
 test "a choice made on an outdated page is refused" {
     provide { std.sim.SimDisk, std.sys.SimFs, spleen.moves.SimNames, std.sys.Env.Fixed(home()?), std.sim.SimClockStore, std.sim.SimClock, spleen.trash.InFolders, Window } {
         set_up()?

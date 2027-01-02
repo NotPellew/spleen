@@ -326,6 +326,31 @@ with sync_playwright() as playwright:
     until(german, LOADED)
     german.context.close()
 
+    # A photo that may be a real one has a place of its own, and stays chosen when the page looks again.
+    memory = max(state.glob("*/seen-3.jsonl"), key=lambda path: path.stat().st_mtime_ns)
+    remembered = memory.read_bytes()
+    entries = [json.loads(line) for line in remembered.decode().splitlines()]
+    unsure = next(entry for entry in entries if entry["path"].startswith("trips/") and entry["path"].endswith(photos[13].name))
+    unsure["facts"] |= {"camera": False, "shares": {"photo": 0.05, "screenshot": 0.9, "paper": 0.03, "meme": 0.02}, "closer": 0.1}
+    memory.write_bytes("".join(json.dumps(entry, separators=(",", ":")) + "\n" for entry in entries).encode())
+    page.reload()
+    until(page, "document.querySelectorAll('.frame[aria-pressed]').length > 0")
+    doubtful = page.locator("section", has_text="Not sure").locator(".frame")
+    check(doubtful.count() == 1 and doubtful.get_attribute("aria-label") == unsure["path"] and doubtful.get_attribute("aria-pressed") == "false", "the doubtful photo is not in its place")
+    doubtful.click()
+    until(page, LOADED)
+    page.reload()
+    until(page, "document.querySelectorAll('.frame[aria-pressed]').length > 0")
+    check(doubtful.get_attribute("aria-pressed") == "true", "the choice of a doubtful photo was forgotten")
+    if pictures:
+        doubtful.scroll_into_view_if_needed()
+        page.wait_for_timeout(500)
+        page.screenshot(path=pictures / "doubtful.png")
+    memory.write_bytes(remembered)
+    page.reload()
+    until(page, "document.querySelectorAll('.frame[aria-pressed]').length > 0")
+    until(page, "[...document.images].some(image => image.naturalWidth > 0)")
+
     until(page, LOADED)
     interrupt(process, signal.SIGINT)
     check(process.wait(10) == 0, "Ctrl-C did not end the program well")

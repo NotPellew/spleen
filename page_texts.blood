@@ -20,6 +20,8 @@ pub struct Words {
     papers: str
     copies: str
     copies_help: str
+    doubtful: str
+    doubtful_help: str
     move_all: str
     keep_all: str
     goes: str
@@ -77,6 +79,8 @@ pub fn words(l: spleen.language.Language) -> Words {
             papers: "Papers and receipts"
             copies: "Copies"
             copies_help: "The best one of each group stays, unless you click it too."
+            doubtful: "Not sure"
+            doubtful_help: "They could be screenshots or real photos. They stay unless you click them."
             move_all: "Move all"
             keep_all: "Let all stay"
             goes: "To Clutter"
@@ -127,6 +131,8 @@ pub fn words(l: spleen.language.Language) -> Words {
             papers: "Belege"
             copies: "Kopien"
             copies_help: "Das beste jeder Gruppe bleibt, außer du klickst es auch an."
+            doubtful: "Unsicher"
+            doubtful_help: "Das können Screenshots oder echte Fotos sein. Sie bleiben, außer du klickst sie an."
             move_all: "Alle aussortieren"
             keep_all: "Alle behalten"
             goes: "Wird aussortiert"
