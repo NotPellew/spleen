@@ -27,10 +27,19 @@ test "a trash on a shared disk is used only if it is this account's own, and no 
         assert !is_private("$base/open trash", "$base/photos") && is_private("$base/open trash", "$base/open photos")
         // The first one belongs to root.
         for other in ["/usr", "$base/link", "$base/none"] { assert !is_private(other, "$base/photos") }
-        // The move itself looks again, at the very folder that it has open.
-        for (name, goes) in [("open trash", false), ("link", false), ("trash", true)] {
+        // The move itself looks again, at the very folder that it has open: whose it is, and whether the note is there.
+        for folder in ["trash", "open trash", "other trash"] { for part in ["files", "info"] { std.sys.Fs.make_dir_all("$base/$folder/$part")? } }
+        for name in ["trash", "open trash", "other trash"] { std.sys.write_text("$base/$name/info/a.jpg.trashinfo", "")? }
+        for (name, mode) in [("open trash", 0o777u32), ("other trash", 0o700), ("trash", 0o700)] {
+            let folder = std.os.open("$base/$name/files", std.os.O_RDONLY, 0)?
+            defer std.os.close_quiet(move folder)
+            std.os.fchmod(folder.borrow().raw_fd(), mode)?
+        }
+        for (name, noted, goes) in [("open trash", "open trash", false), ("other trash", "trash", false), ("link", "trash", false), ("trash", "trash", true)] {
             std.sys.write_text("$base/photos/a.jpg", "one")?
-            assert ((try spleen.system.Names.rename("$base/photos/a.jpg", "$base/$name/a.jpg", true)) is .Ok(_)) == goes
+            let st = std.sys.Fs.lstat("$base/$noted/info/a.jpg.trashinfo")?
+            let note = spleen.system.Note { disk: st.dev, inode: st.inode, is_shared: true }
+            assert ((try spleen.system.Names.rename("$base/photos/a.jpg", "$base/$name/files/a.jpg", .Some(note))) is .Ok(_)) == goes
             assert std.sys.Fs.exists("$base/photos/a.jpg")? != goes
         }
     }

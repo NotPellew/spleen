@@ -96,6 +96,16 @@ pub struct Trashed {
     has_all: bool
 }
 
+/// The very file with the note about a photo that goes to a trash of freedesktop.org. A trash without it is another one.
+@derive(Copy)
+pub struct Note {
+    disk: u64
+    inode: u64
+    /// Whether others could have put their own folder in the place of the trash. Then it has to belong to this account,
+    /// and others may not be able to change more in it than in the folder that the photo comes from.
+    is_shared: bool
+}
+
 /// The only ways in which Spleen changes names in a photo folder. None can end a file. And how to tell files apart.
 ///
 /// The ones that change names take paths without links, as `Fs.resolve` gives them. Should a folder on the way be a link
@@ -103,9 +113,8 @@ pub struct Trashed {
 pub shareable service Names {
     /// Gives whatever is at `from` the name `to` in one step, unless something has that name. Fails with `ENOTSUP`
     /// if the disk can't promise that.
-    /// With `into_own`, the folder that `to` is in also has to belong to this account, and others may not be able to change
-    /// more in it than in the one that `from` is in. Windows has its own trash and doesn't need that.
-    fn rename(from: str, to: str, into_own: bool) fails { std.sys.IoError };
+    /// For a move to the trash, `note` has to be there beside the folder that `to` is in. Windows has its own trash.
+    fn rename(from: str, to: str, note: Option<Note>) fails { std.sys.IoError };
     /// Removes a folder with nothing in it. Fails for anything else.
     fn remove_folder(path: str) fails { std.sys.IoError };
     fn make_folder(path: str) fails { std.sys.IoError };
@@ -129,6 +138,8 @@ priv fn check(succeeded: i32, path: str) needs { Kernel } fails { std.sys.IoErro
 /// For `statx`: the open file itself, and what to say about it.
 const EMPTY_PATH: i32 = 0x1000
 const TYPE_MODE_OWNER: u32 = 0xB
+const NO_LINKS: i32 = 0x100
+const INODE: u32 = 0x100
 /// Linux: a file or folder only as a place, which needs no right to read it.
 const O_PATH: i32 = 0x20_0000
 
@@ -162,6 +173,12 @@ priv fn is_own(folder: std.os.Fd, beside: std.os.Fd) -> bool needs { Renaming } 
         let _ = if one == 0 { Renaming.about(folder.borrow().raw_fd(), c"", EMPTY_PATH, TYPE_MODE_OWNER, mut its)? } else { Renaming.about(beside.borrow().raw_fd(), c"", EMPTY_PATH, TYPE_MODE_OWNER, mut there)? }
     }
     std.os.current_euid() == .Some(its.uid) && its.mode & OTHERS_WRITE & ~there.mode == 0
+}
+
+priv fn Note.is_at(n: Note, files: std.os.Fd, place: std.ffi.CStr) -> bool needs { Renaming } fails { std.os.Errno } {
+    let about = std.os.zero_statx()
+    let _ = Renaming.about(files.borrow().raw_fd(), place, NO_LINKS, INODE, mut about)?
+    about.ino == n.inode && about.dev() == n.disk
 }
 
 /// Makes the folder `path` or removes it, in the very folder that it is in, whatever becomes of the way there.
@@ -204,7 +221,7 @@ pub fn hold_folder_of(path: str) -> u64 needs { Kernel } fails { std.sys.IoError
 }
 
 pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
-    fn rename(from: str, to: str, into_own: bool) fails { std.sys.IoError } {
+    fn rename(from: str, to: str, note: Option<Note>) fails { std.sys.IoError } {
         match std.os.target() {
             .Windows => {
                 let source = hold_folder_of(from)?
@@ -219,8 +236,11 @@ pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
                     defer std.os.close_quiet(move source)
                     let target = open_folder_of(to)?
                     defer std.os.close_quiet(move target)
-                    if into_own && !is_own(target, source)? { fail std.os.Errno { code: std.os.EACCES } }
                     let (old, new) = (std.ffi.CStr.from_str(std.path.file_name(from) ?? "")?, std.ffi.CStr.from_str(std.path.file_name(to) ?? "")?)
+                    if note is .Some(its) {
+                        let place = std.ffi.CStr.from_str("../info/${std.path.file_name(to) ?? ""}.trashinfo")?
+                        if !its.is_at(target, place)? || its.is_shared && !is_own(target, source)? { fail std.os.Errno { code: std.os.EACCES } }
+                    }
                     let _ = Renaming.rename(source.borrow().raw_fd(), old, target.borrow().raw_fd(), new, std.os.RENAME_NOREPLACE)?
                 } catch {
                     // NFS and some others answer EINVAL, and kernels without the call ENOSYS.

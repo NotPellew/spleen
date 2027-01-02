@@ -88,16 +88,18 @@ priv fn is_progressive(jpeg: [u8]) -> bool {
 pub fn needed(file: [u8]) -> u64 {
     let .Ok(header) = (try header_of(file)) else { return 0 }
     let area = header.w * header.h
-    let .Some(known) = header.known else { return spleen.heic.needed(file, LONG_SIDE) }
+    let .Some(known) = header.known else { return std.num.max<u64>(spleen.heic.needed(file, LONG_SIDE), spleen.heic.needed(file, side_for_parts(header))) }
     if known.format is .Png {
-        // Above 8 bits for each colour, and with its rows in another order, all of it is there twice.
+        // Many kinds are there twice for a while: as they come out of the compression, and as four bytes for each pixel.
         let channels: u64 = match file[25] { 0 | 3 => 1, 2 => 3, 4 => 2, _ => 4 }
-        return area * (4 + if file[24] == 16 { channels * 2 } else if file[28] != 0 { channels } else { 0 })
+        return area * (4 + if file[24] == 16 { channels * 2 } else { channels })
     }
     // Only the WebP that loses nothing needs twice as much.
     if !(known.format is .Jpeg) { return area * if known.format is .Webp && file[12..16].starts_with(b"VP8 ") { 4 } else { 8 } }
     // In one pass, a large JPEG never is in memory at full size.
-    if is_progressive(file) { area * 7 / 2 } else { std.num.min<u64>(area, 4 * LONG_SIDE * LONG_SIDE) * 4 }
+    if is_progressive(file) { return area * 7 / 2 }
+    let long = 2 * std.num.max<u64>(LONG_SIDE, side_for_parts(header))
+    std.num.min<u64>(area, long * long * std.num.min<u64>(header.w, header.h) / std.num.max<u64>(header.w, header.h)) * 4
 }
 
 priv struct Opened {
@@ -149,14 +151,19 @@ pub fn prepare(file: [u8]) -> Prepared fails { image.Error } {
 /// A picture counts as narrow from this many times as long as wide.
 const NARROW: f64 = 1.5
 
+/// The long side from which on a part of a narrow photo still has one of `LONG_SIDE`, as in `prepare`.
+priv fn side_for_parts(header: Header) -> u64 {
+    let (short, long) = (std.num.min<u64>(header.w, header.h), std.num.max<u64>(header.w, header.h))
+    LONG_SIDE * long * 3 / (at_least_one(short) * 4)
+}
+
 /// The two ends and the middle of a long, narrow photo, each in the shape of an ordinary one. None for other photos. The
 /// model has hardly seen narrow photos, only narrow screenshots, so it takes one for the other by the shape alone.
 pub fn parts(file: [u8]) -> Vec<spleen.vision.Patches> fails { image.Error } {
     let header = header_of(file)?
     let (short, long) = (std.num.min<u64>(header.w, header.h), std.num.max<u64>(header.w, header.h))
     if short == 0 || long.to_f64() < short.to_f64() * NARROW { return [] }
-    // Large enough that a part still has a long side of `LONG_SIDE`, as in `prepare`.
-    let photo = open(file, LONG_SIDE * long * 3 / (short * 4))?
+    let photo = open(file, side_for_parts(header))?
     let (w, h) = (photo.source.w.to_u64(), photo.source.h.to_u64())
     let is_tall = h > w
     let across = std.num.min<u64>(w, h)
