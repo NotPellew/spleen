@@ -174,6 +174,12 @@ Image.MAX_IMAGE_PIXELS = None
 huge = base / "a huge one's.jpg"
 Image.open(photos[2]).convert("RGB").resize((12000, 9000)).save(huge)
 photos[2] = huge
+# This one has to come as it is: what is hidden in it would show in a JPEG.
+ghost = base / "a ghost's.png"
+figure = Image.open(photos[3]).convert("RGB").resize((6000, 5600)).convert("RGBA")
+figure.putalpha(Image.linear_gradient("L").resize(figure.size))
+figure.save(ghost, compress_level=1)
+photos[3] = ghost
 for number, photo in enumerate(photos[:30]):
     name = library / f"trips/day {number % 3}" / photo.name
     name.parent.mkdir(parents=True, exist_ok=True)
@@ -238,6 +244,9 @@ with sync_playwright() as playwright:
     page.keyboard.press("Escape")
     page.locator(".card:has(.frame:not(.best)[aria-label*=\"huge one's\"]) .view").click()
     until(page, "[...document.querySelectorAll('#large img')].filter(image => image.naturalWidth === 2560 && image.alt.includes('huge one')).length === 2")
+    page.keyboard.press("Escape")
+    page.locator(".card:has(.frame:not(.best)[aria-label*=\"ghost's\"]) .view").click()
+    until(page, "[...document.querySelectorAll('#large img')].filter(image => image.naturalWidth === 6000 && image.alt.includes('ghost')).length === 2")
     page.keyboard.press("Escape")
 
     kept = page.locator(".frame[aria-pressed]:not(.best)").nth(2)

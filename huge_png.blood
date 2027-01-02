@@ -167,7 +167,7 @@ pub fn decode(bytes: [u8], long_side: u64) -> image.Image fails { image.Error } 
     // The first two bytes say how it was packed.
     let packed: u64 = 0
     let at: u64 = 8
-    while work.done < head.h {
+    loop {
         if at + 12 > bytes.len() { fail .Malformed }
         let length = number(bytes, at)
         if length > bytes.len() - at - 12 { fail .Malformed }
@@ -178,7 +178,10 @@ pub fn decode(bytes: [u8], long_side: u64) -> image.Image fails { image.Error } 
             for i in 0..length { work.palette[i] = part[i] }
             work.colours = length / 3
         }
-        if name.starts_with(b"IEND") { fail .Malformed }
+        if name.starts_with(b"IEND") {
+            if work.done < head.h { fail .Malformed }
+            break
+        }
         if !name.starts_with(b"IDAT") { continue }
         if packed < 2 {
             let skipped = std.num.min<u64>(2 - packed, length)

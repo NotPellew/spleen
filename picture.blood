@@ -10,8 +10,8 @@ const LONG_SIDE: u64 = 2 * spleen.vision.SIDE
 const MOST_PIXELS: u64 = 1_000_000_000
 /// `image` reads nothing larger, not even a JPEG at a fraction of its size.
 const MOST_AT_ONCE: u64 = 67_108_864
-/// PNGs from here on are read row by row, because `image` takes at least 4 bytes for each pixel. Other photos are made smaller
-/// right after reading, because `image` resizes nothing much larger.
+/// From here on, PNGs are read row by row, and of the others only the WebPs that take no more than 4 bytes for each pixel. Those are
+/// made smaller right after reading, because `image` resizes nothing much larger.
 const MANY_AT_ONCE: u64 = 32_000_000
 
 /// 256 bits, each saying whether a spot is brighter than its left neighbour.
@@ -112,6 +112,19 @@ priv fn kept_of(jpeg: [u8], area: u64) -> Option<u64> {
     .None
 }
 
+/// Whether a WebP is of the usual kind, which takes the least memory: not without any loss, and not transparent.
+priv fn is_plain_webp(bytes: [u8]) -> bool {
+    let at: u64 = 12
+    while at + 8 <= bytes.len() {
+        let name = bytes[at..at + 4]
+        if name.starts_with(b"VP8 ") { return true }
+        if name.starts_with(b"VP8L") || name.starts_with(b"ALPH") { return false }
+        let length = std.bytes.load_u32_le(bytes, at + 4).to_u64()
+        at += 8 + length + length % 2
+    }
+    false
+}
+
 /// About how many bytes `prepare` needs while it decodes a photo. 0 if it can't.
 pub fn needed(file: [u8]) -> u64 {
     let .Ok(header) = (try header_of(file)) else { return 0 }
@@ -123,15 +136,14 @@ pub fn needed(file: [u8]) -> u64 {
         _ => (),
     }
     let .Some(known) = header.known else { return std.num.max<u64>(spleen.heic.needed(file, LONG_SIDE), spleen.heic.needed(file, side_for_parts(header))) }
-    // The smaller one is there as well for a moment, with at most a quarter of the pixels.
-    let smaller = if area > MANY_AT_ONCE { area } else { 0 }
     if known.format is .Png {
         // Many kinds are there twice for a while: as they come out of the compression, and as four bytes for each pixel.
         let channels: u64 = match file[25] { 0 | 3 => 1, 2 => 3, 4 => 2, _ => 4 }
-        return area * (4 + if file[24] == 16 { channels * 2 } else { channels }) + smaller
+        return area * (4 + if file[24] == 16 { channels * 2 } else { channels })
     }
-    // Only the WebP that loses nothing needs twice as much.
-    if !(known.format is .Jpeg) { return area * if known.format is .Webp && file[12..16].starts_with(b"VP8 ") { 4 } else { 8 } + smaller }
+    // Other WebPs need twice as much. Of a large one, a smaller picture is there as well for a moment, with at most a quarter of the
+    // pixels.
+    if !(known.format is .Jpeg) { return area * if !(known.format is .Webp) || !is_plain_webp(file) { 8 } else if area > MANY_AT_ONCE { 5 } else { 4 } }
     let long = 2 * long_side
     // What comes out is smaller, for a moment also in its own colours. Blocks at the edges stick out, by up to 64 pixels.
     let shown = std.num.min<u64>(area, long * long * std.num.min<u64>(header.w, header.h) / std.num.max<u64>(header.w, header.h)) * 8
@@ -150,7 +162,7 @@ priv fn open(file: [u8], long_side: u64) -> Opened fails { image.Error } {
     let bytes = without_leftovers(file)
     let header = header_of(bytes)?
     let .Some(known) = header.known else { return open_heic(bytes, header, long_side)? }
-    let caps = image.Caps { max_pixels: MOST_AT_ONCE }
+    let caps = image.Caps { max_pixels: if known.format is .Jpeg || (known.format is .Webp && is_plain_webp(bytes)) { MOST_AT_ONCE } else { MANY_AT_ONCE } }
     let facts = spleen.exif.read(bytes)
     match header.reader(bytes) {
         .HugeJpeg => return Opened { source: spleen.huge_jpeg.decode(bytes)?, header, facts },
@@ -275,10 +287,10 @@ pub fn whole(file: [u8], most: u64) -> image.Image fails { image.Error } {
 }
 
 /// A JPEG of a photo that browsers can't show, or only with a lot of memory, the right way up and with a long side of at most
-/// `most`. None for other photos.
+/// `most`. None for other photos, and for transparent ones, because a JPEG would show what is hidden in them.
 pub fn for_browsers(file: [u8], most: u64) -> Option<Vec<u8>> fails { image.Error } {
     let .Ok(header) = (try header_of(file)) else { return .None }
-    if header.reader(file) == .Image { return .None }
+    if header.reader(file) == .Image || (header.known is .Some(known) && known.has_alpha) { return .None }
     let shown = scaled(file, header, std.num.min<f64>(1.0, most.to_f64() / std.num.max<u64>(header.w, header.h).to_f64()))?
     .Some(image.jpeg_encode(shown, 90)?)
 }
