@@ -329,9 +329,9 @@ priv fn File.needed(f: File, long_side: u64) -> u64 fails { spleen.hevc.Problem 
     let (pw, ph) = part
     let halvings: u64 = 0
     while halvings < 6 && std.num.max<u64>(cw, ch) >> (halvings + 1) >= long_side && pw >> halvings & 1 == 0 && ph >> halvings & 1 == 0 { halvings += 1 }
-    // The picture may be as much larger as `picture` allows, and the decoder notes a little about each block. And the coded
-    // bytes are there twice, apart from the file.
-    (pw + 128) * (ph + 128) * 7 / 2 + (w * h * 4 >> 2 * halvings) + 2 * f.length
+    // The picture may be as much larger as `picture` allows, and the decoder notes a little about each block and copies the
+    // brightness once to smooth it. And the coded bytes are there twice, apart from the file.
+    (pw + 128) * (ph + 128) * 11 / 2 + (w * h * 4 >> 2 * halvings) + 2 * f.length
 }
 
 priv fn at_least_one(n: u64) -> u64 { if n == 0 { 1 } else { n } }

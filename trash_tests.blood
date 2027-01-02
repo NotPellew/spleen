@@ -66,6 +66,10 @@ test "a photo that stays after all takes back its own note, and never the one of
                 Trash.forget(target)
                 assert std.sys.Fs.exists(note)? == is_replaced
             }
+            // On a shared disk, somebody else could put theirs there in between, so nothing is removed by its name.
+            let shared = write_note("$base/shared", "", true)?
+            remove_note("$base/shared", shared)
+            assert std.sys.Fs.exists("$base/shared")?
         }
     }
 }
