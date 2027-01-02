@@ -4,6 +4,9 @@ namespace spleen.system
 /// The rights to add files to a folder, and folders. Either is enough to flush it.
 const ADDING: [u32; 2] = [0x2, 0x4]
 const SHARE_ALL: u32 = 0x7
+/// Nobody can rename or remove a folder that is open like this, nor one above it.
+const LISTING: u32 = 0x1
+const SHARE_CONTENTS: u32 = 0x3
 const OPEN_EXISTING: u32 = 3
 const BACKUP_SEMANTICS: u32 = 0x0200_0000
 const INVALID_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFF
@@ -52,6 +55,10 @@ pub shareable extern service Kernel {
 @target(os: "linux")
 pub shareable extern service Renaming {
     fn rename(old_folder: i32, from: std.ffi.CStr, new_folder: i32, to: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "renameat2";
+    /// As `std.os.openat`, with which Blood 0.0.26 refuses to build for Windows.
+    fn open(folder: i32, name: std.ffi.CStr, flags: i32, mode: u32) -> i32 fails { std.os.Errno } = "openat";
+    fn remove(folder: i32, name: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "unlinkat";
+    fn make_folder(folder: i32, name: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "mkdirat";
     fn disk(path: std.ffi.CStr, mut info: DiskInfo) -> i32 fails { std.os.Errno } = "statfs";
 }
 
@@ -88,13 +95,19 @@ pub struct Trashed {
     has_all: bool
 }
 
-/// The only ways in which Spleen changes names in a photo folder. Neither can end a file. And how to tell files apart.
+/// The only ways in which Spleen changes names in a photo folder. None can end a file. And how to tell files apart.
+///
+/// The ones that change names take paths without links, as `Fs.resolve` gives them. Should a folder on the way be a link
+/// after all, because somebody else who can write there put it there a moment ago, they fail and change nothing.
 pub shareable service Names {
     /// Gives whatever is at `from` the name `to` in one step, unless something has that name. Fails with `ENOTSUP`
     /// if the disk can't promise that.
     fn rename(from: str, to: str) fails { std.sys.IoError };
     /// Removes a folder with nothing in it. Fails for anything else.
     fn remove_folder(path: str) fails { std.sys.IoError };
+    fn make_folder(path: str) fails { std.sys.IoError };
+    /// The number of the account that owns `folder`. None for a link, and on Windows, which has no such numbers.
+    fn owner(folder: str) -> Option<u32>;
     /// What tells `folder` from any other that is ever at its path, on this disk or another one, also after a restart.
     /// Fails with `ENOTSUP` if the disk gives files and folders no lasting numbers.
     fn mark(folder: str) -> str fails { std.sys.IoError };
@@ -110,13 +123,82 @@ priv fn check(succeeded: i32, path: str) needs { Kernel } fails { std.sys.IoErro
     if succeeded == 0 { fail std.sys.io_of(std.sys.win32_error_to_errno(Kernel.last_error()), path) }
 }
 
+/// Linux: a file or folder only as a place, which needs no right to read it.
+const O_PATH: i32 = 0x20_0000
+
+/// Opens the folder that `path` is in, for looking up names there and nothing else. Fails if there is a link on the way.
+priv fn open_folder_of(path: str) -> std.os.Fd needs { std.os.Libc, Renaming } fails { std.os.Errno } {
+    let at = std.os.open("/", O_PATH | std.os.o_directory() | std.os.O_CLOEXEC, 0)?
+    for name in (std.path.parent(path) ?? "/").split("/") {
+        if name.is_empty() { continue }
+        let next = try open_folder_in(at, name)
+        std.os.close_quiet(move at)
+        at = next?
+    }
+    move at
+}
+
+/// Opens the folder `name` in `folder` in the same way, unless it is a link.
+priv fn open_folder_in(folder: std.os.Fd, name: str) -> std.os.Fd needs { std.os.Libc, Renaming } fails { std.os.Errno } {
+    provide { std.mem.Arena } {
+        let text = try { std.ffi.CStr.from_str(name)? } catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+        std.os.from_raw(Renaming.open(folder.borrow().raw_fd(), text, O_PATH | std.os.o_directory() | std.os.o_nofollow() | std.os.O_CLOEXEC, 0)?)
+    }
+}
+
+/// Makes the folder `path` or removes it, in the very folder that it is in, whatever becomes of the way there.
+priv fn change_folder(path: str, is_new: bool) needs { std.os.Libc, Renaming } fails { std.sys.IoError } {
+    provide { std.mem.Arena } {
+        try {
+            let folder = open_folder_of(path)?
+            defer std.os.close_quiet(move folder)
+            let (at, name) = (folder.borrow().raw_fd(), std.ffi.CStr.from_str(std.path.file_name(path) ?? "")?)
+            let _ = if is_new { Renaming.make_folder(at, name, 0o777)? } else { Renaming.remove(at, name, std.os.AT_REMOVEDIR)? }
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, path),
+            std.Malformed { .. } => fail std.sys.io(.Invalid, path),
+        }
+    }
+}
+
+/// A path in the one form that `final_path` and `true_path` have in common.
+fn plain(path: str) -> str {
+    let out = path.replace("/", "\\")
+    if out.starts_with("\\\\?\\UNC\\") { out = "\\\\${out[8..]}" } else if out.starts_with("\\\\?\\") { out = out[4..].clone() }
+    if out.ends_with("\\") { out = out[0..out.len() - 1].clone() }
+    move out
+}
+
+/// Windows has no function for names in an open folder. But while the folder that `path` is in is open like this, neither
+/// it nor one above it can become another one. Fails if the way there leads somewhere else. `Kernel.close` ends it.
+pub fn hold_folder_of(path: str) -> u64 needs { Kernel } fails { std.sys.IoError } {
+    let folder = (try std.path.parent_in(.Windows, path)).ok() ?? fail std.sys.io(.Invalid, path)
+    let handle = Kernel.create_file(std.sys.to_win32_wide_path(folder), LISTING, SHARE_CONTENTS, .None, OPEN_EXISTING, BACKUP_SEMANTICS, 0)
+    if handle == INVALID_HANDLE { fail std.sys.io_of(std.sys.win32_error_to_errno(Kernel.last_error()), folder) }
+    let there = try final_path_of(handle, folder)
+    if there is .Ok(found) && std.text.eq_fold(plain(found), plain(folder)) { return handle }
+    let _ = Kernel.close(handle)
+    fail std.sys.io(.NotDir, folder)
+}
+
 pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
     fn rename(from: str, to: str) fails { std.sys.IoError } {
         match std.os.target() {
-            .Windows => check(Kernel.move_file(std.sys.to_win32_wide_path(from), std.sys.to_win32_wide_path(to), 0), to)?,
+            .Windows => {
+                let source = hold_folder_of(from)?
+                defer { let _ = Kernel.close(source) }
+                let target = hold_folder_of(to)?
+                defer { let _ = Kernel.close(target) }
+                check(Kernel.move_file(std.sys.to_win32_wide_path(from), std.sys.to_win32_wide_path(to), 0), to)?
+            },
             .Linux => provide { std.mem.Arena } {
                 try {
-                    let _ = Renaming.rename(std.os.AT_FDCWD, std.ffi.CStr.from_str(from)?, std.os.AT_FDCWD, std.ffi.CStr.from_str(to)?, std.os.RENAME_NOREPLACE)?
+                    let source = open_folder_of(from)?
+                    defer std.os.close_quiet(move source)
+                    let target = open_folder_of(to)?
+                    defer std.os.close_quiet(move target)
+                    let (old, new) = (std.ffi.CStr.from_str(std.path.file_name(from) ?? "")?, std.ffi.CStr.from_str(std.path.file_name(to) ?? "")?)
+                    let _ = Renaming.rename(source.borrow().raw_fd(), old, target.borrow().raw_fd(), new, std.os.RENAME_NOREPLACE)?
                 } catch {
                     // NFS and some others answer EINVAL, and kernels without the call ENOSYS.
                     std.os.Errno { code } => fail std.sys.io_of(if code == std.os.EINVAL || code == std.os.ENOSYS { std.os.ENOTSUP } else { code }, to),
@@ -127,9 +209,29 @@ pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
         }
     }
     fn remove_folder(path: str) fails { std.sys.IoError } {
-        if std.os.target() is .Windows { check(Kernel.remove_folder(std.sys.to_win32_wide_path(path)), path)? } else {
-            try { std.os.rmdir(path)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
-        }
+        if std.os.target() is .Windows {
+            let held = hold_folder_of(path)?
+            defer { let _ = Kernel.close(held) }
+            check(Kernel.remove_folder(std.sys.to_win32_wide_path(path)), path)?
+        } else { change_folder(path, false)? }
+    }
+    fn make_folder(path: str) fails { std.sys.IoError } {
+        if std.os.target() is .Windows {
+            let held = hold_folder_of(path)?
+            defer { let _ = Kernel.close(held) }
+            std.sys.Fs.create_dir(path)?
+        } else { change_folder(path, true)? }
+    }
+    fn owner(folder: str) -> Option<u32> {
+        if std.os.target() is .Windows { return .None }
+        let above = (try open_folder_of(folder)).ok()?
+        defer std.os.close_quiet(move above)
+        let found = (try open_folder_in(above, std.path.file_name(folder) ?? "")).ok()?
+        let opened = std.os.DirFd.from_raw(std.os.into_raw(move found))
+        defer std.os.DirFd.close_quiet(move opened)
+        let about = std.os.zero_statx()
+        (try opened.statx_self(0x8, mut about)).ok()?
+        .Some(about.uid)
     }
     fn mark(folder: str) -> str fails { std.sys.IoError } {
         match std.os.target() {
@@ -223,11 +325,16 @@ pub fn program_folder() -> Option<str> needs { Kernel, std.sys.Fs } {
 priv fn final_path(path: str) -> str needs { Kernel } fails { std.sys.IoError } {
     let handle = Kernel.create_file(std.sys.to_win32_wide_path(path), 0, SHARE_ALL, .None, OPEN_EXISTING, BACKUP_SEMANTICS, 0)
     if handle == INVALID_HANDLE { fail std.sys.io_of(std.sys.win32_error_to_errno(Kernel.last_error()), path) }
+    let found = try final_path_of(handle, path)
+    let _ = Kernel.close(handle)
+    found?
+}
+
+/// The same for an open file or folder.
+priv fn final_path_of(handle: u64, path: str) -> str needs { Kernel } fails { std.sys.IoError } {
     let out: Vec<u16> = Vec.filled(LONGEST_PATH, 0)
     let length = Kernel.final_path(handle, mut out, LONGEST_PATH.to_u32(), 0)
-    let error = if length == 0 { Kernel.last_error() } else { 0 }
-    let _ = Kernel.close(handle)
-    if error != 0 { fail std.sys.io_of(std.sys.win32_error_to_errno(error), path) }
+    if length == 0 { fail std.sys.io_of(std.sys.win32_error_to_errno(Kernel.last_error()), path) }
     try { std.sys.utf16_slice_to_utf8(out[0..length.to_u64()])? } catch { std.sys.Utf16Invalid { .. } => fail std.sys.io(.Invalid, path) }
 }
 

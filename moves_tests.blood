@@ -15,6 +15,8 @@ layer SimNames: spleen.system.Names needs { std.sys.Fs } {
         if !std.sys.Fs.list(path)?.is_empty() { fail std.sys.io(.NotEmpty, path) }
         std.sys.Fs.remove(path)?
     }
+    fn make_folder(path: str) fails { std.sys.IoError } { std.sys.Fs.create_dir(path)? }
+    fn owner(_folder: str) -> Option<u32> { std.os.current_euid() }
     fn mark(folder: str) -> str fails { std.sys.IoError } { "${std.sys.Fs.lstat(folder)?.inode}" }
     fn number(path: str) -> Option<str> { .Some("${(try std.sys.Fs.lstat(path)).ok()?.inode}") }
     fn find(number: str) -> spleen.system.Whereabouts {
@@ -568,6 +570,62 @@ test "a folder that is a symbolic link is refused, wherever it leads" {
             assert outcomes(l.undo()?) == [.Taken]
             assert tree("${base.path()}/elsewhere")? == ["Copies/x.jpg=other"]
         }
+    }
+}
+
+/// Somebody else who can write to the library puts a link in the place of a folder after Spleen's last look: of the one
+/// that `to` is in, or else of the one that `from` is in.
+layer SwapsFolder(base: str, at_target: bool): spleen.system.Names needs { std.sys.Fs, std.sys.Process, spleen.system.Names } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        let folder = std.path.parent(if at_target { to } else { from }) ?? ""
+        std.sys.Fs.rename(folder, "$base/aside")?
+        // The kind of link that Windows lets everybody make. Some Windows follow none that an ordinary account made.
+        if std.os.target() is .Windows {
+            let args: Vec<str> = ["/c", "mklink", "/J", folder.replace("/", "\\"), "$base/elsewhere".replace("/", "\\")]
+            let _ = (try std.sys.Process.run_status(std.sys.Command { program: "cmd", args, cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 10_000_000_000 })).ok()
+        } else { std.sys.Fs.symlink("$base/elsewhere", folder)? }
+        // Without the link, the test would prove nothing.
+        if std.sys.Fs.lstat(folder)?.kind is .Symlink { std.sys.write_text("$base/linked", "")? }
+        spleen.system.Names.rename(from, to)?
+    }
+    ..
+}
+
+test "a folder that becomes a link at the last instant takes and gives nothing" {
+    provide { std.sys.Host, std.os.Libc, spleen.system.Kernel, spleen.system.Renaming, spleen.system.RealNames, spleen.system.Files } {
+        for (is_undo, at_target) in [(false, false), (false, true), (true, false), (true, true)] {
+            let made = std.r#test.TempDir.with_prefix("spleen")?
+            let base = made.path().clone()
+            defer std.r#test.TempDir.close_quiet(move made)
+            let l = library_in(base)
+            put("${l.root}/trip/a.jpg", "one")?
+            // What the link leads to has a file of the same name, unless that is where the photo goes.
+            if at_target { std.sys.Fs.make_dir_all("$base/elsewhere")? } else { put("$base/elsewhere/a.jpg", "private")? }
+            let before = tree("$base/elsewhere")?
+            let planned = plan_all(l, ["trip/a.jpg"])?
+            if is_undo { assert outcomes(l.apply(planned)?) == [.Moved] }
+            let result = provide { SwapsFolder(base, at_target) } { outcomes(if is_undo { l.undo()? } else { l.apply(planned)? }) }
+            assert std.sys.Fs.exists("$base/linked")?
+            assert !result.contains(.Moved)
+            assert tree("$base/elsewhere")? == before
+            assert std.sys.Fs.read_text(if at_target { if is_undo { "${l.root}/Clutter/Copies/trip/a.jpg" } else { "${l.root}/trip/a.jpg" } } else { "$base/aside/a.jpg" })? == "one"
+        }
+    }
+}
+
+test "Windows lets nobody replace a folder that Spleen holds, and a path that leads elsewhere is refused" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.sys.Host, spleen.system.Kernel } {
+        let made = std.r#test.TempDir.with_prefix("spleen")?
+        let base = made.path().clone()
+        defer std.r#test.TempDir.close_quiet(move made)
+        put("$base/photos/trip/a.jpg", "one")?
+        let held = spleen.system.hold_folder_of("$base/photos/trip/a.jpg")?
+        for folder in ["$base/photos/trip", "$base/photos"] { assert (try std.sys.Fs.rename(folder, "$base/aside")) is .Err(_) }
+        let _ = spleen.system.Kernel.close(held)
+        // Where this leads has another name, like a folder behind a link.
+        assert (try spleen.system.hold_folder_of("$base/photos/other/../trip/a.jpg")) is .Err(_)
+        std.sys.Fs.rename("$base/photos/trip", "$base/aside")?
     }
 }
 
