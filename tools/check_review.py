@@ -169,6 +169,11 @@ photos = sorted((cache / "images").iterdir())
 iphone = base / "an iPhone's.heic"
 Image.open(photos[1]).convert("RGB").save(iphone, quality=80)
 photos[1] = iphone
+# And this one only with a lot of memory.
+Image.MAX_IMAGE_PIXELS = None
+huge = base / "a huge one's.jpg"
+Image.open(photos[2]).convert("RGB").resize((12000, 9000)).save(huge)
+photos[2] = huge
 for number, photo in enumerate(photos[:30]):
     name = library / f"trips/day {number % 3}" / photo.name
     name.parent.mkdir(parents=True, exist_ok=True)
@@ -230,6 +235,9 @@ with sync_playwright() as playwright:
     page.keyboard.press("Escape")
     page.locator(".card:has(.frame:not(.best)[aria-label*=\"iPhone's\"]) .view").click()
     until(page, "[...document.querySelectorAll('#large img')].filter(image => image.naturalWidth > 320 && image.alt.endsWith('.heic')).length === 2")
+    page.keyboard.press("Escape")
+    page.locator(".card:has(.frame:not(.best)[aria-label*=\"huge one's\"]) .view").click()
+    until(page, "[...document.querySelectorAll('#large img')].filter(image => image.naturalWidth === 2560 && image.alt.includes('huge one')).length === 2")
     page.keyboard.press("Escape")
 
     kept = page.locator(".frame[aria-pressed]:not(.best)").nth(2)

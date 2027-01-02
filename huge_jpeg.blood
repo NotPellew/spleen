@@ -1,0 +1,396 @@
+/// Reads JPEGs that are too large for `image`, at an eighth of their size. A JPEG stores its picture in blocks of 8 by 8, and
+/// the first number of each is the block's average. So this keeps only that one, which takes little memory, and steps over the
+/// others.
+namespace spleen.huge_jpeg
+
+/// How many bits at once find a code in `Codes.short`.
+const SHORT: u64 = 10
+
+/// The codes of a Huffman table.
+priv struct Codes {
+    /// For what the next bits can be: the length of the code in the upper byte and what it stands for in the lower one. 0 if it
+    /// is longer.
+    short: Vec<u16>
+    /// For each length, where codes that are longer begin, as 16 bits.
+    ends: [u64; 17]
+    /// For each length, what to add to a code for its place in `symbols`.
+    shifts: [u64; 17]
+    symbols: Vec<u8>
+}
+
+@overflow(wrap)
+priv fn codes_from(counts: [u8], symbols: [u8]) -> Codes fails { image.Error } {
+    let c = Codes { short: Vec.filled<u16>(1 << SHORT, 0), ends: [0; 17], shifts: [0; 17], symbols: symbols.to_vec() }
+    let (code, place) = (0u64, 0u64)
+    for length in 1..17u64 {
+        c.shifts[length] = place - code
+        for _ in 0..counts[length - 1] {
+            if code >> length != 0 { fail .Malformed }
+            if length <= SHORT {
+                let first = code << (SHORT - length)
+                for i in first..first + (1 << (SHORT - length)) { c.short[i] = (length << 8).to_u16() | symbols[place].to_u16() }
+            }
+            code += 1
+            place += 1
+        }
+        if code > 1 << length { fail .Malformed }
+        c.ends[length] = code << (16 - length)
+        code = code << 1
+    }
+    c
+}
+
+/// Reads bits, up to the next marker. What comes after that counts as zeros.
+@derive(Copy)
+priv struct Bits {
+    at: u64
+    value: u64 = 0
+    spare: u64 = 0
+    /// How many of the bits are not in the file.
+    made_up: u64 = 0
+}
+
+/// The next byte of the codes. In them, a 0 follows each 255.
+@inline
+@overflow(wrap)
+priv fn Bits.next_byte(mut b: Bits, data: [u8]) -> u64 {
+    if b.at < data.len() {
+        let byte = data[b.at]
+        if byte != 0xff {
+            b.at += 1
+            return byte.to_u64()
+        }
+        if b.at + 1 < data.len() && data[b.at + 1] == 0 {
+            b.at += 2
+            return 0xff
+        }
+    }
+    b.made_up += 8
+    0
+}
+
+/// Makes sure that at least 32 bits are spare.
+@inline
+@overflow(wrap)
+priv fn Bits.fill(mut b: Bits, data: [u8]) {
+    while b.spare < 32 {
+        b.value = b.value << 8 | b.next_byte(data)
+        b.spare += 8
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn Bits.take(mut b: Bits, count: u64) -> u64 {
+    b.spare -= count
+    b.value >> b.spare & ((1 << count) - 1)
+}
+
+/// What the next code stands for. Needs 16 spare bits.
+@inline
+@overflow(wrap)
+priv fn Bits.symbol(mut b: Bits, codes: Codes) -> u64 fails { image.Error } {
+    let next = b.value >> (b.spare - 16) & 0xffff
+    let found = codes.short[next >> (16 - SHORT)].to_u64()
+    if found != 0 {
+        b.spare -= found >> 8
+        return found & 255
+    }
+    for length in SHORT + 1..17u64 {
+        if next < codes.ends[length] {
+            b.spare -= length
+            return codes.symbols[(next >> (16 - length)) + codes.shifts[length]].to_u64()
+        }
+    }
+    fail .Malformed
+}
+
+/// The next number for a block's average, as the difference from the one before.
+@inline
+@overflow(wrap)
+priv fn Bits.difference(mut b: Bits, data: [u8], codes: Codes) -> i32 fails { image.Error } {
+    b.fill(data)
+    let size = b.symbol(codes)?
+    if size == 0 { return 0 }
+    if size > 11 { fail .Malformed }
+    let value = b.take(size).to_i32()
+    if value >> (size.to_i32() - 1) == 0 { value - (1 << size.to_i32()) + 1 } else { value }
+}
+
+/// Steps over the other 63 numbers of a block.
+@inline
+@overflow(wrap)
+priv fn Bits.step_over(mut b: Bits, data: [u8], codes: Codes) fails { image.Error } {
+    let at: u64 = 1
+    while at < 64 {
+        b.fill(data)
+        let symbol = b.symbol(codes)?
+        let size = symbol & 15
+        if size == 0 && symbol != 0xf0 { return }
+        b.spare -= size
+        at += (symbol >> 4) + 1
+    }
+}
+
+/// One of the colours that the picture is made of.
+priv struct Plane {
+    id: u8
+    /// How many blocks it has in each group, across and down.
+    across: u64
+    down: u64
+    table: u64
+    /// What the averages were divided by, once that is known.
+    step: Option<i32> = .None
+    /// Blocks in a row and in a column, with those that fill the last groups.
+    width: u64 = 0
+    height: u64 = 0
+    averages: Vec<i16> = []
+}
+
+priv struct Picture {
+    w: u64
+    h: u64
+    in_passes: bool
+    planes: Vec<Plane>
+    /// Blocks in the largest group, across and down.
+    across: u64 = 1
+    down: u64 = 1
+}
+
+/// What the parts of the file before a scan said.
+priv struct Settings {
+    steps: [Option<i32>; 4] = [.None; 4]
+    averages: Vec<Option<Codes>>
+    others: Vec<Option<Codes>>
+    /// Groups between two markers where reading can start over. 0 if there are none.
+    interval: u64 = 0
+    has_jfif: bool = false
+    /// How Adobe's programs say the colours are stored.
+    adobe: Option<u8> = .None
+}
+
+priv fn number(data: [u8], at: u64) -> u64 fails { image.Error } {
+    if at + 2 > data.len() { fail .Malformed }
+    data[at].to_u64() << 8 | data[at + 1].to_u64()
+}
+
+priv fn up(n: u64, by: u64) -> u64 { (n + by - 1) / by }
+
+/// Takes the steps of the averages from a table part.
+priv fn Settings.read_steps(mut s: Settings, part: [u8]) fails { image.Error } {
+    let at: u64 = 0
+    while at < part.len() {
+        let (is_wide, which) = (part[at] >> 4 == 1, (part[at] & 15).to_u64())
+        let length: u64 = if is_wide { 129 } else { 65 }
+        if which > 3 || part[at] >> 4 > 1 || at + length > part.len() { fail .Malformed }
+        s.steps[which] = .Some((if is_wide { number(part, at + 1)? } else { part[at + 1].to_u64() }).to_i32())
+        at += length
+    }
+}
+
+priv fn Settings.read_codes(mut s: Settings, part: [u8]) fails { image.Error } {
+    let at: u64 = 0
+    while at < part.len() {
+        let (kind, which) = (part[at] >> 4, (part[at] & 15).to_u64())
+        if kind > 1 || which > 3 || at + 17 > part.len() { fail .Malformed }
+        let count: u64 = 0
+        for i in 1..17u64 { count += part[at + i].to_u64() }
+        if count > 256 || at + 17 + count > part.len() { fail .Malformed }
+        let codes = codes_from(part[at + 1..at + 17], part[at + 17..at + 17 + count])?
+        if kind == 0 { s.averages[which] = .Some(move codes) } else { s.others[which] = .Some(move codes) }
+        at += 17 + count
+    }
+}
+
+priv fn picture_from(part: [u8], in_passes: bool) -> Picture fails { image.Error } {
+    if part.len() < 6 || part[0] != 8 { fail .Unsupported }
+    let count = part[5].to_u64()
+    if count != 1 && count != 3 && count != 4 { fail .Unsupported }
+    let p = Picture { w: number(part, 3)?, h: number(part, 1)?, in_passes, planes: [] }
+    if p.w == 0 || p.h == 0 || part.len() != 6 + 3 * count { fail .Malformed }
+    for i in 0..count {
+        let at = 6 + 3 * i
+        let plane = Plane { id: part[at], across: (part[at + 1] >> 4).to_u64(), down: (part[at + 1] & 15).to_u64(), table: part[at + 2].to_u64() }
+        if plane.across == 0 || plane.across > 4 || plane.down == 0 || plane.down > 4 || plane.table > 3 || p.planes.any({ other => other.id == plane.id }) { fail .Malformed }
+        p.across = std.num.max<u64>(p.across, plane.across)
+        p.down = std.num.max<u64>(p.down, plane.down)
+        p.planes.push(move plane)
+    }
+    for plane in mut p.planes {
+        plane.width = up(p.w, 8 * p.across) * plane.across
+        plane.height = up(p.h, 8 * p.down) * plane.down
+        plane.averages = Vec.filled<i16>(plane.width * plane.height, 0)
+    }
+    p
+}
+
+/// Where the next marker starts that is not one of those where reading starts over.
+@overflow(wrap)
+priv fn end_of_scan(data: [u8], from: u64) -> u64 {
+    let at = from
+    while at + 1 < data.len() && !(data[at] == 0xff && data[at + 1] != 0 && data[at + 1] != 0xff && (data[at + 1] < 0xd0 || data[at + 1] > 0xd7)) { at += 1 }
+    at
+}
+
+/// A part of the picture that is stored together: one colour, or several in turn.
+priv struct Scan {
+    /// Places in `Picture.planes`, and those of the tables for the averages and for the others.
+    parts: Vec<(u64, u64, u64)> = []
+    /// Which of a block's numbers it has, from and to.
+    first: u8
+    last: u8
+    /// For pictures in passes: the bit it adds, and whether it is the first pass.
+    bit: u8
+    is_first: bool
+}
+
+priv fn scan_from(part: [u8], p: Picture) -> Scan fails { image.Error } {
+    if part.is_empty() || part.len() != 4 + 2 * part[0].to_u64() || part[0] == 0 || part[0] > 4 { fail .Malformed }
+    let count = part[0].to_u64()
+    let s = Scan { first: part[1 + 2 * count], last: part[2 + 2 * count], bit: part[3 + 2 * count] & 15, is_first: part[3 + 2 * count] >> 4 == 0 }
+    if s.bit > 13 || (p.in_passes && s.first == 0 && s.last != 0) || (!p.in_passes && (s.first != 0 || s.last != 63 || part[3 + 2 * count] != 0)) { fail .Malformed }
+    for i in 0..count {
+        let (id, tables) = (part[1 + 2 * i], part[2 + 2 * i])
+        let place = for j in 0..p.planes.len() { if p.planes[j].id == id { break j } } else { fail .Malformed }
+        if s.parts.any({ other => other.0 == place }) || tables >> 4 > 3 || tables & 15 > 3 { fail .Malformed }
+        s.parts.push((place, (tables >> 4).to_u64(), (tables & 15).to_u64()))
+    }
+    s
+}
+
+/// Reads the averages of a scan that starts at `from`.
+@overflow(wrap)
+priv fn Picture.read(mut p: Picture, data: [u8], from: u64, scan: Scan, settings: Settings) fails { image.Error } {
+    for (place, _, _) in scan.parts {
+        if p.planes[place].step is .None { p.planes[place].step = .Some(settings.steps[p.planes[place].table] ?? fail .Malformed) }
+    }
+    // A colour on its own comes without the blocks that only fill groups.
+    let is_alone = scan.parts.len() == 1
+    let (only, _, _) = scan.parts[0]
+    let columns = if is_alone { up(p.w * p.planes[only].across, 8 * p.across) } else { up(p.w, 8 * p.across) }
+    let rows = if is_alone { up(p.h * p.planes[only].down, 8 * p.down) } else { up(p.h, 8 * p.down) }
+    let b = Bits { at: from }
+    let before: [i32; 4] = [0; 4]
+    for group in 0..columns * rows {
+        if settings.interval != 0 && group != 0 && group % settings.interval == 0 {
+            while b.at + 1 < data.len() && !(data[b.at] == 0xff && data[b.at + 1] != 0 && data[b.at + 1] != 0xff) { b.at += 1 }
+            if b.at + 1 >= data.len() || data[b.at + 1] < 0xd0 || data[b.at + 1] > 0xd7 { fail .Malformed }
+            b = Bits { at: b.at + 2 }
+            before = [0; 4]
+        }
+        let (column, row) = (group % columns, group / columns)
+        for i in 0..scan.parts.len() {
+            let (place, averages, others) = scan.parts[i]
+            let (across, down) = if is_alone { (1u64, 1u64) } else { (p.planes[place].across, p.planes[place].down) }
+            let width = p.planes[place].width
+            for block in 0..across * down {
+                let at = (row * down + block / across) * width + column * across + block % across
+                if !scan.is_first {
+                    b.fill(data)
+                    if b.take(1) == 1 { p.planes[place].averages[at] = p.planes[place].averages[at] | (1 << scan.bit.to_i32()).to_i16() }
+                    continue
+                }
+                let .Some(codes) = settings.averages[averages] else { fail .Malformed }
+                before[i] += b.difference(data, codes)?
+                if before[i] < -32768 || before[i] > 32767 { fail .Malformed }
+                p.planes[place].averages[at] = (before[i] << scan.bit.to_i32()).to_i16()
+                if !p.in_passes {
+                    let .Some(codes) = settings.others[others] else { fail .Malformed }
+                    b.step_over(data, codes)?
+                }
+            }
+        }
+        if b.made_up > b.spare { fail .Malformed }
+    }
+}
+
+priv fn clamped(value: i32) -> i32 { if value < 0 { 0 } else if value > 255 { 255 } else { value } }
+
+/// The colour of a plane at `x`, `y` of the small picture.
+@inline
+@overflow(wrap)
+priv fn Picture.at(p: Picture, plane: u64, step: i32, x: u64, y: u64) -> i32 {
+    let its = p.planes[plane].averages[y * p.planes[plane].down / p.down * p.planes[plane].width + x * p.planes[plane].across / p.across]
+    clamped(((its.to_i32() * step + 4) >> 3) + 128)
+}
+
+@overflow(wrap)
+priv fn Picture.paint(p: Picture, s: Settings) -> image.Image fails { image.Error } {
+    let steps: [i32; 4] = [0; 4]
+    for i in 0..p.planes.len() { steps[i] = p.planes[i].step ?? fail .Malformed }
+    let (w, h) = (up(p.w, 8), up(p.h, 8))
+    let count = p.planes.len()
+    let is_rgb = count == 3 && !s.has_jfif && match s.adobe { .Some { value } => value == 0, .None => p.planes[0].id == 'R' && p.planes[1].id == 'G' && p.planes[2].id == 'B' }
+    let is_cmyk = count == 4 && (s.adobe ?? 0) == 0
+    let pixels: Vec<u8> = Vec.filled<u8>(w * h * 4, 255)
+    for y in 0..h {
+        for x in 0..w {
+            let first = p.at(0, steps[0], x, y)
+            let (red, green, blue) = (first, first, first)
+            if count > 1 {
+                let (second, third) = (p.at(1, steps[1], x, y), p.at(2, steps[2], x, y))
+                if is_rgb || is_cmyk { green = second; blue = third } else {
+                    red = clamped(first + ((third * 91881 - 11728000) >> 16))
+                    green = clamped(first - ((second * 22554 + third * 46802 - 8844800) >> 16))
+                    blue = clamped(first + ((second * 116130 - 14831872) >> 16))
+                    if count == 4 { red = 255 - red; green = 255 - green; blue = 255 - blue }
+                }
+                if count == 4 {
+                    let black = p.at(3, steps[3], x, y)
+                    red = (red * black + 127) / 255
+                    green = (green * black + 127) / 255
+                    blue = (blue * black + 127) / 255
+                }
+            }
+            let to = (y * w + x) * 4
+            pixels[to] = red.to_u8()
+            pixels[to + 1] = green.to_u8()
+            pixels[to + 2] = blue.to_u8()
+        }
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels }
+}
+
+/// About how many bytes `decode` needs for a picture with `area` pixels: for each block, at most four averages with two bytes
+/// each, and a pixel.
+pub fn needed(area: u64) -> u64 { area / 64 * 12 }
+
+/// The picture at an eighth of its size.
+pub fn decode(data: [u8]) -> image.Image fails { image.Error } {
+    let s = Settings { averages: [.None, .None, .None, .None], others: [.None, .None, .None, .None] }
+    let picture = Picture { w: 0, h: 0, in_passes: false, planes: [] }
+    let at: u64 = 2
+    loop {
+        if at + 2 > data.len() || data[at] != 0xff { fail .Malformed }
+        let marker = data[at + 1]
+        if marker == 0xd9 { break }
+        // Some are filled up, and some stand alone, without a length.
+        if marker == 0xff { at += 1; continue }
+        if marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7) { at += 2; continue }
+        let length = number(data, at + 2)?
+        if length < 2 || at + 2 + length > data.len() { fail .Malformed }
+        let part = data[at + 4..at + 2 + length]
+        at += 2 + length
+        match marker {
+            0xdb => s.read_steps(part)?,
+            0xc4 => s.read_codes(part)?,
+            0xdd => s.interval = number(part, 0)?,
+            0xe0 => if part.starts_with(b"JFIF\x00") { s.has_jfif = true },
+            0xee => if part.len() >= 12 && part.starts_with(b"Adobe") { s.adobe = .Some(part[11]) },
+            0xc0 | 0xc1 | 0xc2 => {
+                if !picture.planes.is_empty() { fail .Malformed }
+                picture = picture_from(part, marker == 0xc2)?
+            },
+            0xda => {
+                let scan = scan_from(part, picture)?
+                // The other numbers of a picture in passes come on their own.
+                if scan.first == 0 { picture.read(data, at, scan, s)? }
+                at = end_of_scan(data, at)
+            },
+            0xc3 | 0xc5 | 0xc6 | 0xc7 | 0xc9 | 0xca | 0xcb | 0xcd | 0xce | 0xcf => fail .Unsupported,
+            _ => (),
+        }
+    }
+    if picture.planes.is_empty() { fail .Malformed }
+    picture.paint(s)?
+}

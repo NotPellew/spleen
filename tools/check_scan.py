@@ -19,6 +19,7 @@ import pillow_heif
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
 
 pillow_heif.register_heif_opener()
+Image.MAX_IMAGE_PIXELS = None
 spleen, cache = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 windows = sys.platform == "win32"
 work = tempfile.TemporaryDirectory(prefix="spleen-scan-", dir=None if windows else "/var/tmp")
@@ -82,6 +83,11 @@ for turn in range(1, 9):
     upright = ImageOps.exif_transpose(Image.open(library / f"turned/{turn}.jpg"))
     save(upright.resize((upright.width // 2, upright.height // 2)), f"turned/{turn} upright.webp", camera=True, quality=90, wanted=("Copy", f"turned/{turn}.jpg"))
 save(scene(30).resize((8000, 6000)), "large/48 megapixels.jpg", camera=True, progressive=True)
+# Larger than Blood's own library reads at all, or shrinks.
+for number, (name, (size, options)) in enumerate({"108 megapixels.jpg": ((12000, 9000), {}), "108 in passes.jpg": ((12000, 9000), {"progressive": True}), "80 megapixels.png": ((10000, 8000), {"compress_level": 1}), "40 megapixels.webp": ((8000, 5000), {"method": 0})}.items()):
+    smaller = scene(40 + number, (size[0] // 8, size[1] // 8))
+    save(smaller.resize(size), f"large/{name}", camera=True, **options)
+    save(smaller, f"WhatsApp/from {name}.jpg", wanted=("Copy", f"large/{name}"))
 save(scene(31).convert("L"), "formats/grey.jpg")
 half = scene(32).convert("RGBA")
 half.putalpha(Image.linear_gradient("L").resize(half.size))
@@ -236,14 +242,16 @@ if {entry["path"]: (entry["kind"], entry["copy_of"]) for entry in json.loads(run
 if not windows:
     heavy = base / "heavy"
     heavy.mkdir()
-    Image.new("RGB", (7700, 7700), "teal").save(heavy / "0.png")
+    for name in ("0.png", "0.webp"):
+        Image.new("RGB", (7700, 7700), "teal").save(heavy / name)
     for number in range(1, 8):
-        (heavy / f"{number}.png").hardlink_to(heavy / "0.png")
+        for kind in ("png", "webp"):
+            (heavy / f"{number}.{kind}").hardlink_to(heavy / f"0.{kind}")
         with (heavy / f"{number}.jpg").open("wb") as file:
             file.truncate(2_000_000_000)
     lone = subprocess.Popen([sys.executable, "-c", "import resource, subprocess, sys; subprocess.run(sys.argv[1:], check=True, stdout=subprocess.DEVNULL); print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)", spleen, "scan", heavy], env=environment, stdout=subprocess.PIPE, text=True)
     most = int(lone.communicate()[0]) // 1024
-    print(f"at most {most} MB for 7 files with 2 GB and 8 pictures with 59 megapixels")
+    print(f"at most {most} MB for 7 files with 2 GB and 16 pictures with 59 megapixels")
     if most > 800:
         faults.append(f"took {most} MB for huge files")
     shutil.rmtree(heavy)
