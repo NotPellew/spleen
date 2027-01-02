@@ -7,9 +7,12 @@ const SPREAD: [f32; 3] = [0.26862954, 0.26130258, 0.27577711]
 /// Large JPEGs are decoded at a fraction of their size, which is much faster, but never with a long side
 /// below this.
 const LONG_SIDE: u64 = 2 * spleen.vision.SIDE
-const MAX_JPEG: u64 = 250_000_000
-/// Lower, because these are decoded at full size and take 4 bytes per pixel.
-const MAX_OTHER: u64 = 32_000_000
+const MOST_PIXELS: u64 = 1_000_000_000
+/// `image` reads nothing larger, not even a JPEG at a fraction of its size.
+const MOST_AT_ONCE: u64 = 67_108_864
+/// PNGs from here on are read row by row, because `image` takes at least 4 bytes for each pixel. Other photos are made smaller
+/// right after reading, because `image` resizes nothing much larger.
+const MANY_AT_ONCE: u64 = 32_000_000
 
 /// 256 bits, each saying whether a spot is brighter than its left neighbour.
 @derive(std.Json, Copy, Eq, Show)
@@ -57,13 +60,25 @@ priv struct Header {
     known: Option<image.Header>
 }
 
+/// What reads the photo.
+@derive(Eq)
+priv enum Reader { Heic, HugeJpeg, HugePng, Image }
+
+priv fn Header.reader(h: Header, bytes: [u8]) -> Reader {
+    let .Some(known) = h.known else { return .Heic }
+    let area = h.w * h.h
+    if known.format is .Jpeg && area > MOST_AT_ONCE { return .HugeJpeg }
+    if known.format is .Png && area > MANY_AT_ONCE && spleen.huge_png.is_in_order(bytes) { return .HugePng }
+    .Image
+}
+
 /// What a file is counts, not its name. Apps do give JPEGs the name of a HEIC.
 priv fn header_of(bytes: [u8]) -> Header fails { image.Error } {
     if spleen.heic.is_heic(bytes) {
         let .Some(header) = spleen.heic.probe(bytes) else { fail .Unsupported }
         return Header { w: header.w, h: header.h, known: .None }
     }
-    let .Some(header) = image.probe(bytes, image.Caps { max_pixels: MAX_JPEG }) else { fail .Unsupported }
+    let .Some(header) = image.probe(bytes, image.Caps { max_pixels: MOST_PIXELS }) else { fail .Unsupported }
     Header { w: header.w.to_u64(), h: header.h.to_u64(), known: .Some(header) }
 }
 
@@ -101,15 +116,23 @@ priv fn kept_of(jpeg: [u8], area: u64) -> Option<u64> {
 pub fn needed(file: [u8]) -> u64 {
     let .Ok(header) = (try header_of(file)) else { return 0 }
     let area = header.w * header.h
+    let long_side = std.num.max<u64>(LONG_SIDE, side_for_parts(header))
+    match header.reader(file) {
+        .HugeJpeg => return spleen.huge_jpeg.needed(area),
+        .HugePng => return spleen.huge_png.needed(file, long_side),
+        _ => (),
+    }
     let .Some(known) = header.known else { return std.num.max<u64>(spleen.heic.needed(file, LONG_SIDE), spleen.heic.needed(file, side_for_parts(header))) }
+    // The smaller one is there as well for a moment, with at most a quarter of the pixels.
+    let smaller = if area > MANY_AT_ONCE { area } else { 0 }
     if known.format is .Png {
         // Many kinds are there twice for a while: as they come out of the compression, and as four bytes for each pixel.
         let channels: u64 = match file[25] { 0 | 3 => 1, 2 => 3, 4 => 2, _ => 4 }
-        return area * (4 + if file[24] == 16 { channels * 2 } else { channels })
+        return area * (4 + if file[24] == 16 { channels * 2 } else { channels }) + smaller
     }
     // Only the WebP that loses nothing needs twice as much.
-    if !(known.format is .Jpeg) { return area * if known.format is .Webp && file[12..16].starts_with(b"VP8 ") { 4 } else { 8 } }
-    let long = 2 * std.num.max<u64>(LONG_SIDE, side_for_parts(header))
+    if !(known.format is .Jpeg) { return area * if known.format is .Webp && file[12..16].starts_with(b"VP8 ") { 4 } else { 8 } + smaller }
+    let long = 2 * long_side
     // What comes out is smaller, for a moment also in its own colours. Blocks at the edges stick out, by up to 64 pixels.
     let shown = std.num.min<u64>(area, long * long * std.num.min<u64>(header.w, header.h) / std.num.max<u64>(header.w, header.h)) * 8
     shown + (kept_of(file, (header.w + 64) * (header.h + 64)) ?? 0)
@@ -121,25 +144,53 @@ priv struct Opened {
     facts: spleen.exif.Facts
 }
 
-/// Decodes a photo. A large JPEG or HEIC comes out smaller, but never with a long side below `long_side`.
+/// Decodes a photo. A large one comes out smaller, but only a JPEG that `image` can't read with a long side below `long_side`:
+/// at an eighth of its size, as always. That still leaves a million pixels.
 priv fn open(file: [u8], long_side: u64) -> Opened fails { image.Error } {
     let bytes = without_leftovers(file)
     let header = header_of(bytes)?
     let .Some(known) = header.known else { return open_heic(bytes, header, long_side)? }
-    let caps = image.Caps { max_pixels: if known.format is .Jpeg { MAX_JPEG } else { MAX_OTHER } }
+    let caps = image.Caps { max_pixels: MOST_AT_ONCE }
     let facts = spleen.exif.read(bytes)
+    match header.reader(bytes) {
+        .HugeJpeg => return Opened { source: spleen.huge_jpeg.decode(bytes)?, header, facts },
+        .HugePng => return Opened { source: spleen.huge_png.decode(bytes, long_side)?, header, facts },
+        _ => (),
+    }
     let source = if known.format is .Jpeg {
         let long = std.num.max<u64>(header.w, header.h)
         let eighths: u32 = 8
         while eighths > 1 && long * (eighths / 2).to_u64() / 8 >= long_side { eighths /= 2 }
         image.jpeg_decode_with(bytes, caps, image.JpegOptions { scale: eighths })?
     } else {
-        image.decode(bytes, caps)?
+        let whole = image.decode(bytes, caps)?
+        let share = std.num.max<u64>(header.w, header.h) / at_least_one(long_side)
+        if header.w * header.h > MANY_AT_ONCE && share > 1 { averaged(whole, share) } else { whole }
     }
     if known.has_alpha {
         for i in 0..source.pixels.len() / 4 { source.pixels[i * 4 + 3] = 255 }
     }
     Opened { source, header, facts }
+}
+
+/// A smaller picture, in which one pixel stands for `share` by `share`. What is too narrow for that at the edges is left out.
+@overflow(wrap)
+priv fn averaged(source: image.Image, share: u64) -> image.Image {
+    let stride = source.w.to_u64() * 4
+    let (w, h) = (at_least_one(source.w.to_u64() / share), at_least_one(source.h.to_u64() / share))
+    let (across, down) = (std.num.min<u64>(share, source.w.to_u64()), std.num.min<u64>(share, source.h.to_u64()))
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let sums: [u64; 4] = [0; 4]
+            for row in 0..down {
+                let from = (y * share + row) * stride + x * share * 4
+                for i in 0..across * 4 { sums[i % 4] = sums[i % 4] + source.pixels[from + i].to_u64() }
+            }
+            for c in 0..4u64 { pixels.push(((sums[c] + across * down / 2) / (across * down)).to_u8()) }
+        }
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels }
 }
 
 priv fn open_heic(bytes: [u8], header: Header, long_side: u64) -> Opened fails { image.Error } {
@@ -223,10 +274,11 @@ pub fn whole(file: [u8], most: u64) -> image.Image fails { image.Error } {
     scaled(file, header, std.num.min<f64>(1.0, std.f64.sqrt(most.to_f64() / (header.w.to_f64() * header.h.to_f64()))))?
 }
 
-/// A JPEG of a photo that browsers can't show, the right way up and with a long side of at most `most`. None for other photos.
+/// A JPEG of a photo that browsers can't show, or only with a lot of memory, the right way up and with a long side of at most
+/// `most`. None for other photos.
 pub fn for_browsers(file: [u8], most: u64) -> Option<Vec<u8>> fails { image.Error } {
-    if !spleen.heic.is_heic(file) { return .None }
-    let header = header_of(file)?
+    let .Ok(header) = (try header_of(file)) else { return .None }
+    if header.reader(file) == .Image { return .None }
     let shown = scaled(file, header, std.num.min<f64>(1.0, most.to_f64() / std.num.max<u64>(header.w, header.h).to_f64()))?
     .Some(image.jpeg_encode(shown, 90)?)
 }

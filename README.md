@@ -88,6 +88,10 @@ On a computer, you need an Intel Haswell, AMD Zen or newer processor, so most fr
 - A Live Photo's short film is a file of its own (`.MOV`). Spleen doesn't know it, so it stays where it is when its photo goes.
 - Rare kinds can't be read, for example with full colour detail (4:4:4). Spleen names each file that it can't read.
 
+**Huge photos**
+- Spleen reads photos with 108 or 200 megapixels, as some Samsung and Xiaomi phones take them.
+- The limits are 1,000 megapixels for JPEG and PNG and 67 for WebP, and 300 MB for each file.
+
 **Phones**
 - Spleen sees the photos of all apps, also downloads and those from WhatsApp. If you delete a photo from WhatsApp, it will be gone from the chat, too.
 - Android asks you before the app may see your photos, before each deletion and before each undo.
@@ -146,6 +150,7 @@ Any agent with a shell can use Spleen: `spleen --help` tells it everything. It c
 | `suggest.blood`, `drops.blood` | Decide what is clutter, and remember what you let stay |
 | `learn.blood` | Learns from what a person deletes |
 | `picture.blood`, `exif.blood` | Turns a photo's bytes into what Spleen compares |
+| `huge_jpeg.blood`, `huge_png.blood` | Read JPEGs and PNGs that are too large for Blood's own library |
 | `heic.blood`, `hevc.blood` and the other `hevc_*.blood` | Read HEIC files and decode the pictures in them |
 | `review.blood`, `page.blood` | The private review page: its server, and its HTML, CSS and JavaScript |
 | `moves.blood` | Moves files, survives crashes, undoes moves. `moves_model_tests.blood` proves the steps |

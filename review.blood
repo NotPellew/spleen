@@ -224,12 +224,13 @@ priv fn asked_for(view: std.sync.Mutex<View>, number: str, id: str, wants_better
     }
 }
 
-/// The long side of a HEIC on a card. The small version that phones put into the file is enough for that, which is 50 times faster.
+/// The long side of a HEIC or a huge photo on a card. The small version that phones put into a HEIC is enough for that, which is 50
+/// times faster.
 const SMALL: u64 = 320
 const LARGE: u64 = 2560
 
 /// The photo itself, if it is still the one on the page. The browser shrinks it and turns it the right way up. Of a HEIC, which
-/// most browsers can't show, it gets a JPEG with a long side of at most `side`.
+/// most browsers can't show, and of a huge photo, it gets a JPEG with a long side of at most `side`.
 priv fn photo(folder: str, file: spleen.moves.Stamp, side: u64, language: spleen.language.Language) -> http.Response needs { std.sys.Fs } {
     let path = std.path.join(folder, file.path)
     let extension = std.path.extension(path) ?? ""

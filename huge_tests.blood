@@ -1,0 +1,78 @@
+/// `huge_jpeg` and `huge_png` against `image`, with pictures that are small enough for both.
+namespace spleen.huge_tests
+
+/// Waves of colour, and noise in one corner, so that all kinds of numbers come up.
+fn picture(w: u64, h: u64) -> image.Image {
+    let random = std.tape.fresh(w * h)
+    let pixels: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            let (a, b) = (x.to_f64() / 23.0, y.to_f64() / 31.0)
+            let noise = if x > w / 2 && y > h / 2 { random.pick(40).to_f64() } else { 0.0 }
+            for value in [std.f64.sin(a) * 100.0, std.f64.sin(a + b) * 90.0, std.f64.sin(b) * 110.0] { pixels.push((value + 110.0 + noise).to_u8()) }
+            pixels.push(255)
+        }
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels }
+}
+
+test "a huge JPEG comes out as `image` would show it at an eighth of its size" {
+    for (w, h) in [(333u64, 250u64), (64, 200), (9, 7)] {
+        let bytes = image.jpeg_encode(picture(w, h), 85)?
+        let (ours, theirs) = (spleen.huge_jpeg.decode(bytes)?, image.jpeg_decode_with(bytes, image.Caps {}, image.JpegOptions { scale: 1 })?)
+        assert (ours.w, ours.h) == (theirs.w, theirs.h)
+        assert ours.pixels == theirs.pixels
+    }
+}
+
+test "a huge PNG comes out whole, or as the average of its parts" {
+    let source = picture(333, 250)
+    let bytes = image.png_encode(source)?
+    assert spleen.huge_png.is_in_order(bytes)
+    assert spleen.huge_png.decode(bytes, 333)?.pixels == source.pixels
+    let out = spleen.huge_png.decode(bytes, 100)?
+    assert (out.w, out.h) == (111, 84)
+    for (x, y, across, down) in [(0u64, 0u64, 3u64, 3u64), (60, 50, 3, 3), (110, 83, 3, 1)] {
+        for c in 0..3u64 {
+            let sum: u64 = 0
+            for row in 0..down { for column in 0..across { sum += source.pixels[((3 * y + row) * 333 + 3 * x + column) * 4 + c].to_u64() } }
+            assert out.pixels[(y * 111 + x) * 4 + c].to_u64() == (sum + across * down / 2) / (across * down)
+        }
+    }
+}
+
+test "no damage makes the readers of huge photos fail" {
+    let small = picture(120, 90)
+    let (jpeg, png) = (image.jpeg_encode_420(small, 85)?, image.png_encode(small)?)
+    let whole: u64 = 0
+    for seed in 0..4000u64 {
+        let random = std.tape.fresh(seed)
+        let is_jpeg = seed % 2 == 0
+        let bytes = if is_jpeg { jpeg.clone() } else { png.clone() }
+        // Half of them where the file says what it is.
+        let reach = if seed % 4 < 2 { std.num.min<u64>(700, bytes.len()) } else { bytes.len() }
+        for _ in 0..1 + random.pick(4) { bytes[random.pick(reach)] = random.pick(256).to_u8() }
+        // A wrong checksum would hide the rest.
+        if !is_jpeg { repair(mut bytes) }
+        if seed % 9 == 0 { bytes.truncate(random.pick(bytes.len())) }
+        // Nobody asks for pictures that are larger than `MOST_PIXELS` allows.
+        let out = if is_jpeg { try spleen.huge_jpeg.decode(bytes) } else { if !(image.probe(bytes, image.Caps {}) is .Some(_)) { continue }; try spleen.huge_png.decode(bytes, 50) }
+        if out is .Ok(shown) {
+            assert shown.pixels.len() == shown.w.to_u64() * shown.h.to_u64() * 4
+            whole += 1
+        }
+    }
+    assert whole > 300
+}
+
+/// Gives all parts of a PNG the right checksum.
+fn repair(mut png: Vec<u8>) {
+    let at: u64 = 8
+    while at + 12 <= png.len() {
+        let length = std.bytes.load_u32_be(png, at).to_u64()
+        if at + 12 + length > png.len() { return }
+        let sum = std.hash.crc32(png[at + 4..at + 8 + length])
+        for i in 0..4u64 { png[at + 8 + length + i] = (sum >> (24 - 8 * i.to_u32()) & 255).to_u8() }
+        at += 12 + length
+    }
+}

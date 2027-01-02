@@ -1,0 +1,204 @@
+/// Reads large PNGs row by row and shrinks them on the way, so that they never take much memory.
+namespace spleen.huge_png
+
+/// Longer rows than any camera or stitching program makes.
+const LONGEST: u64 = 300_000
+/// How much to unpack at once.
+const PIECE: u64 = 65536
+
+/// A PNG packs its rows as gzip does, only between other bytes. With this before it, `gzip` can unpack them.
+const GZIP: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255]
+
+@derive(Copy)
+priv struct Header {
+    w: u64
+    h: u64
+    /// Bits for each number, and how many numbers a pixel has.
+    depth: u64
+    channels: u64
+    has_palette: bool
+}
+
+priv fn number(bytes: [u8], at: u64) -> u64 { std.bytes.load_u32_be(bytes, at).to_u64() }
+
+priv fn header_of(bytes: [u8]) -> Header fails { image.Error } {
+    if bytes.len() < 33 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") { fail .Malformed }
+    let (depth, kind) = (bytes[24].to_u64(), bytes[25])
+    let channels: u64 = match kind { 0 | 3 => 1, 2 => 3, 4 => 2, 6 => 4, _ => fail .Malformed }
+    if !(depth == 8 || (depth == 16 && kind != 3) || (channels == 1 && (depth == 1 || depth == 2 || depth == 4))) { fail .Malformed }
+    let head = Header { w: number(bytes, 16), h: number(bytes, 20), depth, channels, has_palette: kind == 3 }
+    if head.w == 0 || head.h == 0 { fail .Malformed }
+    if head.w > LONGEST || head.h > LONGEST { fail .Unsupported }
+    head
+}
+
+priv fn Header.row(h: Header) -> u64 { (h.w * h.channels * h.depth + 7) / 8 }
+
+/// How many pixels become one, across and down, so that the long side stays at least `long_side`.
+priv fn Header.share(h: Header, long_side: u64) -> u64 { std.num.max<u64>(1, std.num.max<u64>(h.w, h.h) / std.num.max<u64>(1, long_side)) }
+
+/// Whether this can read it. Some PNGs store their rows out of order, to show a rough picture early.
+pub fn is_in_order(bytes: [u8]) -> bool { bytes.len() > 28 && bytes[28] == 0 }
+
+/// About how many bytes `decode` needs. 0 if it can't read the file.
+pub fn needed(bytes: [u8], long_side: u64) -> u64 {
+    let .Ok(head) = (try header_of(bytes)) else { return 0 }
+    let share = head.share(long_side)
+    up(head.w, share) * up(head.h, share) * 4 + up(head.w, share) * 24 + 4 * head.row() + 2_000_000
+}
+
+priv fn up(n: u64, by: u64) -> u64 { (n + by - 1) / by }
+
+priv struct Work {
+    head: Header
+    share: u64
+    /// What is unpacked but not yet part of the picture, after the last finished row.
+    rows: Vec<u8>
+    palette: [u8; 768] = [0; 768]
+    colours: u64 = 0
+    /// Rows that are done.
+    done: u64 = 0
+    /// Red, green and blue of a row of the small picture, as far as they are added up.
+    sums: Vec<u64>
+    pixels: Vec<u8>
+}
+
+@inline
+priv fn distance(n: i32) -> i32 { if n < 0 { -n } else { n } }
+
+/// Undoes what makes rows pack well: each byte is stored as the difference from a guess. `rows` has the row before, a byte with
+/// the kind of guess, and the row.
+@overflow(wrap)
+priv fn undo_guess(mut rows: [u8], above: u64, length: u64, apart: u64) fails { image.Error } {
+    let row = above + length + 1
+    match rows[row - 1] {
+        0 => (),
+        1 => for i in apart..length { rows[row + i] = rows[row + i] + rows[row + i - apart] },
+        2 => for i in 0..length { rows[row + i] = rows[row + i] + rows[above + i] },
+        3 => for i in 0..length {
+            let left = if i < apart { 0u32 } else { rows[row + i - apart].to_u32() }
+            rows[row + i] = rows[row + i] + ((left + rows[above + i].to_u32()) / 2).to_u8()
+        },
+        4 => for i in 0..length {
+            let (left, corner) = if i < apart { (0i32, 0i32) } else { (rows[row + i - apart].to_i32(), rows[above + i - apart].to_i32()) }
+            let over = rows[above + i].to_i32()
+            let (a, b, c) = (distance(over - corner), distance(left - corner), distance(left + over - 2 * corner))
+            let guess = if a <= b && a <= c { left } else if b <= c { over } else { corner }
+            rows[row + i] = rows[row + i] + guess.to_u8()
+        },
+        _ => fail .Malformed,
+    }
+}
+
+/// Adds the row at `row` of `w.rows` to the picture.
+@overflow(wrap)
+priv fn Work.add(mut w: Work, row: u64) fails { image.Error } {
+    let (depth, channels, share) = (w.head.depth, w.head.channels, w.share)
+    let bytes = depth / 8
+    let (green, blue) = if channels > 2 { (bytes, 2 * bytes) } else { (0u64, 0u64) }
+    let (cell, filled) = (0u64, 0u64)
+    for x in 0..w.head.w {
+        let (r, g, b) = (0u64, 0u64, 0u64)
+        if depth >= 8 && !w.head.has_palette {
+            let at = row + x * channels * bytes
+            r = w.rows[at].to_u64()
+            g = w.rows[at + green].to_u64()
+            b = w.rows[at + blue].to_u64()
+        } else {
+            let value = w.rows[row + x * depth / 8].to_u64() >> (8 - depth - x * depth % 8) & ((1 << depth) - 1)
+            if w.head.has_palette {
+                if value >= w.colours { fail .Malformed }
+                r = w.palette[3 * value].to_u64()
+                g = w.palette[3 * value + 1].to_u64()
+                b = w.palette[3 * value + 2].to_u64()
+            } else {
+                r = value * 255 / ((1 << depth) - 1)
+                g = r
+                b = r
+            }
+        }
+        w.sums[cell] = w.sums[cell] + r
+        w.sums[cell + 1] = w.sums[cell + 1] + g
+        w.sums[cell + 2] = w.sums[cell + 2] + b
+        filled += 1
+        if filled == share { filled = 0; cell += 3 }
+    }
+    w.done += 1
+    if w.done % share != 0 && w.done != w.head.h { return }
+    let down = (w.done - 1) % share + 1
+    let cells = w.sums.len() / 3
+    for i in 0..cells {
+        // The last ones may be narrower.
+        let count = down * std.num.min<u64>(share, w.head.w - i * share)
+        for c in 0..3u64 {
+            w.pixels.push(((w.sums[3 * i + c] + count / 2) / count).to_u8())
+            w.sums[3 * i + c] = 0
+        }
+        w.pixels.push(255)
+    }
+}
+
+/// Takes all whole rows out of what is unpacked.
+@overflow(wrap)
+priv fn Work.take_rows(mut w: Work) fails { image.Error } {
+    let length = w.head.row()
+    let apart = std.num.max<u64>(1, w.head.channels * w.head.depth / 8)
+    let above: u64 = 0
+    while w.done < w.head.h && above + 2 * length + 1 <= w.rows.len() {
+        undo_guess(mut w.rows, above, length, apart)?
+        w.add(above + length + 1)?
+        above += length + 1
+    }
+    if above > 0 {
+        let rest = w.rows[above..w.rows.len()].to_vec()
+        w.rows.clear()
+        w.rows.push_bytes(rest)
+    }
+}
+
+/// The picture, shrunk as far as its long side stays at least `long_side`.
+pub fn decode(bytes: [u8], long_side: u64) -> image.Image fails { image.Error } {
+    let head = header_of(bytes)?
+    if !is_in_order(bytes) { fail .Unsupported }
+    let share = head.share(long_side)
+    let (w, h) = (up(head.w, share), up(head.h, share))
+    let work = Work { head, share, rows: Vec.filled<u8>(head.row(), 0), sums: Vec.filled<u64>(3 * w, 0), pixels: Vec.with_capacity<u8>(w * h * 4) }
+    let unpacker = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: std.u64.MAX })
+    // The first two bytes say how it was packed.
+    let packed: u64 = 0
+    let at: u64 = 8
+    while work.done < head.h {
+        if at + 12 > bytes.len() { fail .Malformed }
+        let length = number(bytes, at)
+        if length > bytes.len() - at - 12 { fail .Malformed }
+        let (name, part) = (bytes[at + 4..at + 8], bytes[at + 8..at + 8 + length])
+        if number(bytes, at + 8 + length) != std.hash.crc32(bytes[at + 4..at + 8 + length]).to_u64() { fail .Malformed }
+        at += 12 + length
+        if name.starts_with(b"PLTE") && length <= 768 {
+            for i in 0..length { work.palette[i] = part[i] }
+            work.colours = length / 3
+        }
+        if name.starts_with(b"IEND") { fail .Malformed }
+        if !name.starts_with(b"IDAT") { continue }
+        if packed < 2 {
+            let skipped = std.num.min<u64>(2 - packed, length)
+            packed += skipped
+            part = part[skipped..part.len()]
+            if packed == 2 { let _ = (try unpacker.push_bounded(GZIP, PIECE, mut work.rows)).ok() ?? fail .Malformed }
+        }
+        let from: u64 = 0
+        while from < part.len() && work.done < head.h {
+            let to = std.num.min<u64>(from + PIECE, part.len())
+            let piece = part[from..to]
+            from = to
+            // What doesn't come at once comes when asked again, without more to unpack.
+            loop {
+                let (_, made) = (try unpacker.push_bounded(piece, PIECE, mut work.rows)).ok() ?? fail .Malformed
+                work.take_rows()?
+                if made == 0 || work.done == head.h { break }
+                piece = part[0..0]
+            }
+        }
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move work.pixels }
+}
