@@ -292,19 +292,23 @@ fn exif(bytes: [u8]) -> Option<Vec<u8>> {
 /// The photo as it is stored, or smaller: halved as often as its long side stays at least `long_side`.
 pub fn decode(bytes: [u8], long_side: u64) -> image.Image fails { spleen.hevc.Problem } {
     let f = open(bytes)?
+    f.paint(f.choose(long_side)?, long_side)?
+}
+
+/// The photo, or the small version, if that is enough. It has the same shape. Of a photo that is cut, it could show more.
+priv fn File.choose(f: File, long_side: u64) -> view Item fails { spleen.hevc.Problem } {
     let item = f.find_item(f.primary)?
     let (w, h) = f.size(item)?
-    // The small version, if that is enough. It has the same shape. Of a photo that is cut, it could show more.
     for l in f.links {
         if f.property(item, "clap") is .Some(_) { break }
         if l.kind != name("thmb") || !l.to.contains(f.primary) { continue }
         let small = f.find_item(l.from)?
         let (tw, th) = f.size(small)?
         let (a, b) = (tw * h, w * th)
-        let has_shape = std.num.max<u64>(a, b) - std.num.min<u64>(a, b) <= std.num.max<u64>(w, h)
-        if small.kind == name("hvc1") && std.num.max<u64>(tw, th) >= long_side && has_shape && f.turn(small)? == f.turn(item)? { return f.paint(small, long_side)? }
+        let has_shape = tw <= w && th <= h && std.num.max<u64>(a, b) - std.num.min<u64>(a, b) <= std.num.max<u64>(w, h)
+        if small.kind == name("hvc1") && std.num.max<u64>(tw, th) >= long_side && has_shape && f.turn(small)? == f.turn(item)? { return small }
     }
-    f.paint(item, long_side)?
+    item
 }
 
 /// About how many bytes `decode` needs at most. 0 if it can't read the file.
@@ -314,8 +318,9 @@ pub fn needed(bytes: [u8], long_side: u64) -> u64 {
 }
 
 priv fn File.needed(f: File, long_side: u64) -> u64 fails { spleen.hevc.Problem } {
-    let item = f.find_item(f.primary)?
+    let item = f.choose(long_side)?
     let (w, h) = f.size(item)?
+    let (_, _, cw, ch) = f.crop(item, w, h)?
     // Of a grid, only one tile at a time is there with two bytes for each of its one and a half numbers per pixel.
     let part = (w, h)
     if item.kind == name("grid") {
@@ -323,7 +328,7 @@ priv fn File.needed(f: File, long_side: u64) -> u64 fails { spleen.hevc.Problem 
     }
     let (pw, ph) = part
     let halvings: u64 = 0
-    while halvings < 6 && std.num.max<u64>(w, h) >> (halvings + 1) >= long_side && pw >> halvings & 1 == 0 && ph >> halvings & 1 == 0 { halvings += 1 }
+    while halvings < 6 && std.num.max<u64>(cw, ch) >> (halvings + 1) >= long_side && pw >> halvings & 1 == 0 && ph >> halvings & 1 == 0 { halvings += 1 }
     // And the coded bytes twice, apart from the file.
     pw * ph * 3 + (w * h * 4 >> 2 * halvings) + 2 * f.length
 }
@@ -362,7 +367,8 @@ priv fn File.paint_all(f: File, item: Item, w: u64, h: u64, mut halvings: u64) -
     let (rows, columns) = (number(about, 2, 1)? + 1, number(about, 3, 1)? + 1)
     let wide: u64 = if number(about, 1, 1)? & 1 == 1 { 4 } else { 2 }
     let (gw, gh) = (number(about, 4, wide)?, number(about, 4 + wide, wide)?)
-    if gw == 0 || gh == 0 || gw * gh > MOST_PIXELS { fail .Malformed }
+    // `needed` counts on what the boxes say.
+    if (gw, gh) != (w, h) { fail .Malformed }
     let parts: Vec<u64> = []
     for l in f.links { if l.kind == name("dimg") && l.from == item.id { parts = l.to.clone(); break } }
     if parts.len() != rows * columns { fail .Malformed }
@@ -374,6 +380,7 @@ priv fn File.paint_all(f: File, item: Item, w: u64, h: u64, mut halvings: u64) -
     for i in 0..parts.len() {
         let tile = f.find_item(parts[i])?
         if tile.kind != name("hvc1") { fail .Unsupported }
+        if f.size(tile)? != (tw, th) { fail .Malformed }
         let picture = f.picture(tile, halvings)?
         if picture.w < tw || picture.h < th { fail .Malformed }
         picture.w = tw

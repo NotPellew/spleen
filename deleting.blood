@@ -282,7 +282,7 @@ priv fn is_photo(there: str, e: Entry) -> bool needs { std.sys.Fs } {
 /// Puts back what went to the trash in place of the photo of `e`. If that place is taken again, or its folder is a link
 /// by now, it stays in the trash with its note, so that its person can restore it. Says whether it is back.
 priv fn Library.return_stranger(l: Library, there: str, e: Entry) -> bool needs { std.sys.Fs, spleen.system.Names, spleen.trash.Trash } fails { std.sys.IoError } {
-    if !((try l.has_real_folders(e.clutter)) is .Ok(true)) || (try spleen.system.Names.rename(there, l.at(e.clutter), false)) is .Err(_) { return false }
+    if !((try l.has_real_folders(e.clutter)) is .Ok(true)) || (try spleen.system.Names.rename(there, l.at(e.clutter), .None)) is .Err(_) { return false }
     l.sync(folder_of(e.clutter))?
     spleen.trash.Trash.forget(there)
     true

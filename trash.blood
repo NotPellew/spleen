@@ -126,18 +126,25 @@ priv fn note(place: Place, path: str) -> str needs { std.sys.Clock } {
     move out
 }
 
-/// Writes the note for a file. Fails if there is one with that name.
-priv fn write_note(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Writes the note for a file and returns what it is. Fails if there is one with that name.
+priv fn write_note(path: str, text: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.Fs.open(path, .CreateNew)?
     defer std.sys.Fs.close_quiet(move file)
     std.sys.Fs.write_all(file, text)?
     std.sys.Fs.sync(file, .Stable)?
+    std.sys.Fs.stat_fd(file)?
 }
 
 priv fn note_for(trash: str, name: str) -> str { "$trash/info/$name.trashinfo" }
 
+/// The place for a photo in the trash, and the note that is waiting for it.
+priv struct Prepared {
+    target: str
+    note: spleen.system.Note
+}
+
 /// Finds a free name in the trash for the file at `path` and writes its note.
-priv fn announce(place: Place, path: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn announce(place: Place, path: str) -> Prepared needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let text = note(place, path)
     let whole = std.path.file_name(path) ?? "photo"
     let extension = std.path.extension(whole) ?? ""
@@ -152,8 +159,8 @@ priv fn announce(place: Place, path: str) -> str needs { std.sys.Fs, std.sys.Clo
         // Some trashes have files without a note.
         if std.sys.Fs.exists_os(std.path.OsPath.from_str("${place.folder}/files/$name"))? { continue }
         try {
-            write_note(note_for(place.folder, name), text)?
-            return "${place.folder}/files/$name"
+            let st = write_note(note_for(place.folder, name), text)?
+            return Prepared { target: "${place.folder}/files/$name", note: spleen.system.Note { disk: st.dev, inode: st.inode, is_shared: !place.top.is_empty() } }
         } catch {
             std.sys.IoError { kind, .. } if kind is .Exists => continue,
             e => {
@@ -166,15 +173,18 @@ priv fn announce(place: Place, path: str) -> str needs { std.sys.Fs, std.sys.Clo
 
 /// The trash of freedesktop.org.
 pub layer InFolders: Trash needs { std.sys.Fs, std.sys.Env, std.sys.Clock, spleen.system.Names } {
+    let prepared: std.sync.Mutex<Option<Prepared>> = std.sync.Mutex.new<Option<Prepared>>(.None)
     fn check(folder: str, _bytes: u64) fails { Refusal } { if find(folder) is .None { fail .NoTrash } }
     fn expect(path: str) -> str fails { Refusal } {
         let .Some(place) = find(std.path.parent(path) ?? "/") else { fail .NoTrash }
-        (try announce(place, path)).ok() ?? fail .NotAllowed
+        let made = (try announce(place, path)).ok() ?? fail .NotAllowed
+        let target = made.target.clone()
+        prepared.with { mut last => last = .Some(move made) }
+        move target
     }
     fn take(path: str, target: str) -> str fails { Refusal } {
-        // `is_private` looked at the trash a while ago. In a folder that everybody can change, it could be another one by now.
-        let .Some(place) = find(std.path.parent(path) ?? "/") else { fail .NotAllowed }
-        if (try spleen.system.Names.rename(path, target, !place.top.is_empty())) is .Err(_) { fail .NotAllowed }
+        let note: Option<spleen.system.Note> = prepared.with { mut last => match last { .Some(made) if made.target == target => Option<spleen.system.Note>.Some(made.note), _ => Option<spleen.system.Note>.None } }
+        if note is .None || (try spleen.system.Names.rename(path, target, note)) is .Err(_) { fail .NotAllowed }
         target.clone()
     }
     fn forget(target: str) {
