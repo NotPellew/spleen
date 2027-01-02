@@ -151,6 +151,7 @@ Any agent with a shell can use Spleen: `spleen --help` tells it everything. It c
 | `moves.blood` | Moves files, survives crashes, undoes moves. `moves_model_tests.blood` proves the steps |
 | `deleting.blood`, `trash.blood` | Decide what may go from Clutter to the trash, and put it there. `trash_windows.c` does the last step on Windows |
 | `system.blood`, `dialog.blood` | The few Linux and Windows functions that Blood's library lacks, and Windows' dialog for choosing a folder |
+| `visitors.blood` | Keeps other accounts on the same computer off the review page |
 | `bin.blood` | Decides what may go to the trash of a phone, and finds it there for an undo |
 | `phone/` | The phone app's screen |
 | `android/` | What connects that screen and the engine above with Android |
