@@ -26,3 +26,19 @@ test "a photo is shown whole, or fills its frame with the middle" {
     assert (filled.w, filled.h) == (10, 10)
     assert [strongest(filled, x, 5) for x in [1u64, 5, 8]] == [1, 1, 1]
 }
+
+/// A part of a WebP with this name and `size` zeros in it.
+fn part(name: str, size: u64) -> Vec<u8> {
+    let out = std.bytes.of_str(name)
+    for i in 0..4u64 { out.push((size >> 8 * i & 255).to_u8()) }
+    for _ in 0..size + size % 2 { out.push(0) }
+    move out
+}
+
+test "only the first picture in a WebP says how much memory it takes" {
+    for (names, is_plain) in [("VP8 ", true), ("VP8X,EXIF,VP8 ", true), ("VP8L,VP8 ", false), ("VP8X,ALPH,VP8 ", false), ("VP8X,ANIM,ANMF,VP8 ", false), ("VP8X", false)] {
+        let bytes = b"RIFF\x00\x00\x00\x00WEBP".to_vec()
+        for name in names.split(",") { bytes.push_bytes(part(name, 11)) }
+        assert is_plain_webp(bytes) == is_plain
+    }
+}

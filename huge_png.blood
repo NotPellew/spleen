@@ -182,7 +182,8 @@ pub fn decode(bytes: [u8], long_side: u64) -> image.Image fails { image.Error } 
             if work.done < head.h { fail .Malformed }
             break
         }
-        if !name.starts_with(b"IDAT") { continue }
+        // Once all rows are there, nothing that could still follow would change them.
+        if !name.starts_with(b"IDAT") || work.done == head.h { continue }
         if packed < 2 {
             let skipped = std.num.min<u64>(2 - packed, length)
             packed += skipped
