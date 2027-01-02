@@ -8,7 +8,7 @@ By hand, you would open thousands of photos one by one. Spleen looks at all of t
 
 Your spleen filters your blood. This one filters your photos, and it is written in [Blood](https://github.com/anomalyco/blood).
 
-**[Get Spleen](#install)** · [Watch the film, 53 seconds](https://github.com/NotPellew/spleen/releases/latest/download/spleen-film.mp4)
+**[Get Spleen](#install)** · Two short films: [The Trial, 53 seconds](https://github.com/NotPellew/spleen/releases/latest/download/spleen-film.mp4) · [The Museum, 59 seconds](https://github.com/NotPellew/spleen/releases/latest/download/spleen-museum.mp4), also [in German](https://github.com/NotPellew/spleen/releases/latest/download/spleen-museum-de.mp4)
 
 ![The phone app twice: screenshots marked for the trash, and below them copies, of which the best one stays](docs/phone.png)
 
