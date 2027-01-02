@@ -130,9 +130,22 @@ priv fn note(place: Place, path: str) -> str needs { std.sys.Clock } {
 priv fn write_note(path: str, text: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.Fs.open(path, .CreateNew)?
     defer std.sys.Fs.close_quiet(move file)
-    std.sys.Fs.write_all(file, text)?
-    std.sys.Fs.sync(file, .Stable)?
-    std.sys.Fs.stat_fd(file)?
+    let st = std.sys.Fs.stat_fd(file)?
+    try {
+        std.sys.Fs.write_all(file, text)?
+        std.sys.Fs.sync(file, .Stable)?
+    } catch {
+        e => {
+            remove_note(path, st.dev, st.inode)
+            fail e
+        },
+    }
+    st
+}
+
+/// Removes the note at `path` if it is this very one. Another one there is about somebody's other photo.
+priv fn remove_note(path: str, disk: u64, inode: u64) needs { std.sys.Fs } {
+    if (try std.sys.Fs.lstat(path)).ok() is .Some(st) && st.dev == disk && st.inode == inode { let _ = try std.sys.Fs.remove(path) }
 }
 
 priv fn note_for(trash: str, name: str) -> str { "$trash/info/$name.trashinfo" }
@@ -163,10 +176,7 @@ priv fn announce(place: Place, path: str) -> Prepared needs { std.sys.Fs, std.sy
             return Prepared { target: "${place.folder}/files/$name", note: spleen.system.Note { disk: st.dev, inode: st.inode, is_shared: !place.top.is_empty() } }
         } catch {
             std.sys.IoError { kind, .. } if kind is .Exists => continue,
-            e => {
-                let _ = try std.sys.Fs.remove(note_for(place.folder, name))
-                fail e
-            },
+            e => fail e,
         }
     }
 }
@@ -189,7 +199,9 @@ pub layer InFolders: Trash needs { std.sys.Fs, std.sys.Env, std.sys.Clock, splee
     }
     fn forget(target: str) {
         let trash = std.path.parent(std.path.parent(target) ?? "") ?? ""
-        let _ = try std.sys.Fs.remove(note_for(trash, std.path.file_name(target) ?? ""))
+        prepared.with { mut last =>
+            if last is .Some(made) && made.target == target { remove_note(note_for(trash, std.path.file_name(target) ?? ""), made.note.disk, made.note.inode) }
+        }
     }
     fn flush(folder: str) {
         let .Some(place) = find(folder) else { return }
