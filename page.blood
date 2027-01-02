@@ -74,6 +74,7 @@ const SCRIPT: str = "const kinds = {
   Screenshot: [words.screenshots, ''],
   Paper: [words.papers, ''],
   Copy: [words.copies, words.copies_help],
+  Doubtful: [words.doubtful, words.doubtful_help],
 };
 const reasons = { Changed: words.changed, Missing: words.missing, Taken: words.taken, Unsupported: words.unsupported, Refused: words.refused };
 // Puts the values in the places that a text leaves open for them.
@@ -182,7 +183,7 @@ async function load() {
   near.disconnect();
   at('folder').textContent = shown.folder;
   document.querySelector('main').replaceChildren(...Object.entries(kinds).flatMap(([kind, [title, help]]) => {
-    const { cards, bests, nodes } = arrange(shown.offers.filter(offer => offer.kind === kind));
+    const { cards, bests, nodes } = arrange(shown.offers.filter(offer => (offer.doubtful ? 'Doubtful' : offer.kind) === kind));
     if (!cards.length) return [];
     // Move all means the suggestions, so the best versions stay where they are.
     const all = (label, stays) => el('button', { type: 'button', textContent: label, onclick: () => {

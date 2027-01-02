@@ -1,6 +1,6 @@
 # Spleen: plan for version 1
 
-The spleen filters blood and clears out old cells. Written 2026-12-23. Status: steps 1 to 6 of 7 done.
+The spleen filters blood and clears out old cells. Written 2026-12-23. Status: all 7 steps done; released on 2027-01-01.
 
 **The phone app works differently since 2026-12-31;** see "On a phone". Where this plan speaks of moves and of `Clutter`, it means computers.
 
@@ -58,7 +58,7 @@ Steps 1 to 6 used the picture half of CLIP ViT-B/16. A small model that learned 
 
 1. **Scan** (`spleen scan DIR`): reads each photo, records size, hash, date, camera and model result. Results are cached outside the photo folder, so a second scan only reads new or changed files. HEIC and broken files are counted and reported, never silently skipped.
 2. **Suggest:** the rules from `tools/prototype/analyse.py`, limited to the version 1 types, with two changes. A photo is a copy only if it is close to the version that stays, not through a third one. Papers and screenshots are never called copies, not even identical ones: a copy's better version has to stay, and theirs is suggested as well. (Changed in step 6; until then, moving both was possible.) Since 2026-12-26, you can choose the better version as well, by tapping or clicking it. It is never suggested, and "Move all" leaves it alone..
-3. **Review** (`spleen review DIR`): opens a private local page. Nothing is selected for you beyond the suggestions, and nothing moves until you press Approve.
+3. **Review** (`spleen review DIR`): opens a private local page. Nothing is selected for you beyond the suggestions, and nothing moves until you press Approve. Since 2027-01-02, photos that may be real ones have a place of their own, as on the phone. They stay unless you click them, and the choice lasts as long as the page is open.
 4. **Move:** approved files go to `DIR/Clutter/<type>/`, keeping their subfolders.
 5. **Undo:** one click, or `spleen undo DIR`, puts a whole batch back.
 6. **Agent:** uses the same commands as you: `scan`, `list`, `drop` and `undrop` for suggestions, `review` to open the page on your screen, and `undo`. `--json` prints results for programs, and `--help` explains everything an agent needs. No MCP server: any agent with a shell can use Spleen without setup, and nothing sits in its context until it's needed.
