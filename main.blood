@@ -21,7 +21,7 @@ usage: spleen COMMAND [--json] FOLDER [PHOTO...]
   scan FOLDER
       Looks at every photo and says how many of each kind it suggests to move. Moves nothing.
       Allow about 30 s for 1,000 photos the first time. Later scans only read new and changed
-      photos, and an interrupted scan goes on where it stopped. Reads JPEG, PNG and WebP.
+      photos, and an interrupted scan goes on where it stopped. Reads JPEG, PNG, WebP and HEIC.
       On Windows, skips photos that are only in the cloud, instead of downloading them.
 
   list FOLDER

@@ -1,0 +1,465 @@
+/// Reads HEIC files: the boxes of HEIF (ISO 23008-12) around pictures that `hevc.blood` decodes. Phones divide a photo into
+/// tiles and put a small version beside it. Files come from anywhere, so every number is checked before it is used.
+namespace spleen.heic
+
+@derive(Copy)
+pub struct Header {
+    /// As stored, before `turn`.
+    w: u64
+    h: u64
+    /// How to turn it the right way up, as in `spleen.exif.Facts`. In these files EXIF's own number counts for nothing.
+    turn: u8
+}
+
+/// A box: what is in it, without its name and length.
+@derive(Copy)
+priv struct Part {
+    name: u64
+    from: u64
+    end: u64
+}
+
+priv struct Item {
+    id: u64
+    kind: u64 = 0
+    /// Where its bytes are, and whether that is within the box `idat`.
+    pieces: Vec<(u64, u64)> = []
+    is_inside: bool = false
+    properties: Vec<u64> = []
+}
+
+/// From one item to others: the parts of a grid, or what a small version or the EXIF block is about.
+priv struct Link {
+    kind: u64
+    from: u64
+    to: Vec<u64>
+}
+
+priv struct File {
+    bytes: view [u8]
+    /// Kept apart, because Blood 0.0.26 refuses functions that return something made from `bytes.len()`.
+    length: u64
+    primary: u64 = 0
+    items: Vec<Item> = []
+    links: Vec<Link> = []
+    properties: Vec<Part> = []
+    /// The box `idat`, which is empty if there is none.
+    inside: Part
+}
+
+/// More would not be a photo.
+const MOST_ITEMS: u64 = 10_000
+const MOST_PIXELS: u64 = 250_000_000
+
+/// Four letters as a number.
+priv fn name(letters: str) -> u64 {
+    let out: u64 = 0
+    for i in 0..4u64 { out = out << 8 | letters.byte(i).to_u64() }
+    out
+}
+
+/// The number in `count` bytes, the highest first.
+priv fn number(bytes: [u8], at: u64, count: u64) -> u64 fails { spleen.hevc.Problem } {
+    if at > bytes.len() || count > bytes.len() - at { fail .Malformed }
+    let out: u64 = 0
+    for i in 0..count { out = out << 8 | bytes[at + i].to_u64() }
+    out
+}
+
+/// The boxes from `from` to `end`.
+priv fn boxes(bytes: [u8], from: u64, end: u64) -> Vec<Part> fails { spleen.hevc.Problem } {
+    let out: Vec<Part> = []
+    let at = from
+    while at + 8 <= end {
+        let (size, title) = (number(bytes, at, 4)?, number(bytes, at + 4, 4)?)
+        let head: u64 = 8
+        if size == 1 {
+            size = number(bytes, at + 8, 8)?
+            head = 16
+        } else if size == 0 { size = end - at }
+        if size < head || size > end - at || out.len() > MOST_ITEMS { fail .Malformed }
+        out.push(Part { name: title, from: at + head, end: at + size })
+        at += size
+    }
+    move out
+}
+
+priv fn find(all: Vec<Part>, letters: str) -> Option<Part> {
+    for one in all { if one.name == name(letters) { return .Some(one) } }
+    .None
+}
+
+/// Whether a file with these first bytes may be one of these. AVIF has the same boxes, but other pictures in them.
+pub fn is_heic(bytes: [u8]) -> bool {
+    if (try number(bytes, 4, 4)).ok() != .Some(name("ftyp")) { return false }
+    let end = std.num.min<u64>((try number(bytes, 0, 4)).ok() ?? 0, 256)
+    let at: u64 = 8
+    while at + 4 <= end {
+        let brand = (try number(bytes, at, 4)).ok() ?? 0
+        if ["heic", "heix", "heim", "heis", "mif1"].any({ one => brand == name(one) }) { return true }
+        at += 4
+    }
+    false
+}
+
+priv fn File.item(mut f: File, id: u64) -> u64 fails { spleen.hevc.Problem } {
+    for i in 0..f.items.len() { if f.items[i].id == id { return i } }
+    if f.items.len() >= MOST_ITEMS { fail .Malformed }
+    f.items.push(Item { id })
+    f.items.len() - 1
+}
+
+priv fn open(bytes: [u8]) -> File fails { spleen.hevc.Problem } {
+    let f = File { bytes, length: bytes.len(), inside: Part { name: 0, from: 0, end: 0 } }
+    if !is_heic(bytes) { fail .Unsupported }
+    let .Some(meta) = find(boxes(bytes, 0, bytes.len())?, "meta") else { fail .Malformed }
+    let parts = boxes(bytes, meta.from + 4, meta.end)?
+    if find(parts, "idat") is .Some(inside) { f.inside = inside }
+    for part in parts {
+        let version = (try number(bytes, part.from, 1)).ok() ?? 0
+        let at = part.from + 4
+        if part.name == name("pitm") { f.primary = number(bytes, at, if version == 0 { 2 } else { 4 })? }
+        else if part.name == name("iinf") {
+            for one in boxes(bytes, at + if version == 0 { 2 } else { 4 }, part.end)? {
+                let its = number(bytes, one.from, 1)?
+                if one.name != name("infe") || its < 2 { continue }
+                let width: u64 = if its == 2 { 2 } else { 4 }
+                let place = f.item(number(bytes, one.from + 4, width)?)?
+                f.items[place].kind = number(bytes, one.from + 6 + width, 4)?
+            }
+        }
+        else if part.name == name("iloc") { f.read_places(at, version)? }
+        else if part.name == name("iref") {
+            let width: u64 = if version == 0 { 2 } else { 4 }
+            for one in boxes(bytes, at, part.end)? {
+                let count = number(bytes, one.from + width, 2)?
+                let to: Vec<u64> = []
+                for i in 0..count { to.push(number(bytes, one.from + width + 2 + i * width, width)?) }
+                f.links.push(Link { kind: one.name, from: number(bytes, one.from, width)?, to })
+            }
+        }
+        else if part.name == name("iprp") {
+            let both = boxes(bytes, part.from, part.end)?
+            if find(both, "ipco") is .Some(all) { f.properties = boxes(bytes, all.from, all.end)? }
+            for one in both { if one.name == name("ipma") { f.read_owners(one)? } }
+        }
+    }
+    move f
+}
+
+/// Reads where the bytes of the items are.
+priv fn File.read_places(mut f: File, move at: u64, version: u64) fails { spleen.hevc.Problem } {
+    let widths = number(f.bytes, at, 2)?
+    let (offset, length, base, index) = (widths >> 12, widths >> 8 & 15, widths >> 4 & 15, if version > 0 { widths & 15 } else { 0 })
+    if [offset, length, base, index].any({ n => n > 8 }) { fail .Malformed }
+    let wide: u64 = if version < 2 { 2 } else { 4 }
+    let count = number(f.bytes, at + 2, wide)?
+    at += 2 + wide
+    for _ in 0..count {
+        let place = f.item(number(f.bytes, at, wide)?)?
+        at += wide
+        if version > 0 {
+            let way = number(f.bytes, at, 2)? & 15
+            if way > 1 { fail .Unsupported }
+            f.items[place].is_inside = way == 1
+            at += 2
+        }
+        let start = number(f.bytes, at + 2, base)?
+        let pieces = number(f.bytes, at + 2 + base, 2)?
+        at += 4 + base
+        for _ in 0..pieces {
+            let more = number(f.bytes, at + index, offset)?
+            let size = number(f.bytes, at + index + offset, length)?
+            at += index + offset + length
+            // Far more than a file can have, and far less than what a sum could not hold.
+            if start >> 48 != 0 || more >> 48 != 0 || size >> 48 != 0 || f.items[place].pieces.len() > MOST_ITEMS { fail .Malformed }
+            f.items[place].pieces.push((start + more, size))
+        }
+    }
+}
+
+/// Reads which properties the items have.
+priv fn File.read_owners(mut f: File, one: Part) fails { spleen.hevc.Problem } {
+    let flags = number(f.bytes, one.from, 4)?
+    let wide: u64 = if flags >> 24 == 0 { 2 } else { 4 }
+    let count = number(f.bytes, one.from + 4, 4)?
+    let at = one.from + 8
+    for _ in 0..count {
+        let place = f.item(number(f.bytes, at, wide)?)?
+        let all = number(f.bytes, at + wide, 1)?
+        at += wide + 1
+        for _ in 0..all {
+            let property = if flags & 1 == 1 { number(f.bytes, at, 2)? & 0x7fff } else { number(f.bytes, at, 1)? & 0x7f }
+            at += if flags & 1 == 1 { 2 } else { 1 }
+            if property > 0 && f.items[place].properties.len() < 256 { f.items[place].properties.push(property - 1) }
+        }
+    }
+}
+
+priv fn File.find_item(f: File, id: u64) -> view Item fails { spleen.hevc.Problem } {
+    for i in 0..f.items.len() { if f.items[i].id == id { return f.items[i] } }
+    fail .Malformed
+}
+
+/// What the places of an item's bytes count from.
+priv fn File.around(f: File, item: Item) -> Part {
+    if item.is_inside { f.inside } else { Part { name: 0, from: 0, end: f.length } }
+}
+
+/// Puts `pieces` of `bytes` together. Their places count from the start of `around`.
+priv fn collect(bytes: [u8], pieces: [(u64, u64)], around: Part) -> Vec<u8> fails { spleen.hevc.Problem } {
+    let out: Vec<u8> = []
+    for (from, size) in pieces {
+        if from > around.end - around.from { fail .Malformed }
+        let rest = around.end - around.from - from
+        // No size means all that follows.
+        let count = if size == 0 { rest } else { size }
+        if count > rest || out.len() + count > bytes.len() { fail .Malformed }
+        for byte in bytes[around.from + from..around.from + from + count] { out.push(byte) }
+    }
+    move out
+}
+
+priv fn File.property(f: File, item: Item, letters: str) -> Option<Part> {
+    for i in item.properties { if i < f.properties.len() && f.properties[i].name == name(letters) { return .Some(f.properties[i]) } }
+    .None
+}
+
+priv fn File.size(f: File, item: Item) -> (u64, u64) fails { spleen.hevc.Problem } {
+    let .Some(its) = f.property(item, "ispe") else { fail .Malformed }
+    let (w, h) = (number(f.bytes, its.from + 4, 4)?, number(f.bytes, its.from + 8, 4)?)
+    if w == 0 || h == 0 || w * h > MOST_PIXELS { fail .Malformed }
+    (w, h)
+}
+
+/// What to show of an item with this size: from where on, and how much. Everything, unless the file says otherwise.
+priv fn File.crop(f: File, item: Item, w: u64, h: u64) -> (u64, u64, u64, u64) fails { spleen.hevc.Problem } {
+    let .Some(its) = f.property(item, "clap") else { return (0, 0, w, h) }
+    // Width, height and how far the middle is moved right and down, each as a fraction.
+    let n: [f64; 4] = [0.0; 4]
+    for i in 0..4u64 {
+        let (over, under) = (number(f.bytes, its.from + i * 8, 4)?.to_u32().to_i32().to_f64(), number(f.bytes, its.from + i * 8 + 4, 4)?.to_f64())
+        if under == 0.0 { fail .Malformed }
+        n[i] = over / under
+    }
+    let (cw, ch) = (std.f64.round(n[0]), std.f64.round(n[1]))
+    let (x, y) = (std.f64.round(n[2] + (w.to_f64() - cw) / 2.0), std.f64.round(n[3] + (h.to_f64() - ch) / 2.0))
+    if cw < 1.0 || ch < 1.0 || x < 0.0 || y < 0.0 || x + cw > w.to_f64() || y + ch > h.to_f64() { fail .Malformed }
+    (x.to_u64(), y.to_u64(), cw.to_u64(), ch.to_u64())
+}
+
+/// How to turn the item the right way up.
+priv fn File.turn(f: File, item: Item) -> u8 fails { spleen.hevc.Problem } {
+    let turn: u8 = 1
+    for i in item.properties {
+        if i >= f.properties.len() { continue }
+        let p = f.properties[i]
+        if p.name == name("irot") { for _ in 0..number(f.bytes, p.from, 1)? & 3 { turn = [8u8, 5, 6, 7, 4, 1, 2, 3][(turn - 1).to_u64()] } }
+        if p.name == name("imir") { turn = (if number(f.bytes, p.from, 1)? & 1 == 1 { [2u8, 1, 4, 3, 6, 5, 8, 7] } else { [4u8, 3, 2, 1, 8, 7, 6, 5] })[(turn - 1).to_u64()] }
+    }
+    turn
+}
+
+/// The size of the photo and how to turn it, if it can be read.
+pub fn probe(bytes: [u8]) -> Option<Header> {
+    let f = (try open(bytes)).ok()?
+    let item = (try f.find_item(f.primary)).ok()?
+    if item.kind != name("hvc1") && item.kind != name("grid") { return .None }
+    let (stored_w, stored_h) = (try f.size(item)).ok()?
+    let (_, _, w, h) = (try f.crop(item, stored_w, stored_h)).ok()?
+    .Some(Header { w, h, turn: (try f.turn(item)).ok()? })
+}
+
+/// What `spleen.exif` says about the photo. Which way up it is comes from the boxes, and EXIF's own number counts for nothing.
+pub fn facts(bytes: [u8]) -> spleen.exif.Facts {
+    let out = spleen.exif.from_block(exif(bytes) ?? [])
+    out.turn = match probe(bytes) { .Some(header) => header.turn, .None => 1 }
+    out
+}
+
+/// The photo's EXIF block.
+fn exif(bytes: [u8]) -> Option<Vec<u8>> {
+    let f = (try open(bytes)).ok()?
+    for item in f.items {
+        if item.kind != name("Exif") || !f.links.any({ l => l.kind == name("cdsc") && l.from == item.id && l.to.contains(f.primary) }) { continue }
+        let all = (try collect(bytes, item.pieces, f.around(item))).ok()?
+        let start = (try number(all, 0, 4)).ok()? + 4
+        return if start < all.len() { .Some(all[start..all.len()].to_vec()) } else { .None }
+    }
+    .None
+}
+
+/// The photo as it is stored, or smaller: halved as often as its long side stays at least `long_side`.
+pub fn decode(bytes: [u8], long_side: u64) -> image.Image fails { spleen.hevc.Problem } {
+    let f = open(bytes)?
+    let item = f.find_item(f.primary)?
+    let (w, h) = f.size(item)?
+    // The small version, if that is enough. It has the same shape.
+    for l in f.links {
+        if l.kind != name("thmb") || !l.to.contains(f.primary) { continue }
+        let small = f.find_item(l.from)?
+        let (tw, th) = f.size(small)?
+        let (a, b) = (tw * h, w * th)
+        let has_shape = std.num.max<u64>(a, b) - std.num.min<u64>(a, b) <= std.num.max<u64>(w, h)
+        if small.kind == name("hvc1") && std.num.max<u64>(tw, th) >= long_side && has_shape && f.turn(small)? == f.turn(item)? { return f.paint(small, long_side)? }
+    }
+    f.paint(item, long_side)?
+}
+
+/// Paints what is to be seen of an item.
+priv fn File.paint(f: File, item: Item, long_side: u64) -> image.Image fails { spleen.hevc.Problem } {
+    let (w, h) = f.size(item)?
+    let (x, y, cw, ch) = f.crop(item, w, h)?
+    let halvings: u64 = 0
+    while halvings < 6 && std.num.max<u64>(cw, ch) >> (halvings + 1) >= long_side { halvings += 1 }
+    let all = f.paint_all(item, w, h, mut halvings)?
+    if cw == w && ch == h { return move all }
+    let wide = all.w.to_u64()
+    let (left, top) = (x >> halvings, y >> halvings)
+    let out = blank(std.num.min<u64>(cw, w - x), std.num.min<u64>(ch, h - y), halvings)
+    let (ow, oh) = (std.num.min<u64>(out.w.to_u64(), wide - left), std.num.min<u64>(out.h.to_u64(), all.h.to_u64() - top))
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(ow * oh * 4)
+    for row in top..top + oh { for byte in all.pixels[(row * wide + left) * 4..(row * wide + left + ow) * 4] { pixels.push(byte) } }
+    image.Image { w: ow.to_u32(), h: oh.to_u32(), pixels }
+}
+
+/// Paints a whole item with `w` by `h` pixels, halved `halvings` times, or less often if its tiles don't allow that.
+priv fn File.paint_all(f: File, item: Item, w: u64, h: u64, mut halvings: u64) -> image.Image fails { spleen.hevc.Problem } {
+    if item.kind == name("hvc1") {
+        let picture = f.picture(item, halvings)?
+        let (pw, ph) = (std.num.min<u64>(w, picture.w), std.num.min<u64>(h, picture.h))
+        let out = blank(pw, ph, halvings)
+        f.colours(item, picture).paint(picture, mut out, 0, 0, halvings)
+        return move out
+    }
+    if item.kind != name("grid") { fail .Unsupported }
+    let about = collect(f.bytes, item.pieces, f.around(item))?
+    let (rows, columns) = (number(about, 2, 1)? + 1, number(about, 3, 1)? + 1)
+    let wide: u64 = if number(about, 1, 1)? & 1 == 1 { 4 } else { 2 }
+    let (gw, gh) = (number(about, 4, wide)?, number(about, 4 + wide, wide)?)
+    if gw == 0 || gh == 0 || gw * gh > MOST_PIXELS { fail .Malformed }
+    let parts: Vec<u64> = []
+    for l in f.links { if l.kind == name("dimg") && l.from == item.id { parts = l.to.clone(); break } }
+    if parts.len() != rows * columns { fail .Malformed }
+    let (tw, th) = f.size(f.find_item(parts[0])?)?
+    // The tiles cover the photo, and none is only there to keep a computer busy.
+    if tw * columns < gw || th * rows < gh || tw * (columns - 1) >= gw || th * (rows - 1) >= gh { fail .Malformed }
+    while halvings > 0 && (tw % (1 << halvings) != 0 || th % (1 << halvings) != 0) { halvings -= 1 }
+    let out = blank(gw, gh, halvings)
+    for i in 0..parts.len() {
+        let tile = f.find_item(parts[i])?
+        if tile.kind != name("hvc1") { fail .Unsupported }
+        let picture = f.picture(tile, halvings)?
+        if picture.w < tw || picture.h < th { fail .Malformed }
+        picture.w = tw
+        picture.h = th
+        f.colours(item, picture).paint(picture, mut out, i % columns * tw >> halvings, i / columns * th >> halvings, halvings)
+    }
+    move out
+}
+
+priv fn blank(w: u64, h: u64, halvings: u64) -> image.Image {
+    let (ow, oh) = ((w + (1 << halvings) - 1) >> halvings, (h + (1 << halvings) - 1) >> halvings)
+    image.Image { w: ow.to_u32(), h: oh.to_u32(), pixels: Vec.filled<u8>(ow * oh * 4, 255) }
+}
+
+/// Decodes one coded picture: the parameter sets from its properties and the units in its data.
+priv fn File.picture(f: File, item: Item, halvings: u64) -> spleen.hevc.Picture fails { spleen.hevc.Problem } {
+    let .Some(about) = f.property(item, "hvcC") else { fail .Malformed }
+    let units: Vec<Vec<u8>> = []
+    let length = (number(f.bytes, about.from + 21, 1)? & 3) + 1
+    let kinds = number(f.bytes, about.from + 22, 1)?
+    let at = about.from + 23
+    for _ in 0..kinds {
+        let count = number(f.bytes, at + 1, 2)?
+        at += 3
+        for _ in 0..count {
+            let size = number(f.bytes, at, 2)?
+            at += 2 + size
+            if at > about.end { fail .Malformed }
+            units.push(f.bytes[at - size..at].to_vec())
+        }
+    }
+    let all = collect(f.bytes, item.pieces, f.around(item))?
+    let from: u64 = 0
+    while from + length <= all.len() {
+        let size = number(all, from, length)?
+        from += length
+        if size > all.len() - from { fail .Malformed }
+        units.push(all[from..from + size].to_vec())
+        from += size
+    }
+    spleen.hevc.decode(units, halvings < 2)?
+}
+
+/// How brightness, blue and red become a colour, in 16384ths.
+@derive(Copy)
+priv struct Colours {
+    black: i32
+    light: i32
+    red: i32
+    green_red: i32
+    green_blue: i32
+    blue: i32
+}
+
+/// As the file says, or else the picture, or else as it is usual in these files.
+priv fn File.colours(f: File, item: Item, picture: spleen.hevc.Picture) -> Colours {
+    let (matrix, is_full) = (picture.matrix ?? 6, picture.full_range ?? false)
+    for i in item.properties {
+        if i >= f.properties.len() { continue }
+        let p = f.properties[i]
+        if p.name == name("colr") && (try number(f.bytes, p.from, 4)).ok() == .Some(name("nclx")) {
+            matrix = (try number(f.bytes, p.from + 8, 2)).ok() ?? matrix
+            is_full = ((try number(f.bytes, p.from + 10, 1)).ok() ?? 128) >= 128
+        }
+    }
+    let (kr, kb): (f64, f64) = match matrix { 1 => (0.2126, 0.0722), 9 | 10 => (0.2627, 0.0593), _ => (0.299, 0.114) }
+    let steps = ((1u64 << picture.depth) - 1).to_f64()
+    let scale = (1u64 << (picture.depth - 8)).to_f64()
+    let light = 16384.0 * 255.0 / if is_full { steps } else { 219.0 * scale }
+    let colour = 16384.0 * 255.0 / if is_full { ((1u64 << picture.chroma_depth) - 1).to_f64() } else { 224.0 * (1u64 << (picture.chroma_depth - 8)).to_f64() }
+    let kg = 1.0 - kr - kb
+    Colours {
+        black: if is_full { 0 } else { (16.0 * scale).to_i32() }
+        light: std.f64.round(light).to_i32()
+        red: std.f64.round(2.0 * (1.0 - kr) * colour).to_i32()
+        green_red: std.f64.round(2.0 * kr * (1.0 - kr) / kg * colour).to_i32()
+        green_blue: std.f64.round(2.0 * kb * (1.0 - kb) / kg * colour).to_i32()
+        blue: std.f64.round(2.0 * (1.0 - kb) * colour).to_i32()
+    }
+}
+
+/// The mean of a square of samples with this side from `x`, `y` on, as far as it is within `right` and `low`.
+@inline
+@overflow(wrap)
+priv fn mean(p: spleen.hevc.Plane, x: u64, y: u64, side: u64, right: u64, low: u64) -> i32 {
+    if side == 1 { return p.samples[y * p.w + x].to_i32() }
+    let (sum, count) = (0u32, 0u32)
+    for row in y..std.num.min<u64>(y + side, low) { for one in p.samples[row * p.w + x..row * p.w + std.num.min<u64>(x + side, right)] { sum += one.to_u32(); count += 1 } }
+    ((sum + count / 2) / count).to_i32()
+}
+
+/// Paints a picture into `out` with its corner at `left`, `top`.
+@overflow(wrap)
+priv fn Colours.paint(k: Colours, p: spleen.hevc.Picture, mut out: image.Image, left: u64, top: u64, halvings: u64) {
+    let side = 1u64 << halvings
+    let (w, h) = (out.w.to_u64(), out.h.to_u64())
+    let (right, low) = (p.left + p.w, p.top + p.h)
+    let middle = 1i32 << (p.chroma_depth - 1).to_i32()
+    let small = std.num.max<u64>(side / 2, 1)
+    for oy in top..std.num.min<u64>(h, top + ((p.h + side - 1) >> halvings)) {
+        let y = p.top + ((oy - top) << halvings)
+        for ox in left..std.num.min<u64>(w, left + ((p.w + side - 1) >> halvings)) {
+            let x = p.left + ((ox - left) << halvings)
+            let light = (mean(p.planes[0], x, y, side, right, low) - k.black) * k.light + 8192
+            let (blue, red) = if p.planes.len() == 1 { (0i32, 0i32) } else {
+                (mean(p.planes[1], x / 2, y / 2, small, (right + 1) / 2, (low + 1) / 2) - middle, mean(p.planes[2], x / 2, y / 2, small, (right + 1) / 2, (low + 1) / 2) - middle)
+            }
+            let to = (oy * w + ox) * 4
+            out.pixels[to] = spleen.hevc.between((light + k.red * red) >> 14, 0, 255).to_u8()
+            out.pixels[to + 1] = spleen.hevc.between((light - k.green_red * red - k.green_blue * blue) >> 14, 0, 255).to_u8()
+            out.pixels[to + 2] = spleen.hevc.between((light + k.blue * blue) >> 14, 0, 255).to_u8()
+        }
+    }
+}

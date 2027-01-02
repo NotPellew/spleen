@@ -1,0 +1,361 @@
+/// Decodes still pictures in HEVC (ITU-T H.265), as HEIC files have them: one picture that needs no other one, in
+/// brightness only or with colours at half the size, with 8 to 12 bits.
+///
+/// Files come from anywhere. Whatever they say, nothing here may stop Spleen: sizes are checked where they are read, and
+/// after the end of the data there are only zeros.
+namespace spleen.hevc
+
+/// One plane of samples.
+pub struct Plane {
+    w: u64
+    h: u64
+    samples: Vec<u16>
+}
+
+/// A decoded picture, with what to cut off at its edges.
+pub struct Picture {
+    /// Brightness, and blue and red if it has colours.
+    planes: Vec<Plane>
+    left: u64
+    top: u64
+    w: u64
+    h: u64
+    depth: u64
+    chroma_depth: u64
+    /// What the numbers mean, if the picture says so. As in `spleen.heic.Colours`.
+    matrix: Option<u64>
+    full_range: Option<bool>
+}
+
+@inline
+@overflow(wrap)
+fn between(x: i32, least: i32, most: i32) -> i32 { if x < least { least } else if x > most { most } else { x } }
+
+/// The arithmetic decoder. `value` has the 9 bits that are compared with `range`, followed by `spare` more.
+struct Coder {
+    data: Vec<u8>
+    at: u64
+    range: u32 = 510
+    value: u64 = 0
+    spare: u64 = 0
+    /// Each has the state in its upper bits and the likely symbol in the lowest.
+    contexts: [u8; 134] = [0; 134]
+}
+
+/// Starts to decode at the byte `at`.
+@overflow(wrap)
+fn Coder.start(mut c: Coder, at: u64) {
+    c.at = at
+    c.range = 510
+    c.value = 0
+    for _ in 0..2u64 { c.value = c.value << 8 | c.next_byte() }
+    c.spare = 7
+}
+
+@inline
+@overflow(wrap)
+fn Coder.next_byte(mut c: Coder) -> u64 {
+    let byte = if c.at < c.data.len() { c.data[c.at].to_u64() } else { 0 }
+    c.at += 1
+    byte
+}
+
+/// Makes sure that at least 16 bits are spare.
+@inline
+@overflow(wrap)
+fn Coder.fill(mut c: Coder) {
+    if c.spare >= 16 { return }
+    if c.at + 4 <= c.data.len() {
+        let d = c.data.view_of()
+        c.value = c.value << 32 | std.bytes.load_u32_be(d, c.at).to_u64()
+        c.at += 4
+        c.spare += 32
+    } else { while c.spare < 16 { c.value = c.value << 8 | c.next_byte(); c.spare += 8 } }
+}
+
+/// The byte after the last one that was needed, once a part has ended.
+@overflow(wrap)
+fn Coder.end(c: Coder) -> u64 { c.at - c.spare / 8 }
+
+fn Coder.reset(mut c: Coder, qp: i32) {
+    let q = between(qp, 0, 51)
+    for i in 0..CONTEXTS {
+        let start = STARTS[i].to_i32()
+        let state = (((start >> 4) * 5 - 45) * q >> 4) + ((start & 15) << 3) - 16
+        let pre = between(state, 1, 126)
+        c.contexts[i] = (if pre > 63 { (pre - 64) << 1 | 1 } else { (63 - pre) << 1 }).to_u8()
+    }
+}
+
+@inline
+@overflow(wrap)
+fn Coder.bin(mut c: Coder, context: u64) -> bool {
+    c.fill()
+    let was = c.contexts[context]
+    let less = LESS_LIKELY[((was >> 1).to_u64() << 2) + (c.range >> 6 & 3).to_u64()].to_u32()
+    c.range -= less
+    let scaled = c.range.to_u64() << c.spare
+    if c.value < scaled {
+        if was < 124 { c.contexts[context] = was + 2 }
+        if c.range < 256 {
+            c.range = c.range << 1
+            c.spare -= 1
+        }
+        return was & 1 == 1
+    }
+    c.value -= scaled
+    let shift = less.leading_zeros() - 23
+    c.range = less << shift
+    c.spare -= shift.to_u64()
+    c.contexts[context] = if was < 2 { was ^ 1 } else { AFTER_LESS_LIKELY[(was >> 1).to_u64()] << 1 | was & 1 }
+    was & 1 == 0
+}
+
+/// A bit that is as likely as its opposite.
+@inline
+@overflow(wrap)
+fn Coder.even(mut c: Coder) -> u64 {
+    c.fill()
+    c.spare -= 1
+    let scaled = c.range.to_u64() << c.spare
+    if c.value < scaled { return 0 }
+    c.value -= scaled
+    1
+}
+
+@inline
+@overflow(wrap)
+fn Coder.evens(mut c: Coder, count: u64) -> u64 {
+    let out: u64 = 0
+    for _ in 0..count { out = out << 1 | c.even() }
+    out
+}
+
+/// Whether a part ends here.
+@overflow(wrap)
+fn Coder.ends(mut c: Coder) -> bool {
+    c.fill()
+    c.range -= 2
+    let scaled = c.range.to_u64() << c.spare
+    if c.value >= scaled { return true }
+    if c.range < 256 {
+        c.range = c.range << 1
+        c.spare -= 1
+    }
+    false
+}
+
+/// How a tree block is smoothed at the end, for one plane.
+@derive(Copy)
+struct Sao {
+    /// 0 for not at all, 1 for a band of values, 2 for edges.
+    kind: u8 = 0
+    /// The first band, or the direction of the edges.
+    which: u8 = 0
+    offsets: [i32; 4] = [0; 4]
+}
+
+/// What a block of 4 by 4 luma samples is part of.
+const LEFT_EDGE: u8 = 1
+const TOP_EDGE: u8 = 2
+/// The filters leave it as it is.
+const UNTOUCHED: u8 = 4
+
+/// The sides of a transform block up to 32, as a power of two.
+const MOST_COEFFICIENTS: u64 = 1024
+
+struct Decoder {
+    s: Sequence
+    p: Settings
+    tables: Tables
+    coder: Coder
+    planes: Vec<Plane>
+    /// Blocks of 4 by 4 luma samples in a row, and what is known about each.
+    across: u64
+    modes: Vec<u8>
+    qps: Vec<i8>
+    marks: Vec<u8>
+    depths: Vec<u8>
+    /// Tree blocks in a row and in a column.
+    wide: u64
+    high: u64
+    /// For each tree block: its place in the order of decoding, its tile, and its slice, which is one more than that in `slices`.
+    orders: Vec<u64>
+    tiles: Vec<u64>
+    slice_of: Vec<u32>
+    slices: Vec<Slice>
+    sao: Vec<Sao>
+    /// The slice, the tree block and its tile that are being decoded.
+    slice: Slice
+    address: u64 = 0
+    /// The contexts after the second tree block of the row above, if rows start anew.
+    above: [u8; 134] = [0; 134]
+    qp: i32 = 0
+    /// What the quantiser of this group was guessed to be, and whether its difference was read already.
+    qp_guess: i32 = 0
+    knows_qp: bool = true
+    /// Whether this coding block has its samples as they are, without transform and quantiser.
+    bypasses: bool = false
+    coefficients: Vec<i32>
+    halfway: Vec<i32>
+    residual: Vec<i32>
+    /// The samples around a block: from the lower left one up to the corner at 64, and on to the upper right one.
+    around: [i32; 129] = [0; 129]
+    smoothed: [i32; 129] = [0; 129]
+}
+
+/// The bits of `x` and `y`, which are below 16, in turns.
+@inline
+@overflow(wrap)
+priv fn interleaved(x: u64, y: u64) -> u64 {
+    let (a, b) = ((x | x << 2) & 0x33, (y | y << 2) & 0x33)
+    (a | a << 1) & 0x55 | ((b | b << 1) & 0x55) << 1
+}
+
+/// Where the 4 by 4 block at the luma sample `x`, `y` is in the order of decoding.
+@inline
+@overflow(wrap)
+fn Decoder.order(d: Decoder, x: u64, y: u64) -> u64 {
+    let mask = (1u64 << d.s.ctb) - 1
+    d.orders[(y >> d.s.ctb) * d.wide + (x >> d.s.ctb)] << 8 | interleaved((x & mask) >> 2, (y & mask) >> 2)
+}
+
+/// Whether the luma sample `x`, `y` was decoded before the one with the order `now`, in the same slice and tile.
+@inline
+@overflow(wrap)
+fn Decoder.has(d: Decoder, x: u64, y: u64, now: u64) -> bool {
+    // Left of and above the picture, the numbers are huge.
+    if x >= d.s.w || y >= d.s.h { return false }
+    let at = (y >> d.s.ctb) * d.wide + (x >> d.s.ctb)
+    d.slice_of[at].to_u64() == d.slices.len() && d.tiles[at] == d.tiles[d.address] && d.order(x, y) < now
+}
+
+fn Decoder.new(move s: Sequence, move p: Settings) -> Decoder {
+    let (wide, high) = (s.in_ctbs(s.w), s.in_ctbs(s.h))
+    let orders: Vec<u64> = Vec.filled<u64>(wide * high, 0)
+    let tiles: Vec<u64> = Vec.filled<u64>(wide * high, 0)
+    let (next, tile) = (0u64, 0u64)
+    for r in 1..p.rows.len() {
+        for c in 1..p.columns.len() {
+            for y in p.rows[r - 1]..p.rows[r] {
+                for x in p.columns[c - 1]..p.columns[c] {
+                    orders[y * wide + x] = next
+                    tiles[y * wide + x] = tile
+                    next += 1
+                }
+            }
+            tile += 1
+        }
+    }
+    let across = s.w / 4
+    let small = across * (s.h / 4)
+    let planes: Vec<Plane> = [Plane { w: s.w, h: s.h, samples: Vec.filled<u16>(s.w * s.h, 1u16 << (s.depth - 1).to_u16()) }]
+    if s.has_chroma {
+        let (w, h) = (s.w / 2, s.h / 2)
+        for _ in 0..2u64 { planes.push(Plane { w, h, samples: Vec.filled<u16>(w * h, 1u16 << (s.chroma_depth - 1).to_u16()) }) }
+    }
+    Decoder {
+        tables: Tables.new(), coder: Coder { data: [], at: 0 }, planes, across
+        modes: Vec.filled<u8>(small, 1), qps: Vec.filled<i8>(small, 0), marks: Vec.filled<u8>(small, 0), depths: Vec.filled<u8>(small, 0)
+        wide, high, orders, tiles, slice_of: Vec.filled<u32>(wide * high, 0), slices: [], sao: Vec.filled<Sao>(wide * high * 3, Sao {}), slice: Slice { address: 0 }
+        coefficients: Vec.filled<i32>(MOST_COEFFICIENTS, 0), halfway: Vec.filled<i32>(MOST_COEFFICIENTS, 0), residual: Vec.filled<i32>(MOST_COEFFICIENTS, 0)
+        s, p
+    }
+}
+
+const SEQUENCE: u64 = 33
+const SETTINGS: u64 = 34
+
+/// The number of a parameter set.
+priv fn set_number(unit: [u8]) -> u64 fails { Problem } {
+    let b = Bits { bytes: unescaped(unit), at: 16 }
+    if unit[0] >> 1 == 33 { Sequence.skip_profile(mut b) }
+    b.number()?
+}
+
+/// Decodes the picture in `units`, which are all with their two bytes of header. The last step softens the edges between
+/// blocks. Nobody sees that in a picture that gets much smaller, so it can be left out.
+pub fn decode(units: [Vec<u8>], softens: bool = true) -> Picture fails { Problem } {
+    let pictures: Vec<u64> = []
+    // The parameter sets by kind and number. There can be several, and the picture says which one it needs.
+    let sets: Map<(u64, u64), u64> = Map.new<(u64, u64), u64>()
+    for i in 0..units.len() {
+        let unit = units[i].view_of()
+        // What belongs to another layer, such as a second eye, is not for us.
+        if unit.len() < 3 || unit[0] & 1 == 1 || unit[1] >> 3 != 0 { continue }
+        let kind = (unit[0] >> 1).to_u64()
+        if kind >= 16 && kind <= 21 { pictures.push(i) }
+        // One that comes after the picture is about the next.
+        if pictures.is_empty() && (kind == SEQUENCE || kind == SETTINGS) { sets.insert((kind, set_number(unit)?), i) }
+    }
+    if pictures.is_empty() { fail .Malformed }
+    let head = Bits { bytes: units[pictures[0]].view_of()[0..std.num.min<u64>(units[pictures[0]].len(), 16)].to_vec(), at: 16 + 2 }
+    let .Some(about) = sets.get_cloned((SETTINGS, head.number()?)) else { fail .Malformed }
+    let its = Bits { bytes: unescaped(units[about]), at: 16 }
+    let _ = its.number()?
+    let .Some(whole) = sets.get_cloned((SEQUENCE, its.number()?)) else { fail .Malformed }
+    let s = Sequence.read(units[whole])?
+    let p = Settings.read(units[about], s)?
+    let d = Decoder.new(move s, move p)
+    let saved: [u8; 134] = [0; 134]
+    let done: u64 = 0
+    for i in pictures {
+        let b = Bits { bytes: unescaped(units[i]), at: 16 }
+        // A second picture would start like this one.
+        if done > 0 && b.bytes[2] & 128 != 0 { break }
+        let before: Option<Slice> = if d.slices.is_empty() { .None } else { .Some(d.slice) }
+        let start = Start.read(mut b, (units[i][0] >> 1).to_u64(), d.s, d.p, before)?
+        d.slice = start.slice
+        if !start.goes_on { d.slices.push(start.slice) }
+        let from = b.at / 8
+        d.coder.data = std.mem.take(mut b.bytes)
+        done += d.decode_slice(start, from, mut saved)
+    }
+    if done == 0 { fail .Malformed }
+    if softens {
+        d.deblock()
+        d.smooth()
+    }
+    Picture {
+        left: d.s.left, top: d.s.top, w: d.s.w - d.s.left - d.s.right, h: d.s.h - d.s.top - d.s.bottom
+        depth: d.s.depth, chroma_depth: d.s.chroma_depth, matrix: d.s.matrix, full_range: d.s.full_range, planes: std.mem.take(mut d.planes)
+    }
+}
+
+/// Decodes the tree blocks of a part of a slice, from the byte `from` on, and returns how many there were. `saved` has the
+/// contexts from the end of the part before.
+fn Decoder.decode_slice(mut d: Decoder, start: Start, from: u64, mut saved: [u8; 134]) -> u64 {
+    let places: Vec<u64> = Vec.filled<u64>(d.orders.len(), 0)
+    for i in 0..d.orders.len() { places[d.orders[i]] = i }
+    let order = d.orders[start.address]
+    let first = order
+    d.coder.start(from)
+    d.coder.reset(d.slice.qp)
+    if start.goes_on { d.coder.contexts = saved } else { d.qp = d.slice.qp }
+    loop {
+        let address = places[order]
+        let (x, y) = (address % d.wide, address / d.wide)
+        d.address = address
+        d.slice_of[address] = d.slices.len().to_u32()
+        let is_new_tile = order == 0 || d.tiles[places[order - 1]] != d.tiles[address]
+        let is_row_start = d.p.syncs && (x == 0 || d.tiles[address - 1] != d.tiles[address])
+        if order > first && (is_new_tile || is_row_start) { let at = d.coder.end(); d.coder.start(at) }
+        if is_new_tile {
+            d.coder.reset(d.slice.qp)
+            d.qp = d.slice.qp
+        } else if is_row_start {
+            d.qp = d.slice.qp
+            let size = 1u64 << d.s.ctb
+            if d.has((x + 1) * size, y * size - 1, std.u64.MAX) { d.coder.contexts = d.above } else { d.coder.reset(d.slice.qp) }
+        }
+        d.decode_tree(x, y)
+        if d.p.syncs && (if x == 0 { false } else { d.tiles[address - 1] == d.tiles[address] && (x == 1 || d.tiles[address - 2] != d.tiles[address]) }) { d.above = d.coder.contexts }
+        let ends = d.coder.ends()
+        order += 1
+        if ends || order == places.len() { break }
+        let next = places[order]
+        if d.p.has_tiles && d.tiles[next] != d.tiles[address] || d.p.syncs && (next % d.wide == 0 || d.tiles[next - 1] != d.tiles[next]) { let _ = d.coder.ends() }
+    }
+    saved = d.coder.contexts
+    order - first
+}

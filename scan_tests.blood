@@ -18,7 +18,7 @@ test "Clutter that Spleen made further down is no photo folder, but somebody's o
 }
 
 layer Listed: Catalog {
-    fn photos() -> Option<Vec<str>> { .Some(["/phone/DCIM/Camera/a.jpg", "/phone/DCIM/Camera/b.heic", "/phone/Download/c.png", "/phone/Download/.hidden/d.jpg", "/phoney/e.jpg"]) }
+    fn photos() -> Option<Vec<str>> { .Some(["/phone/DCIM/Camera/a.jpg", "/phone/DCIM/Camera/b.dng", "/phone/Download/c.png", "/phone/Download/.hidden/d.jpg", "/phoney/e.jpg"]) }
     fn trashed() -> Vec<str> { [] }
     fn read(_path: str) -> Option<Vec<u8>> { .None }
 }

@@ -1,0 +1,500 @@
+/// The parameter sets and slice headers of HEVC.
+namespace spleen.hevc
+
+@derive(Copy, Eq, Show)
+pub enum Problem {
+    /// Not HEVC, or broken.
+    Malformed
+    /// Something that no camera's still photos use.
+    Unsupported
+}
+
+/// Reads bits, the highest of each byte first. After the end, there are only zeros.
+struct Bits {
+    bytes: Vec<u8>
+    at: u64 = 0
+}
+
+@overflow(wrap)
+fn Bits.bit(mut b: Bits) -> u64 {
+    let byte = b.at >> 3
+    let value = if byte < b.bytes.len() { b.bytes[byte].to_u64() >> (7 - (b.at & 7)) & 1 } else { 0 }
+    b.at += 1
+    value
+}
+
+fn Bits.flag(mut b: Bits) -> bool { b.bit() == 1 }
+
+/// The next `count` bits, at most 32.
+fn Bits.take(mut b: Bits, count: u64) -> u64 {
+    let out: u64 = 0
+    for _ in 0..count { out = out << 1 | b.bit() }
+    out
+}
+
+/// A number with as many zeros in front as it has bits after its first one.
+fn Bits.number(mut b: Bits) -> u64 fails { Problem } {
+    let zeros: u64 = 0
+    while !b.flag() {
+        zeros += 1
+        if zeros > 32 { fail .Malformed }
+    }
+    (1 << zeros) - 1 + b.take(zeros)
+}
+
+/// The same, which has to be at most `most`.
+fn Bits.up_to(mut b: Bits, most: u64) -> u64 fails { Problem } {
+    let n = b.number()?
+    if n > most { fail .Malformed }
+    n
+}
+
+/// The same with a sign, at most `most` away from zero.
+fn Bits.signed(mut b: Bits, most: i64) -> i64 fails { Problem } {
+    let n = b.number()?
+    let value = if n % 2 == 1 { ((n + 1) / 2).to_i64() } else { -(n / 2).to_i64() }
+    if value.abs() > most { fail .Malformed }
+    value
+}
+
+/// A unit without the bytes that keep start codes out of it.
+fn unescaped(unit: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(unit.len())
+    let zeros: u64 = 0
+    for byte in unit {
+        if zeros >= 2 && byte == 3 {
+            zeros = 0
+            continue
+        }
+        zeros = if byte == 0 { zeros + 1 } else { 0 }
+        out.push(byte)
+    }
+    move out
+}
+
+/// Scaling factors by size and component: 4 by 4, 8 by 8 and so on, three components each.
+struct Scaling { factors: Vec<Vec<u8>> }
+
+priv struct ScalingLists {
+    /// By size times six plus matrix. Those of 16 by 16 and more have the first factor apart.
+    lists: Vec<Vec<u8>>
+    first: Vec<u8>
+}
+
+priv fn default_list(size: u64) -> Vec<u8> { if size == 0 { Vec.filled<u8>(16, 16) } else { INTRA_SCALING.to_vec() } }
+
+priv fn ScalingLists.default() -> ScalingLists { ScalingLists { lists: [default_list(i / 6) for i in 0..24u64], first: Vec.filled<u8>(24, 16) } }
+
+priv fn ScalingLists.read(mut b: Bits) -> ScalingLists fails { Problem } {
+    let out = ScalingLists.default()
+    for size in 0..4u64 {
+        // There are only two for 32 by 32.
+        let step: u64 = if size == 3 { 3 } else { 1 }
+        let matrix: u64 = 0
+        while matrix < 6 {
+            let at = size * 6 + matrix
+            if !b.flag() {
+                let back = b.up_to(matrix / step)? * step
+                if back > 0 {
+                    out.lists[at] = out.lists[at - back].clone()
+                    out.first[at] = out.first[at - back]
+                } else {
+                    out.lists[at] = default_list(size)
+                    out.first[at] = 16
+                }
+            } else {
+                let next: i64 = 8
+                if size > 1 {
+                    next = b.signed(247)? + 8
+                    if next < 1 { fail .Malformed }
+                    out.first[at] = next.to_u8()
+                }
+                for i in 0..out.lists[at].len() {
+                    next = (next + b.signed(128)? + 256) % 256
+                    out.lists[at][i] = next.to_u8()
+                }
+            }
+            matrix += step
+        }
+    }
+    move out
+}
+
+/// The factors for each place of a block, row by row.
+priv fn ScalingLists.spread(s: ScalingLists) -> Scaling {
+    let factors: Vec<Vec<u8>> = []
+    for size in 0..4u64 {
+        let side = 4u64 << size
+        // A list has 4 by 4 or 8 by 8 factors, and each counts for a square of places.
+        let listed = std.num.min<u64>(side, 8)
+        let each = side / listed
+        let order = diagonal(listed)
+        for component in 0..3u64 {
+            // Of 32 by 32, there is only one for luma.
+            let at = size * 6 + if size == 3 { 0 } else { component }
+            let out: Vec<u8> = Vec.filled<u8>(side * side, 16)
+            for i in 0..order.len() {
+                let (x, y) = ((order[i] & 15).to_u64() * each, (order[i] >> 4).to_u64() * each)
+                for row in y..y + each { for column in x..x + each { out[row * side + column] = s.lists[at][i] } }
+            }
+            if size > 1 { out[0] = s.first[at] }
+            factors.push(move out)
+        }
+    }
+    Scaling { factors }
+}
+
+/// What holds for a whole picture.
+struct Sequence {
+    w: u64
+    h: u64
+    /// What to cut off at the left, right, top and bottom, in luma samples.
+    left: u64
+    right: u64
+    top: u64
+    bottom: u64
+    has_chroma: bool
+    depth: u64
+    chroma_depth: u64
+    /// Sizes as powers of two: the smallest coding block, the tree block, and the transform blocks.
+    min_cb: u64
+    ctb: u64
+    min_tb: u64
+    max_tb: u64
+    max_split: u64
+    scaling: Option<Scaling>
+    has_sao: bool
+    has_pcm: bool
+    pcm_depth: u64 = 0
+    pcm_chroma_depth: u64 = 0
+    min_pcm: u64 = 0
+    max_pcm: u64 = 0
+    /// Whether the filters leave such blocks alone.
+    pcm_stays: bool = false
+    smooths_strongly: bool
+    /// Only for reading past them in slice headers.
+    order_bits: u64
+    short_sets: Vec<u64>
+    has_long_sets: bool
+    long_sets: u64
+    has_motion: bool
+    /// As in `Colours`, if it says so.
+    matrix: Option<u64>
+    full_range: Option<bool>
+}
+
+/// Reads past a set of reference pictures, and returns how many it has.
+priv fn skip_short_set(mut b: Bits, index: u64, all: u64, counts: Vec<u64>) -> u64 fails { Problem } {
+    if index > 0 && b.flag() {
+        let back: u64 = if index == all { b.up_to(index - 1)? + 1 } else { 1 }
+        let _ = b.bit()
+        let _ = b.number()?
+        let count: u64 = 0
+        for _ in 0..counts[index - back] + 1 { if b.flag() || b.flag() { count += 1 } }
+        if count > 16 { fail .Malformed }
+        return count
+    }
+    let count = b.up_to(16)? + b.up_to(16)?
+    if count > 16 { fail .Malformed }
+    for _ in 0..count {
+        let _ = b.number()?
+        let _ = b.bit()
+    }
+    count
+}
+
+/// Pictures of more than this are refused, whatever they say.
+const MOST_SAMPLES: u64 = 250_000_000
+
+/// Reads past what a decoder has to be able to do, and returns how many layers of time there are besides the first.
+fn Sequence.skip_profile(mut b: Bits) -> u64 {
+    b.at += 4
+    let layers = b.take(3)
+    b.at += 1 + 96
+    let present: Vec<(bool, bool)> = []
+    for _ in 0..layers { present.push((b.flag(), b.flag())) }
+    if layers > 0 { b.at += 2 * (8 - layers) }
+    for (profile, level) in present { b.at += (if profile { 88u64 } else { 0 }) + if level { 8u64 } else { 0 } }
+    layers
+}
+
+fn Sequence.read(unit: [u8]) -> Sequence fails { Problem } {
+    let b = Bits { bytes: unescaped(unit), at: 16 }
+    let layers = Sequence.skip_profile(mut b)
+    let _ = b.up_to(15)?
+    let format = b.up_to(3)?
+    if format > 1 { fail .Unsupported }
+    let (w, h) = (b.up_to(65_535)?, b.up_to(65_535)?)
+    if w == 0 || h == 0 || w * h > MOST_SAMPLES { fail .Malformed }
+    let unit_of_cut: u64 = if format == 1 { 2 } else { 1 }
+    let cut: [u64; 4] = [0; 4]
+    if b.flag() { for i in 0..4u64 { cut[i] = b.up_to(65_535)? * unit_of_cut } }
+    if cut[0] + cut[1] >= w || cut[2] + cut[3] >= h { fail .Malformed }
+    let (depth, chroma_depth) = (b.up_to(8)? + 8, b.up_to(8)? + 8)
+    if depth > 12 || chroma_depth > 12 { fail .Unsupported }
+    let order_bits = b.up_to(12)? + 4
+    let first = if b.flag() { 0 } else { layers }
+    for _ in first..layers + 1 { for _ in 0..3u64 { let _ = b.number()? } }
+    let min_cb = b.up_to(3)? + 3
+    let ctb = min_cb + b.up_to(3)?
+    let min_tb = b.up_to(3)? + 2
+    let max_tb = min_tb + b.up_to(3)?
+    if ctb < 4 || ctb > 6 || min_tb >= min_cb || max_tb > std.num.min<u64>(ctb, 5) { fail .Malformed }
+    if w % (1 << min_cb) != 0 || h % (1 << min_cb) != 0 { fail .Malformed }
+    let _ = b.up_to(4)?
+    let max_split = b.up_to(4)?
+    let scaling: Option<Scaling> = if b.flag() { .Some((if b.flag() { ScalingLists.read(mut b)? } else { ScalingLists.default() }).spread()) } else { .None }
+    let _ = b.bit()
+    let has_sao = b.flag()
+    let out = Sequence {
+        w, h, left: cut[0], right: cut[1], top: cut[2], bottom: cut[3], has_chroma: format == 1, depth, chroma_depth, min_cb, ctb, min_tb, max_tb, max_split
+        scaling, has_sao, has_pcm: b.flag(), smooths_strongly: false, order_bits, short_sets: [], has_long_sets: false, long_sets: 0, has_motion: false
+        matrix: .None, full_range: .None
+    }
+    if out.has_pcm {
+        out.pcm_depth = b.take(4) + 1
+        out.pcm_chroma_depth = b.take(4) + 1
+        out.min_pcm = b.up_to(2)? + 3
+        out.max_pcm = out.min_pcm + b.up_to(2)?
+        out.pcm_stays = b.flag()
+        if out.pcm_depth > depth || out.pcm_chroma_depth > chroma_depth || out.max_pcm > std.num.min<u64>(ctb, 5) { fail .Malformed }
+    }
+    let sets = b.up_to(64)?
+    for i in 0..sets { out.short_sets.push(skip_short_set(mut b, i, sets, out.short_sets)?) }
+    out.has_long_sets = b.flag()
+    if out.has_long_sets {
+        out.long_sets = b.up_to(32)?
+        b.at += out.long_sets * (order_bits + 1)
+    }
+    out.has_motion = b.flag()
+    out.smooths_strongly = b.flag()
+    if b.flag() && !out.read_about_colours(mut b)? { return move out }
+    // Extensions. Those of the first kind change how a picture is decoded.
+    if b.flag() && b.flag() { fail .Unsupported }
+    move out
+}
+
+/// Reads what the picture's numbers mean. Says whether `b` is at its end now.
+priv fn Sequence.read_about_colours(mut s: Sequence, mut b: Bits) -> bool fails { Problem } {
+    if b.flag() && b.take(8) == 255 { b.at += 32 }
+    if b.flag() { let _ = b.bit() }
+    if b.flag() {
+        let _ = b.take(3)
+        s.full_range = .Some(b.flag())
+        if b.flag() {
+            let _ = b.take(16)
+            s.matrix = .Some(b.take(8))
+        }
+    }
+    if b.flag() { for _ in 0..2u64 { let _ = b.number()? } }
+    b.at += 3
+    if b.flag() { for _ in 0..4u64 { let _ = b.number()? } }
+    if b.flag() {
+        b.at += 64
+        if b.flag() { let _ = b.number()? }
+        // That is about buffers of a video, and long.
+        if b.flag() { return false }
+    }
+    if b.flag() {
+        b.at += 3
+        for _ in 0..5u64 { let _ = b.number()? }
+    }
+    true
+}
+
+/// What holds for a picture, or for several.
+struct Settings {
+    has_dependent: bool
+    has_output_flag: bool
+    extra_bits: u64
+    hides_signs: bool
+    qp: i32
+    can_skip_transform: bool
+    /// How small the blocks with a quantiser of their own get, as a power of two below the tree block.
+    qp_depth: Option<u64>
+    cb_offset: i32
+    cr_offset: i32
+    slices_have_offsets: bool
+    can_bypass: bool
+    /// Whether each row of tree blocks starts anew, with the contexts from the row above.
+    syncs: bool
+    has_tiles: bool
+    /// Where tiles start, in tree blocks, and the end of the last one.
+    columns: Vec<u64>
+    rows: Vec<u64>
+    filters_across_tiles: bool
+    filters_across_slices: bool
+    overrides_deblocking: bool
+    deblocks: bool
+    beta: i32
+    tc: i32
+    scaling: Option<Scaling>
+    has_list_changes: bool
+    has_header_extension: bool
+}
+
+fn Settings.read(unit: [u8], s: Sequence) -> Settings fails { Problem } {
+    let b = Bits { bytes: unescaped(unit), at: 16 }
+    let _ = b.up_to(63)?
+    let _ = b.up_to(15)?
+    let (has_dependent, has_output_flag, extra_bits, hides_signs) = (b.flag(), b.flag(), b.take(3), b.flag())
+    let _ = b.bit()
+    for _ in 0..2u64 { let _ = b.up_to(14)? }
+    let qp = (26 + b.signed(74)?).to_i32()
+    let _ = b.bit()
+    let can_skip_transform = b.flag()
+    let qp_depth: Option<u64> = if b.flag() { .Some(b.up_to(s.ctb - s.min_cb)?) } else { .None }
+    let (cb_offset, cr_offset) = (b.signed(12)?.to_i32(), b.signed(12)?.to_i32())
+    let slices_have_offsets = b.flag()
+    b.at += 2
+    let (can_bypass, has_tiles, syncs) = (b.flag(), b.flag(), b.flag())
+    let (wide, high) = (s.in_ctbs(s.w), s.in_ctbs(s.h))
+    let (columns, rows): (Vec<u64>, Vec<u64>) = ([0, wide], [0, high])
+    let filters_across_tiles = true
+    if has_tiles {
+        let (across, down) = (b.up_to(wide - 1)? + 1, b.up_to(high - 1)? + 1)
+        if b.flag() {
+            columns = [i * wide / across for i in 0..across + 1]
+            rows = [i * high / down for i in 0..down + 1]
+        } else {
+            columns = read_starts(mut b, across, wide)?
+            rows = read_starts(mut b, down, high)?
+        }
+        filters_across_tiles = b.flag()
+    }
+    let filters_across_slices = b.flag()
+    let (overrides_deblocking, deblocks, beta, tc) = (false, true, 0i32, 0i32)
+    if b.flag() {
+        overrides_deblocking = b.flag()
+        deblocks = !b.flag()
+        if deblocks {
+            beta = b.signed(6)?.to_i32() * 2
+            tc = b.signed(6)?.to_i32() * 2
+        }
+    }
+    let scaling: Option<Scaling> = if b.flag() { .Some(ScalingLists.read(mut b)?.spread()) } else { .None }
+    let has_list_changes = b.flag()
+    let _ = b.number()?
+    let has_header_extension = b.flag()
+    if b.flag() && b.flag() { fail .Unsupported }
+    Settings {
+        has_dependent, has_output_flag, extra_bits, hides_signs, qp, can_skip_transform, qp_depth, cb_offset, cr_offset, slices_have_offsets, can_bypass, syncs, has_tiles
+        columns, rows, filters_across_tiles, filters_across_slices, overrides_deblocking, deblocks, beta, tc, scaling, has_list_changes, has_header_extension
+    }
+}
+
+/// Tiles of any size. The last one gets what is left.
+priv fn read_starts(mut b: Bits, count: u64, all: u64) -> Vec<u64> fails { Problem } {
+    let out: Vec<u64> = [0]
+    for i in 1..count {
+        let next = out[i - 1] + b.up_to(all)? + 1
+        if next >= all { fail .Malformed }
+        out.push(next)
+    }
+    out.push(all)
+    move out
+}
+
+/// How many tree blocks cover `n` samples.
+fn Sequence.in_ctbs(s: Sequence, n: u64) -> u64 { (n + (1 << s.ctb) - 1) >> s.ctb }
+
+/// A slice, or a part of one that goes on with the numbers of the part before.
+@derive(Copy)
+struct Slice {
+    /// Where the slice starts, in tree blocks row by row.
+    address: u64
+    has_luma_sao: bool = false
+    has_chroma_sao: bool = false
+    qp: i32 = 0
+    cb_offset: i32 = 0
+    cr_offset: i32 = 0
+    deblocks: bool = true
+    beta: i32 = 0
+    tc: i32 = 0
+    filters_across: bool = true
+}
+
+/// The start of a part of a slice: what it says, where it starts, and whether it goes on with the slice before.
+@derive(Copy)
+struct Start {
+    slice: Slice
+    address: u64
+    goes_on: bool
+}
+
+/// Reads the header of a slice, up to its data. `before` is the slice before.
+fn Start.read(mut b: Bits, kind: u64, s: Sequence, p: Settings, before: Option<Slice>) -> Start fails { Problem } {
+    let is_first = b.flag()
+    let _ = b.bit()
+    let _ = b.up_to(63)?
+    let all = s.in_ctbs(s.w) * s.in_ctbs(s.h)
+    let (goes_on, address) = (false, 0u64)
+    if !is_first {
+        if p.has_dependent { goes_on = b.flag() }
+        let bits: u64 = 0
+        while (1u64 << bits) < all { bits += 1 }
+        address = b.take(bits)
+        if address >= all { fail .Malformed }
+    }
+    let slice = Slice { address }
+    if goes_on { slice = before ?? fail .Malformed } else {
+        b.at += p.extra_bits
+        // Only slices that need no other picture.
+        if b.up_to(2)? != 2 { fail .Unsupported }
+        if p.has_output_flag { let _ = b.bit() }
+        if kind != 19 && kind != 20 { skip_references(mut b, s)? }
+        if s.has_sao {
+            slice.has_luma_sao = b.flag()
+            if s.has_chroma { slice.has_chroma_sao = b.flag() }
+        }
+        slice.qp = p.qp + b.signed(100)?.to_i32()
+        if slice.qp > 51 || slice.qp < -6 * (s.depth - 8).to_i32() { fail .Malformed }
+        slice.cb_offset = p.cb_offset
+        slice.cr_offset = p.cr_offset
+        if p.slices_have_offsets {
+            slice.cb_offset += b.signed(12)?.to_i32()
+            slice.cr_offset += b.signed(12)?.to_i32()
+        }
+        slice.deblocks = p.deblocks
+        slice.beta = p.beta
+        slice.tc = p.tc
+        if p.overrides_deblocking && b.flag() {
+            slice.deblocks = !b.flag()
+            if slice.deblocks {
+                slice.beta = b.signed(6)?.to_i32() * 2
+                slice.tc = b.signed(6)?.to_i32() * 2
+            }
+        }
+        slice.filters_across = p.filters_across_slices
+        if p.filters_across_slices && (slice.has_luma_sao || slice.has_chroma_sao || slice.deblocks) { slice.filters_across = b.flag() }
+    }
+    if p.has_tiles || p.syncs {
+        // Where the parts start. They follow each other, so nobody needs to know.
+        let parts = b.up_to(all)?
+        if parts > 0 { let bits = b.up_to(31)? + 1; b.at += parts * bits }
+    }
+    if p.has_header_extension { let bytes = b.up_to(256)?; b.at += bytes * 8 }
+    b.at = (b.at + 8) / 8 * 8
+    Start { slice, address, goes_on }
+}
+
+priv fn skip_references(mut b: Bits, s: Sequence) fails { Problem } {
+    b.at += s.order_bits
+    let sets = s.short_sets.len()
+    if !b.flag() { let _ = skip_short_set(mut b, sets, sets, s.short_sets)? } else if sets > 1 {
+        let bits: u64 = 0
+        while (1u64 << bits) < sets { bits += 1 }
+        b.at += bits
+    }
+    if s.has_long_sets {
+        let from_sequence = if s.long_sets > 0 { b.up_to(32)? } else { 0 }
+        let own = b.up_to(32)?
+        let bits: u64 = 0
+        while (1u64 << bits) < s.long_sets { bits += 1 }
+        for i in 0..from_sequence + own {
+            b.at += if i < from_sequence { bits } else { s.order_bits + 1 }
+            if b.flag() { let _ = b.number()? }
+        }
+    }
+    if s.has_motion { let _ = b.bit() }
+}

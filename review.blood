@@ -160,7 +160,7 @@ pub layer Session.Page(move folder: str, move earlier: spleen.drops.Drops, move 
             ICON => http.Response.text(200, spleen.page.ICON.clone()).with_content_type("image/svg+xml"),
             PHOTO | BETTER => {
                 let .Some(file) = asked_for(view, req.param(1) ?? "", req.param(2) ?? "", req.route_id() == BETTER) else { return refused(language) }
-                photo(folder, file, language)
+                photo(folder, file, if req.query().starts_with(b"small") { SMALL } else { LARGE }, language)
             },
             FINISH => {
                 finished.store(true, .Release)
@@ -224,16 +224,25 @@ priv fn asked_for(view: std.sync.Mutex<View>, number: str, id: str, wants_better
     }
 }
 
-/// The photo itself, if it is still the one on the page. The browser shrinks it and turns it the right way up.
-priv fn photo(folder: str, file: spleen.moves.Stamp, language: spleen.language.Language) -> http.Response needs { std.sys.Fs } {
+/// The long side of a HEIC on a card. The small version that phones put into the file is enough for that, which is 50 times faster.
+const SMALL: u64 = 320
+const LARGE: u64 = 2560
+
+/// The photo itself, if it is still the one on the page. The browser shrinks it and turns it the right way up. Of a HEIC, which
+/// most browsers can't show, it gets a JPEG with a long side of at most `side`.
+priv fn photo(folder: str, file: spleen.moves.Stamp, side: u64, language: spleen.language.Language) -> http.Response needs { std.sys.Fs } {
     let path = std.path.join(folder, file.path)
     let extension = std.path.extension(path) ?? ""
     let kind = if std.text.eq_fold(extension, "png") { "image/png" } else if std.text.eq_fold(extension, "webp") { "image/webp" } else { "image/jpeg" }
     try {
         if !file.is(std.sys.Fs.lstat(path)?) { return refused(language) }
-        http.Response.bytes(200, std.sys.Fs.read(path)?).with_content_type(kind)
+        let bytes = std.sys.Fs.read(path)?
+        match spleen.picture.for_browsers(bytes, side)? {
+            .Some(shown) => http.Response.bytes(200, shown).with_content_type("image/jpeg"),
+            .None => http.Response.bytes(200, bytes).with_content_type(kind),
+        }
     } catch {
-        std.sys.IoError { .. } => refused(language),
+        std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => refused(language),
     }
 }
 

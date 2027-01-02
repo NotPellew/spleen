@@ -109,7 +109,7 @@ const near = new IntersectionObserver(entries => {
 const source = (offer, stays) => (stays ? 'better/' : 'photo/') + shown.view + '/' + offer.id;
 function picture(offer, stays) {
   const image = el('img', { alt: '', decoding: 'async' });
-  image.dataset.src = source(offer, stays);
+  image.dataset.src = source(offer, stays) + '?small';
   near.observe(image);
   return image;
 }

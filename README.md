@@ -37,7 +37,7 @@ In a test with the author's own photos, it found 321 of 403 deleted photos that 
 | Can | Can't |
 |---|---|
 | Find screenshots, photographed papers and receipts, and copies of the same photo | Find blurry photos or similar shots |
-| Read JPEG, PNG and WebP | Read HEIC, AVIF, TIFF, DNG or videos |
+| Read JPEG, PNG, WebP and HEIC, the format of iPhones | Read AVIF, TIFF, DNG or videos |
 | Look at 1,000 photos in about 24 seconds on a Pixel 7a, and only at new ones the next time | Run on a Mac or an iPhone |
 | Keep the best one of several copies | Always be right |
 | Speak English or German, whichever your device speaks | Speak other languages |
@@ -82,6 +82,12 @@ On a computer, you need an Intel Haswell, AMD Zen or newer processor, so most fr
 
 ## Good to know
 
+**HEIC photos**
+- They take longer than others: about half a second each on one processor core of a PC, where a JPEG takes a few hundredths. Spleen uses up to eight cores, and looks at each photo only once.
+- On the review page you see a JPEG that Spleen makes for the moment, because most browsers can't show HEIC. Your file stays as it is.
+- A Live Photo's short film is a file of its own (`.MOV`). Spleen doesn't know it, so it stays where it is when its photo goes.
+- Rare kinds can't be read, for example with full colour detail (4:4:4). Spleen names each file that it can't read.
+
 **Phones**
 - Spleen sees the photos of all apps, also downloads and those from WhatsApp. If you delete a photo from WhatsApp, it will be gone from the chat, too.
 - Android asks you before the app may see your photos, before each deletion and before each undo.
@@ -104,7 +110,7 @@ On a computer, you need an Intel Haswell, AMD Zen or newer processor, so most fr
 - Network drives over NFS.
 - Undo works only in the very folder the photos were moved in, not in a copy of it from a backup.
 
-**Not tested yet:** what cloud apps on a phone do when you delete, Windows 10, Android 13, phones other than Pixels (Android 14 to 16 ran only in an emulator), a full recycle bin, a real OneDrive account, Dropbox, Google Drive, network drives on Windows, a real power cut.
+**Not tested yet:** what cloud apps on a phone do when you delete, Windows 10, Android 13, phones other than Pixels (Android 14 to 16 ran only in an emulator), HEIC photos on a phone, a full recycle bin, a real OneDrive account, Dropbox, Google Drive, network drives on Windows, a real power cut.
 
 ## Use it with an AI agent
 
@@ -140,6 +146,7 @@ Any agent with a shell can use Spleen: `spleen --help` tells it everything. It c
 | `suggest.blood`, `drops.blood` | Decide what is clutter, and remember what you let stay |
 | `learn.blood` | Learns from what a person deletes |
 | `picture.blood`, `exif.blood` | Turns a photo's bytes into what Spleen compares |
+| `heic.blood`, `hevc.blood` and the other `hevc_*.blood` | Read HEIC files and decode the pictures in them |
 | `review.blood`, `page.blood` | The private review page: its server, and its HTML, CSS and JavaScript |
 | `moves.blood` | Moves files, survives crashes, undoes moves. `moves_model_tests.blood` proves the steps |
 | `deleting.blood`, `trash.blood` | Decide what may go from Clutter to the trash, and put it there. `trash_windows.c` does the last step on Windows |

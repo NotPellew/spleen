@@ -5,9 +5,9 @@ namespace spleen.scan
 const MODEL_FILE: str = "kinds-1.spleen"
 /// Also how many photos can be in memory at once.
 const MOST_WORKERS: u64 = 8
-const READABLE: [str; 4] = ["jpg", "jpeg", "png", "webp"]
+const READABLE: [str; 6] = ["jpg", "jpeg", "png", "webp", "heic", "heif"]
 /// Photos that Spleen cannot decode yet. Everything else is not a photo and stays out of the count.
-const LATER: [str; 6] = ["heic", "heif", "avif", "tif", "tiff", "dng"]
+const LATER: [str; 4] = ["avif", "tif", "tiff", "dng"]
 
 pub enum Problem {
     NotAFolder
@@ -241,7 +241,7 @@ needs { std.sys.Fs, Catalog } {
     let full = std.path.join(root, path)
     let bytes = match (try std.sys.Fs.read(full)).ok() { .Some { value } => value, .None => Catalog.read(full)? }
     let sha = std.enc.hex_str(std.crypto.sha256(bytes))
-    if spleen.suggest.is_named_screenshot(path) && image.probe(bytes, image.Caps.default()) is .Some(_) {
+    if spleen.suggest.is_named_screenshot(path) && spleen.picture.is_photo(bytes) {
         return .Some((spleen.suggest.Facts { sha, print: spleen.picture.Print { a: 0, b: 0, c: 0, d: 0 }, area: 0, camera: false, shares: spleen.vision.Shares {} }, []))
     }
     let ready = (try spleen.picture.prepare(bytes)).ok()?

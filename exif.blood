@@ -51,7 +51,10 @@ priv fn from_tiff(bytes: [u8]) -> Facts {
     facts
 }
 
-/// Reads JPEG, PNG and WebP files. Anything missing or broken counts as absent.
+/// Reads an EXIF block. WebP and HEIC have it with or without the name that JPEG puts before it.
+pub fn from_block(body: [u8]) -> Facts { from_tiff(if body.starts_with(b"Exif\0\0") { body[6..body.len()] } else { body }) }
+
+/// Reads JPEG, PNG and WebP files. For HEIC, see `spleen.heic`. Anything missing or broken counts as absent.
 pub fn read(bytes: [u8]) -> Facts {
     if bytes.starts_with(b"\xff\xd8") {
         let at: u64 = 2
@@ -72,10 +75,7 @@ pub fn read(bytes: [u8]) -> Facts {
     } else if bytes.starts_with(b"RIFF") {
         let at: u64 = 12
         while little(bytes, at + 4, 4) is .Some(length) && at + 8 + length <= bytes.len() {
-            if bytes[at..at + 4].starts_with(b"EXIF") {
-                let body = bytes[at + 8..at + 8 + length]
-                return from_tiff(if body.starts_with(b"Exif\0\0") { body[6..body.len()] } else { body })
-            }
+            if bytes[at..at + 4].starts_with(b"EXIF") { return from_block(bytes[at + 8..at + 8 + length]) }
             at += 8 + length + length % 2
         }
     }
