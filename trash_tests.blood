@@ -10,28 +10,27 @@ layer Full: Trash {
     fn flush(_folder: str) {}
 }
 
-test "a trash on a shared disk is used only if it is this account's own, and no more open than the photos' folder" {
+test "a trash on a shared disk is used only if it is this account's own, and nobody else can look into it" {
     // Windows has its own trash.
     if std.os.target() is .Windows { return }
     provide { std.sys.Host, std.os.Libc, spleen.system.Kernel, spleen.system.Renaming, spleen.system.RealNames } {
         let made = std.r#test.TempDir.with_prefix("spleen")?
         let base = made.path().clone()
         defer std.r#test.TempDir.close_quiet(move made)
-        for (name, mode) in [("photos", 0o755u32), ("open photos", 0o777), ("trash", 0o700), ("open trash", 0o777)] {
+        for (name, mode) in [("photos", 0o777u32), ("trash", 0o700), ("open trash", 0o755)] {
             std.sys.Fs.create_dir("$base/$name")?
             let folder = std.os.open("$base/$name", std.os.O_RDONLY, 0)?
             defer std.os.close_quiet(move folder)
             std.os.fchmod(folder.borrow().raw_fd(), mode)?
         }
         std.sys.Fs.symlink("$base/trash", "$base/link")?
-        assert is_private("$base/trash", "$base/photos")
-        assert !is_private("$base/open trash", "$base/photos") && is_private("$base/open trash", "$base/open photos")
-        // The first one belongs to root.
-        for other in ["/usr", "$base/link", "$base/none"] { assert !is_private(other, "$base/photos") }
+        assert spleen.system.Names.is_private("$base/trash")
+        // `/root` is private, but not for this account.
+        for other in ["$base/open trash", "/root", "$base/link", "$base/none"] { assert !spleen.system.Names.is_private(other) }
         // The move itself looks again, at the very folder that it has open: whose it is, and whether the note is there.
         for folder in ["trash", "open trash", "other trash"] { for part in ["files", "info"] { std.sys.Fs.make_dir_all("$base/$folder/$part")? } }
         for name in ["trash", "open trash", "other trash"] { std.sys.write_text("$base/$name/info/a.jpg.trashinfo", "")? }
-        for (name, mode) in [("open trash", 0o777u32), ("other trash", 0o700), ("trash", 0o700)] {
+        for (name, mode) in [("open trash", 0o755u32), ("other trash", 0o700), ("trash", 0o700)] {
             for part in ["", "/files", "/info"] {
                 let folder = std.os.open("$base/$name$part", std.os.O_RDONLY, 0)?
                 defer std.os.close_quiet(move folder)
@@ -45,6 +44,9 @@ test "a trash on a shared disk is used only if it is this account's own, and no 
             assert ((try spleen.system.Names.rename("$base/photos/a.jpg", "$base/$name/files/a.jpg", .Some(note))) is .Ok(_)) == goes
             assert std.sys.Fs.exists("$base/photos/a.jpg")? != goes
         }
+        // A note says what a photo is called and where it was.
+        assert (try write_note("$base/open trash/info/b.jpg.trashinfo", "")) is .Err(_)
+        assert !std.sys.Fs.exists("$base/open trash/info/b.jpg.trashinfo")?
         // The same when it comes back, and a note behind a link is somebody else's.
         let st = std.sys.Fs.lstat("$base/trash/info/a.jpg.trashinfo")?
         let back = spleen.system.Note { disk: st.dev, inode: st.inode, is_back: true }
@@ -54,7 +56,7 @@ test "a trash on a shared disk is used only if it is this account's own, and no 
         std.sys.Fs.remove("$base/trash/info")?
         std.sys.Fs.rename("$base/elsewhere", "$base/trash/info")?
         spleen.system.Names.rename("$base/trash/files/a.jpg", "$base/photos/a.jpg", .Some(back))?
-        // The trash in the home folder may be a link, but not to one that others can change.
+        // The trash in the home folder may be a link, but not to one that others can look into.
         std.sys.Fs.make_dir_all("$base/home/.local/share")?
         for (name, is_fine) in [("open trash", false), ("trash", true)] {
             std.sys.Fs.symlink("$base/$name", "$base/home/.local/share/Trash")?

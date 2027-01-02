@@ -128,12 +128,13 @@ layer Android: spleen.scan.Catalog needs { Photos, std.os.Libc } {
 /// On a phone, only the system changes names.
 layer NoMoves: spleen.system.Names needs { std.sys.Fs, std.os.Libc, Photos } {
     fn rename(_from: str, to: str, _note: Option<spleen.system.Note>) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, to) }
+    fn new_note(path: str) -> std.os.Fd fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, path) }
     fn remove_note(_path: str, _note: spleen.system.Note) {}
     fn remove_folder(path: str) fails { std.sys.IoError } {
         try { std.os.rmdir(path)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
     }
     fn make_folder(path: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, path) }
-    fn owner(_folder: str) -> Option<u32> { .None }
+    fn is_private(_folder: str) -> bool { false }
     /// There is only one disk, the phone's own.
     fn mark(folder: str) -> str fails { std.sys.IoError } { "${std.sys.Fs.lstat(folder)?.inode}" }
     fn number(path: str) -> Option<str> { ask(NUMBER, path) }

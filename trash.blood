@@ -67,23 +67,16 @@ priv fn is_mounted(top: str) -> bool needs { std.sys.Fs } {
     ((try std.sys.Fs.read_text("/proc/self/mounts")).ok() ?? "").split("\n").any({ line => line.contains(" $name ") })
 }
 
-/// Makes the trash at `place` for files in `folder`, as far as it isn't there.
-priv fn is_ready(place: Place, folder: str) -> bool needs { std.sys.Fs, spleen.system.Names } {
+/// Makes the trash at `place`, as far as it isn't there. Says whether it is private.
+priv fn is_ready(place: Place) -> bool needs { std.sys.Fs, spleen.system.Names } {
     // Where everybody can make folders, somebody else may have made this one, to get what goes there. And people may have put
     // the trash in their home folder elsewhere with a link.
     for part in ["", "/files", "/info"] {
         let one = "${place.folder}$part"
         let _ = try spleen.moves.make_lasting_folder(one)
-        if !is_private(one, folder) { return false }
+        if !spleen.system.Names.is_private(one) { return false }
     }
     true
-}
-
-/// Whether `part` of a trash is a folder of this account, and others can't change more in it than in `folder`. Some disks
-/// have no rights, and say that everybody can change everything.
-priv fn is_private(part: str, folder: str) -> bool needs { std.sys.Fs, spleen.system.Names } {
-    let (.Ok(its), .Ok(there)) = (try std.sys.Fs.lstat(part), try std.sys.Fs.stat(folder)) else { return false }
-    its.kind is .Dir && its.mode & spleen.system.OTHERS_WRITE & ~there.mode == 0 && spleen.system.Names.owner(part) == std.os.current_euid()
 }
 
 /// The trash for files in `folder`.
@@ -97,7 +90,7 @@ priv fn find(folder: str) -> Option<Place> needs { std.sys.Fs, std.sys.Env, sple
         // `Names.rename` takes no links.
         if (try std.sys.Fs.resolve("$data/Trash")).ok() is .Some(real) {
             let own = Place { folder: move real, top: "" }
-            if is_ready(own, folder) && disk_of("${own.folder}/files") == .Some(disk) { return .Some(move own) }
+            if is_ready(own) && disk_of("${own.folder}/files") == .Some(disk) { return .Some(move own) }
         }
     }
     let user = std.os.current_euid()?
@@ -106,10 +99,10 @@ priv fn find(folder: str) -> Option<Place> needs { std.sys.Fs, std.sys.Env, sple
     let shared = std.path.join(top, ".Trash")
     if (try std.sys.Fs.lstat(shared)).ok() is .Some(st) && st.kind is .Dir && st.mode & STICKY != 0 {
         let place = Place { folder: "$shared/$user", top: top.clone() }
-        if is_ready(place, folder) { return .Some(move place) }
+        if is_ready(place) { return .Some(move place) }
     }
     let own = Place { folder: std.path.join(top, ".Trash-$user"), top: top.clone() }
-    if is_ready(own, folder) { .Some(move own) } else { .None }
+    if is_ready(own) { .Some(move own) } else { .None }
 }
 
 /// What the trash knows about a file: where it was, and since when it is there, in the person's own time.
@@ -125,7 +118,7 @@ priv fn note(place: Place, path: str) -> str needs { std.sys.Clock } {
 
 /// Writes the note for a file and returns what it is. Fails if there is one with that name.
 priv fn write_note(path: str, text: str) -> spleen.system.Note needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
-    let file = std.sys.Fs.open(path, .CreateNew)?
+    let file = spleen.system.Names.new_note(path)?
     defer std.sys.Fs.close_quiet(move file)
     let st = std.sys.Fs.stat_fd(file)?
     let note = spleen.system.Note { disk: st.dev, inode: st.inode, is_back: false }

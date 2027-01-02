@@ -11,13 +11,14 @@ layer SimNames: spleen.system.Names needs { std.sys.Fs } {
         if look(to)? is .Some(_) { fail std.sys.io(.Exists, to) }
         std.sys.Fs.rename(from, to)?
     }
+    fn new_note(path: str) -> std.os.Fd fails { std.sys.IoError } { std.sys.Fs.open(path, .CreateNew)? }
     fn remove_note(path: str, _note: spleen.system.Note) { let _ = try std.sys.Fs.remove(path) }
     fn remove_folder(path: str) fails { std.sys.IoError } {
         if !std.sys.Fs.list(path)?.is_empty() { fail std.sys.io(.NotEmpty, path) }
         std.sys.Fs.remove(path)?
     }
     fn make_folder(path: str) fails { std.sys.IoError } { std.sys.Fs.create_dir(path)? }
-    fn owner(_folder: str) -> Option<u32> { std.os.current_euid() }
+    fn is_private(_folder: str) -> bool { true }
     fn mark(folder: str) -> str fails { std.sys.IoError } { "${std.sys.Fs.lstat(folder)?.inode}" }
     fn number(path: str) -> Option<str> { .Some("${(try std.sys.Fs.lstat(path)).ok()?.inode}") }
     fn find(number: str) -> spleen.system.Whereabouts {
