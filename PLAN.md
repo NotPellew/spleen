@@ -10,7 +10,7 @@ Point Spleen at a photo folder. It suggests clutter, you review it on a local pa
 
 **In version 1:** screenshots, papers and receipts, exact copies and near-exact copies.
 
-**Not in version 1:** blurry shots, look-alike shots, trips, faces, videos, HEIC photos, deleting anything for good, Nextcloud's own API, a native window.
+**Not in version 1:** blurry shots, look-alike shots, trips, faces, videos, deleting anything for good, Nextcloud's own API, a native window.
 
 ## Why these types
 
@@ -44,6 +44,7 @@ The per-photo model times above cover only the main matrix multiplications. The 
 | Need | Source |
 |---|---|
 | JPEG, PNG, WebP decoding and resizing | `image` |
+| HEIC decoding | We write it, since 2027-01-02; see "HEIC" |
 | Review page server | `http`, on 127.0.0.1 only, without TLS |
 | Command line | We write it: six commands and two flags |
 | Windows' dialog for choosing a folder | We call Windows in `dialog.blood`. Blood's `ui.desktop` has one, but Blood 0.0.23 refuses to build it on Windows |
@@ -56,7 +57,7 @@ Steps 1 to 6 used the picture half of CLIP ViT-B/16. A small model that learned 
 
 ## How it works
 
-1. **Scan** (`spleen scan DIR`): reads each photo, records size, hash, date, camera and model result. Results are cached outside the photo folder, so a second scan only reads new or changed files. HEIC and broken files are counted and reported, never silently skipped.
+1. **Scan** (`spleen scan DIR`): reads each photo, records size, hash, date, camera and model result. Results are cached outside the photo folder, so a second scan only reads new or changed files. Broken files and those in unknown formats are counted and reported, never silently skipped.
 2. **Suggest:** the rules from `tools/prototype/analyse.py`, limited to the version 1 types, with two changes. A photo is a copy only if it is close to the version that stays, not through a third one. Papers and screenshots are never called copies, not even identical ones: a copy's better version has to stay, and theirs is suggested as well. (Changed in step 6; until then, moving both was possible.) Since 2026-12-26, you can choose the better version as well, by tapping or clicking it. It is never suggested, and "Move all" leaves it alone..
 3. **Review** (`spleen review DIR`): opens a private local page. Nothing is selected for you beyond the suggestions, and nothing moves until you press Approve. Since 2027-01-02, photos that may be real ones have a place of their own, as on the phone. They stay unless you click them, and the choice lasts as long as the page is open.
 4. **Move:** approved files go to `DIR/Clutter/<type>/`, keeping their subfolders.
@@ -94,6 +95,17 @@ The app learns on the phone, from what is in Android's trash and what was there 
 - *Tested before it was built,* on about 4,600 photos of the owner and 2,000 deleted ones, always on photos it hadn't learned from: about 96% of its marks were right, and it found about 81% of what was deleted. After 50 deletions, it found about half, with 1 wrong mark among 920 kept photos. That is one person's clutter.
 - *Known limit:* after a deletion, all that is left counts as kept, also what nobody looked at. In small rounds, that makes it more careful than it has to be.
 - *Android's trash:* Android opens files there only by their numbers on its list, not by their paths.
+
+## HEIC
+
+Added 2027-01-02, because iPhones save their photos in it. Blood's `image` doesn't know it. A HEIC is a set of boxes (HEIF, `heic.blood`) around still pictures in HEVC (H.265, `hevc*.blood`).
+
+- **Our own decoder, in Blood.** The alternatives were libheif with libde265, which are C++ under the LGPL and would have to be built and shipped for three systems, and the systems' own decoders, which Linux and many Windows PCs lack. Ours does still pictures only. Nothing else in Spleen knows about it except `picture.blood`, so it can be replaced.
+- **Proof.** The first picture of each of the 147 official HEVC test streams was decoded and compared. 145 match ffmpeg to the bit, for 5 of them only after making ffmpeg show the same picture. ffmpeg can't decode TSUNEQBD_A, where ours matches the stream's own checksum. For SAODBLK_A, ours matches NVIDIA's decoder, and ffmpeg's differs from both in two spots. Colours, turns and crops differ from libheif by at most 1 of 255 on Nokia's HEIF test files. 128,000 damaged files never stopped it.
+- **Speed.** A 12-megapixel photo takes about 0.35 s on one core for the scan. Photos shrunk to a quarter or less skip the smoothing at block edges, which changes a pixel by 0.1 of 255 on average.
+- **The review page** gets a JPEG made from it. Cards use the small version that phones store in the file, which takes milliseconds.
+- **Not read:** full colour detail (4:4:4) in HEIC, picture sequences, and pictures derived in ways phones don't use.
+- **Patents:** HEVC is covered by patents in some countries. Nobody has looked into what that means for a free program.
 
 ## The small model
 

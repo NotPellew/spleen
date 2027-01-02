@@ -18,10 +18,10 @@ pub fn Words.again(w: Words) -> str { w.say("Press Enter to try again, or close 
 
 // The scan.
 pub fn Words.looking(w: Words, folder: str) -> str {
-    w.say("Looking through $folder\nThe first time, 1,000 photos take about 30 seconds. Nothing is moved yet.", "Spleen sieht $folder durch.\nBeim ersten Mal dauern 1.000 Fotos etwa 30 Sekunden. Verschoben wird noch nichts.")
+    w.say("Looking through $folder\nThe first time, 1,000 photos take about 30 seconds, and HEIC photos from iPhones a few minutes. Nothing is moved yet.", "Spleen sieht $folder durch.\nBeim ersten Mal dauern 1.000 Fotos etwa 30 Sekunden, HEIC-Fotos von iPhones ein paar Minuten. Verschoben wird noch nichts.")
 }
 pub fn Words.seen(w: Words, photos: u64, read: u64) -> str { w.say("${w.number(photos)} photos, ${w.number(read)} of them new or changed", "${w.language.photos(photos)}, davon ${w.number(read)} neu oder geändert") }
-pub fn Words.unsupported(w: Words, n: u64) -> str { w.say("${w.number(n)} skipped: HEIC, AVIF, TIFF and DNG are not supported yet", "${w.number(n)} übersprungen: HEIC, AVIF, TIFF und DNG kann Spleen noch nicht lesen") }
+pub fn Words.unsupported(w: Words, n: u64) -> str { w.say("${w.number(n)} skipped: AVIF, TIFF and DNG are not supported yet", "${w.number(n)} übersprungen: AVIF, TIFF und DNG kann Spleen noch nicht lesen") }
 pub fn Words.unreadable(w: Words, path: str) -> str { w.say("cannot read: $path", "nicht lesbar: $path") }
 pub fn Words.unreachable(w: Words, n: u64) -> str { w.say("${w.number(n)} files or folders skipped: no access, or a name that is not valid text", "${w.number(n)} Dateien oder Ordner übersprungen: kein Zugriff, oder ihr Name ist kein gültiger Text") }
 pub fn Words.only_online(w: Words, n: u64) -> str {

@@ -1,7 +1,7 @@
 """Scan, move and undo in a real browser, and end Spleen halfway through moves. Usage: check_review.py SPLEEN CACHE_DIR [PICTURE_DIR]"""
 # /// script
 # requires-python = "==3.12.*"
-# dependencies = ["pillow", "playwright"]
+# dependencies = ["pillow", "pillow-heif", "playwright"]
 # ///
 import contextlib
 import json
@@ -16,12 +16,14 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 
+import pillow_heif
 from PIL import Image
 from playwright.sync_api import Page, sync_playwright
 
 spleen, cache = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 pictures = Path(sys.argv[3]) if len(sys.argv) > 3 else None
 windows = sys.platform == "win32"
+pillow_heif.register_heif_opener()
 work = tempfile.TemporaryDirectory(prefix="spleen-review-", dir=None if windows else "/var/tmp")
 base = Path(work.name)
 library = base / "library"
@@ -163,6 +165,10 @@ def until(page: Page, holds: str) -> None:
 
 
 photos = sorted((cache / "images").iterdir())
+# Chrome can't show this one by itself.
+iphone = base / "an iPhone's.heic"
+Image.open(photos[1]).convert("RGB").save(iphone, quality=80)
+photos[1] = iphone
 for number, photo in enumerate(photos[:30]):
     name = library / f"trips/day {number % 3}" / photo.name
     name.parent.mkdir(parents=True, exist_ok=True)
@@ -221,6 +227,9 @@ with sync_playwright() as playwright:
     until(page, "[...document.querySelectorAll('#large img')].filter(image => image.naturalWidth > 0).length === 2")
     if pictures:
         page.screenshot(path=pictures / "larger.png")
+    page.keyboard.press("Escape")
+    page.locator(".card:has(.frame:not(.best)[aria-label*=\"iPhone's\"]) .view").click()
+    until(page, "[...document.querySelectorAll('#large img')].filter(image => image.naturalWidth > 320 && image.alt.endsWith('.heic')).length === 2")
     page.keyboard.press("Escape")
 
     kept = page.locator(".frame[aria-pressed]:not(.best)").nth(2)

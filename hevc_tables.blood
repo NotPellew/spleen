@@ -1,0 +1,124 @@
+/// The fixed numbers of HEVC (ITU-T H.265).
+namespace spleen.hevc
+
+/// How much of the range the less likely symbol gets, by state and by the range's upper bits. Four to a state.
+const LESS_LIKELY: [u8; 256] = [
+    128, 176, 208, 240, 128, 167, 197, 227, 128, 158, 187, 216, 123, 150, 178, 205, 116, 142, 169, 195, 111, 135, 160, 185, 105, 128, 152, 175, 100, 122, 144, 166,
+    95, 116, 137, 158, 90, 110, 130, 150, 85, 104, 123, 142, 81, 99, 117, 135, 77, 94, 111, 128, 73, 89, 105, 122, 69, 85, 100, 116, 66, 80, 95, 110,
+    62, 76, 90, 104, 59, 72, 86, 99, 56, 69, 81, 94, 53, 65, 77, 89, 51, 62, 73, 85, 48, 59, 69, 80, 46, 56, 66, 76, 43, 53, 63, 72,
+    41, 50, 59, 69, 39, 48, 56, 65, 37, 45, 54, 62, 35, 43, 51, 59, 33, 41, 48, 56, 32, 39, 46, 53, 30, 37, 43, 50, 29, 35, 41, 48,
+    27, 33, 39, 45, 26, 31, 37, 43, 24, 30, 35, 41, 23, 28, 33, 39, 22, 27, 32, 37, 21, 26, 30, 35, 20, 24, 29, 33, 19, 23, 27, 31,
+    18, 22, 26, 30, 17, 21, 25, 28, 16, 20, 23, 27, 15, 19, 22, 25, 14, 18, 21, 24, 14, 17, 20, 23, 13, 16, 19, 22, 12, 15, 18, 21,
+    12, 14, 17, 20, 11, 14, 16, 19, 11, 13, 15, 18, 10, 12, 15, 17, 10, 12, 14, 16, 9, 11, 13, 15, 9, 11, 12, 14, 8, 10, 12, 14,
+    8, 9, 11, 13, 7, 9, 11, 12, 7, 9, 10, 12, 7, 8, 10, 11, 6, 8, 9, 11, 6, 7, 9, 10, 6, 7, 8, 9, 2, 2, 2, 2,
+]
+
+/// The state after the less likely symbol.
+const AFTER_LESS_LIKELY: [u8; 64] = [
+    0, 0, 1, 2, 2, 4, 4, 5, 6, 7, 8, 9, 9, 11, 11, 12, 13, 13, 15, 15, 16, 16, 18, 18, 19, 19, 21, 21, 22, 22, 23, 24,
+    24, 25, 26, 26, 27, 27, 28, 29, 29, 30, 30, 30, 31, 32, 32, 33, 33, 33, 34, 34, 35, 35, 35, 36, 36, 36, 37, 37, 37, 38, 38, 63,
+]
+
+// Where the contexts of each syntax element start.
+const SAO_MERGE: u64 = 0
+const SAO_TYPE: u64 = 1
+const SPLIT_CU: u64 = 2
+const BYPASS_CU: u64 = 5
+const PART_MODE: u64 = 6
+const SAME_LUMA: u64 = 7
+const CHROMA_MODE: u64 = 8
+const QP_DELTA: u64 = 9
+const SPLIT_TU: u64 = 11
+const CBF_LUMA: u64 = 14
+const CBF_CHROMA: u64 = 16
+const SKIP_TRANSFORM: u64 = 20
+const LAST_X: u64 = 22
+const LAST_Y: u64 = 40
+const CODED_GROUP: u64 = 58
+const SIGNIFICANT: u64 = 62
+const GREATER_1: u64 = 104
+const GREATER_2: u64 = 128
+const CONTEXTS: u64 = 134
+
+/// What the contexts start from in a picture without prediction from others, in the order above.
+const STARTS: [u8; 134] = [
+    153, 200, 139, 141, 157, 154, 184, 184, 63, 154, 154, 153, 138, 138, 111, 141, 94, 138, 182, 154, 139, 139,
+    110, 110, 124, 125, 140, 153, 125, 127, 140, 109, 111, 143, 127, 111, 79, 108, 123, 63,
+    110, 110, 124, 125, 140, 153, 125, 127, 140, 109, 111, 143, 127, 111, 79, 108, 123, 63,
+    91, 171, 134, 141,
+    111, 111, 125, 110, 110, 94, 124, 108, 124, 107, 125, 141, 179, 153, 125, 107, 125, 141, 179, 153, 125,
+    107, 125, 141, 179, 153, 125, 140, 139, 182, 182, 152, 136, 152, 136, 153, 136, 139, 111, 136, 139, 111,
+    140, 92, 137, 138, 140, 152, 138, 139, 153, 74, 149, 92, 139, 107, 122, 152, 140, 179, 166, 182, 140, 227, 122, 197,
+    138, 153, 136, 167, 152, 152,
+]
+
+/// The context of a coefficient in a 4 by 4 block, by its place.
+const SMALL_CONTEXTS: [u8; 16] = [0, 1, 4, 5, 2, 3, 4, 5, 6, 6, 8, 8, 7, 7, 8, 8]
+
+/// How far each direction from 2 on moves sideways for a step forward, in 32nds.
+const ANGLES: [i32; 33] = [32, 26, 21, 17, 13, 9, 5, 2, 0, -2, -5, -9, -13, -17, -21, -26, -32, -26, -21, -17, -13, -9, -5, -2, 0, 2, 5, 9, 13, 17, 21, 26, 32]
+/// The inverse of those from 11 to 25, in 256ths.
+const INVERSE_ANGLES: [i32; 15] = [-4096, -1638, -910, -630, -482, -390, -315, -256, -315, -390, -482, -630, -910, -1638, -4096]
+
+/// The cosine of each 64th of a half turn up to 32, as HEVC rounds it.
+const COSINES: [i32; 33] = [64, 90, 90, 90, 89, 88, 87, 85, 83, 82, 80, 78, 75, 73, 70, 67, 64, 61, 57, 54, 50, 46, 43, 38, 36, 31, 25, 22, 18, 13, 9, 4, 0]
+const SINES: [i32; 16] = [29, 55, 74, 84, 74, 74, 0, -74, 84, -29, -74, 55, 55, -84, 74, -29]
+
+const LEVEL_SCALE: [i64; 6] = [40, 45, 51, 57, 64, 72]
+/// The chroma quantiser for the luma quantisers from 30 to 43.
+const CHROMA_QP: [i32; 14] = [29, 30, 31, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37]
+
+/// The scaling list for 8 by 8 and more, in the order of the diagonal scan.
+const INTRA_SCALING: [u8; 64] = [
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 17, 16, 17, 16, 17, 18, 17, 18, 18, 17, 18, 21, 19, 20, 21, 20, 19, 21, 24, 22, 22, 24,
+    24, 22, 22, 24, 25, 25, 27, 30, 27, 25, 25, 29, 31, 35, 35, 31, 29, 36, 41, 44, 41, 36, 47, 54, 54, 47, 65, 70, 65, 88, 88, 115,
+]
+
+const BETA: [i32; 52] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24,
+    26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64,
+]
+const TC: [i32; 54] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3,
+    3, 3, 3, 4, 4, 4, 5, 5, 6, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 24,
+]
+
+/// The places of a square block in the order of the up-right diagonal, x in the lower and y in the upper half.
+priv fn diagonal(side: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for sum in 0..2 * side - 1 { for x in 0..sum + 1 { if x < side && sum - x < side { out.push((x | (sum - x) << 4).to_u8()) } } }
+    move out
+}
+
+/// The same row by row, or column by column.
+priv fn straight(side: u64, by_rows: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for a in 0..side { for b in 0..side { out.push((if by_rows { b | a << 4 } else { a | b << 4 }).to_u8()) } }
+    move out
+}
+
+struct Tables {
+    /// The orders of `1 << i` by `1 << i` places at `i * 3`, for the diagonal, the horizontal and the vertical scan.
+    scans: Vec<Vec<u8>>
+    /// Row k has the k-th cosine wave over 32 places.
+    waves: Vec<i32>
+}
+
+fn Tables.new() -> Tables {
+    let scans: Vec<Vec<u8>> = []
+    for i in 0..4u64 {
+        let side = 1u64 << i
+        scans.push(diagonal(side))
+        scans.push(straight(side, true))
+        scans.push(straight(side, false))
+    }
+    let waves: Vec<i32> = []
+    for k in 0..32u64 {
+        for n in 0..32u64 {
+            let angle = k * (2 * n + 1) % 128
+            if angle > 64 { angle = 128 - angle }
+            waves.push(if angle > 32 { -COSINES[64 - angle] } else { COSINES[angle] })
+        }
+    }
+    Tables { scans, waves }
+}

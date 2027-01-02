@@ -1,7 +1,7 @@
 """Scan a made-up library with Spleen and check the result, also against the same model in Python. Usage: check_scan.py SPLEEN CACHE_DIR"""
 # /// script
 # requires-python = "==3.12.*"
-# dependencies = ["numpy", "pillow"]
+# dependencies = ["numpy", "pillow", "pillow-heif"]
 # ///
 import hashlib
 import json
@@ -15,8 +15,10 @@ import time
 from pathlib import Path
 
 import numpy as np
+import pillow_heif
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
 
+pillow_heif.register_heif_opener()
 spleen, cache = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 windows = sys.platform == "win32"
 work = tempfile.TemporaryDirectory(prefix="spleen-scan-", dir=None if windows else "/var/tmp")
@@ -86,6 +88,11 @@ half.putalpha(Image.linear_gradient("L").resize(half.size))
 save(half, "formats/transparent.png")
 save(scene(33).quantize(64), "formats/palette.png", camera=True)
 save(scene(34).convert("CMYK"), "formats/cmyk.jpg", camera=True)
+save(scene(35, (4032, 3024)), "iphone/IMG_1.HEIC", camera=True, quality=80)
+save(scene(35, (4032, 3024)).resize((1600, 1200)), "WhatsApp/from an iPhone.jpg", wanted=("Copy", "iphone/IMG_1.HEIC"))
+save(page(invoice[::-1], (1200, 1600)), "iphone/IMG_2.heic", camera=True, wanted=("Paper", None))
+save(scene(36), "iphone/IMG_3.heif", camera=True)
+save(scene(37), "iphone/a JPEG inside.heic", camera=True, format="JPEG")
 save(page(["Settings", "Wi-Fi", "Bluetooth", "Battery 84%"], (1080, 2400)), "Screenshots/Screenshot_1.png", wanted=("Screenshot", None))
 save(page(["Settings", "Wi-Fi off", "Bluetooth", "Battery 12%"], (1080, 2400)), "Bildschirmfoto 2.PNG", wanted=("Screenshot", None))
 save(page(invoice, (1200, 1600)), "paper/invoice.jpg", camera=True, wanted=("Paper", None))
@@ -113,9 +120,9 @@ if windows:
 else:
     (library / "linked.jpg").symlink_to(library / "camera/a.jpg")
     (library / "loop").symlink_to(library)
-(library / "later.HEIC").write_bytes(b"x")
+(library / "later.AVIF").write_bytes(b"x")
 (library / "notes.txt").write_text("not a photo")
-broken = {"broken/text.jpg": b"not an image", "broken/empty.png": b"", "broken/cut.png": (library / "formats/palette.png").read_bytes()[:900]}
+broken = {"broken/text.jpg": b"not an image", "broken/empty.png": b"", "broken/cut.png": (library / "formats/palette.png").read_bytes()[:900], "broken/cut.heic": (library / "iphone/IMG_1.HEIC").read_bytes()[:90_000]}
 for name, data in broken.items():
     (library / name).parent.mkdir(exist_ok=True)
     (library / name).write_bytes(data)
@@ -158,8 +165,8 @@ if "0 of them new" not in run("scan"):
 for name in broken:
     if f"cannot read: {name}\n" not in report:
         faults.append(f"{name} not reported")
-if "\n1 skipped: HEIC" not in report:
-    faults.append("HEIC not reported")
+if "\n1 skipped: AVIF" not in report:
+    faults.append("AVIF not reported")
 if windows and "\n2 skipped: only in the cloud" not in report:
     faults.append("photos that are only online not reported")
 memory, = state.glob("*/seen-3.jsonl")

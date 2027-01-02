@@ -47,31 +47,62 @@ priv fn without_leftovers(bytes: [u8]) -> [u8] {
     bytes
 }
 
+/// What the file says about a photo.
+@derive(Copy)
+priv struct Header {
+    /// As stored, before turning.
+    w: u64
+    h: u64
+    /// None for HEIC, which `image` does not know.
+    known: Option<image.Header>
+}
+
+/// What a file is counts, not its name. Apps do give JPEGs the name of a HEIC.
+priv fn header_of(bytes: [u8]) -> Header fails { image.Error } {
+    if spleen.heic.is_heic(bytes) {
+        let .Some(header) = spleen.heic.probe(bytes) else { fail .Unsupported }
+        return Header { w: header.w, h: header.h, known: .None }
+    }
+    let .Some(header) = image.probe(bytes, image.Caps { max_pixels: MAX_JPEG }) else { fail .Unsupported }
+    Header { w: header.w.to_u64(), h: header.h.to_u64(), known: .Some(header) }
+}
+
+/// Whether the file is a photo that Spleen can read, from a look at its start.
+pub fn is_photo(file: [u8]) -> bool { (try header_of(file)) is .Ok(_) }
+
 priv struct Opened {
     source: image.Image
-    header: image.Header
+    header: Header
     facts: spleen.exif.Facts
 }
 
-/// Decodes a photo. A large JPEG comes out smaller, but never with a long side below `long_side`.
+/// Decodes a photo. A large JPEG or HEIC comes out smaller, but never with a long side below `long_side`.
 priv fn open(file: [u8], long_side: u64) -> Opened fails { image.Error } {
     let bytes = without_leftovers(file)
-    let caps = image.Caps { max_pixels: MAX_JPEG }
-    let .Some(header) = image.probe(bytes, caps) else { fail .Unsupported }
-    if !(header.format is .Jpeg) { caps.max_pixels = MAX_OTHER }
+    let header = header_of(bytes)?
+    let .Some(known) = header.known else { return open_heic(bytes, header, long_side)? }
+    let caps = image.Caps { max_pixels: if known.format is .Jpeg { MAX_JPEG } else { MAX_OTHER } }
     let facts = spleen.exif.read(bytes)
-    let source = if header.format is .Jpeg {
-        let long = (if header.w > header.h { header.w } else { header.h }).to_u64()
+    let source = if known.format is .Jpeg {
+        let long = std.num.max<u64>(header.w, header.h)
         let eighths: u32 = 8
         while eighths > 1 && long * (eighths / 2).to_u64() / 8 >= long_side { eighths /= 2 }
         image.jpeg_decode_with(bytes, caps, image.JpegOptions { scale: eighths })?
     } else {
         image.decode(bytes, caps)?
     }
-    if header.has_alpha {
+    if known.has_alpha {
         for i in 0..source.pixels.len() / 4 { source.pixels[i * 4 + 3] = 255 }
     }
     Opened { source, header, facts }
+}
+
+priv fn open_heic(bytes: [u8], header: Header, long_side: u64) -> Opened fails { image.Error } {
+    let source = try { spleen.heic.decode(bytes, long_side)? } catch {
+        spleen.hevc.Problem.Unsupported => fail image.Error.Unsupported,
+        spleen.hevc.Problem.Malformed => fail image.Error.Malformed,
+    }
+    Opened { source, header, facts: spleen.heic.facts(bytes) }
 }
 
 pub fn prepare(file: [u8]) -> Prepared fails { image.Error } {
@@ -80,7 +111,7 @@ pub fn prepare(file: [u8]) -> Prepared fails { image.Error } {
     Prepared {
         patches: patches(source, photo.facts.turn)
         print: print(source, photo.facts.turn)?
-        area: photo.header.w.to_u64() * photo.header.h.to_u64()
+        area: photo.header.w * photo.header.h
         camera: photo.facts.camera
     }
 }
@@ -91,8 +122,8 @@ const NARROW: f64 = 1.5
 /// The two ends and the middle of a long, narrow photo, each in the shape of an ordinary one. None for other photos. The
 /// model has hardly seen narrow photos, only narrow screenshots, so it takes one for the other by the shape alone.
 pub fn parts(file: [u8]) -> Vec<spleen.vision.Patches> fails { image.Error } {
-    let .Some(header) = image.probe(without_leftovers(file), image.Caps { max_pixels: MAX_JPEG }) else { fail .Unsupported }
-    let (short, long) = (std.num.min<u32>(header.w, header.h).to_u64(), std.num.max<u32>(header.w, header.h).to_u64())
+    let header = header_of(file)?
+    let (short, long) = (std.num.min<u64>(header.w, header.h), std.num.max<u64>(header.w, header.h))
     if short == 0 || long.to_f64() < short.to_f64() * NARROW { return [] }
     // Large enough that a part still has a long side of `LONG_SIDE`, as in `prepare`.
     let photo = open(file, LONG_SIDE * long * 3 / (short * 4))?
@@ -138,9 +169,20 @@ pub fn tile(file: [u8], w: u64, h: u64) -> image.Image fails { image.Error } req
 
 /// The whole photo for showing on a screen, the right way up and with at most `most` pixels.
 pub fn whole(file: [u8], most: u64) -> image.Image fails { image.Error } {
-    let .Some(header) = image.probe(without_leftovers(file), image.Caps { max_pixels: MAX_JPEG }) else { fail .Unsupported }
-    let area = header.w.to_f64() * header.h.to_f64()
-    let share = std.num.min<f64>(1.0, std.f64.sqrt(most.to_f64() / area))
+    let header = header_of(file)?
+    scaled(file, header, std.num.min<f64>(1.0, std.f64.sqrt(most.to_f64() / (header.w.to_f64() * header.h.to_f64()))))?
+}
+
+/// A JPEG of a photo that browsers can't show, the right way up and with a long side of at most `most`. None for other photos.
+pub fn for_browsers(file: [u8], most: u64) -> Option<Vec<u8>> fails { image.Error } {
+    if !spleen.heic.is_heic(file) { return .None }
+    let header = header_of(file)?
+    let shown = scaled(file, header, std.num.min<f64>(1.0, most.to_f64() / std.num.max<u64>(header.w, header.h).to_f64()))?
+    .Some(image.jpeg_encode(shown, 90)?)
+}
+
+/// The whole photo at `share` of its size, the right way up.
+priv fn scaled(file: [u8], header: Header, share: f64) -> image.Image fails { image.Error } {
     let (w, h) = (at_least_one((header.w.to_f64() * share).to_u64()), at_least_one((header.h.to_f64() * share).to_u64()))
     let photo = open(file, if w > h { w } else { h })?
     upright(image.resample(photo.source, w.to_u32(), h.to_u32(), .Bicubic)?, photo.facts.turn)
