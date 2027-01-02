@@ -84,7 +84,7 @@ for turn in range(1, 9):
     save(upright.resize((upright.width // 2, upright.height // 2)), f"turned/{turn} upright.webp", camera=True, quality=90, wanted=("Copy", f"turned/{turn}.jpg"))
 save(scene(30).resize((8000, 6000)), "large/48 megapixels.jpg", camera=True, progressive=True)
 # Larger than Blood's own library reads at all, or shrinks.
-for number, (name, (size, options)) in enumerate({"108 megapixels.jpg": ((12000, 9000), {}), "108 in passes.jpg": ((12000, 9000), {"progressive": True}), "80 megapixels.png": ((10000, 8000), {"compress_level": 1}), "40 megapixels.webp": ((8000, 5000), {"method": 0})}.items()):
+for number, (name, (size, options)) in enumerate({"108 megapixels.jpg": ((12000, 9000), {}), "108 in passes.jpg": ((12000, 9000), {"progressive": True}), "80 megapixels.png": ((10000, 8000), {"compress_level": 1}), "60 megapixels.webp": ((9000, 6700), {"method": 0})}.items()):
     smaller = scene(40 + number, (size[0] // 8, size[1] // 8))
     save(smaller.resize(size), f"large/{name}", camera=True, **options)
     save(smaller, f"WhatsApp/from {name}.jpg", wanted=("Copy", f"large/{name}"))
@@ -249,8 +249,11 @@ if not windows:
             (heavy / f"{number}.{kind}").hardlink_to(heavy / f"0.{kind}")
         with (heavy / f"{number}.jpg").open("wb") as file:
             file.truncate(2_000_000_000)
-    lone = subprocess.Popen([sys.executable, "-c", "import resource, subprocess, sys; subprocess.run(sys.argv[1:], check=True, stdout=subprocess.DEVNULL); print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)", spleen, "scan", heavy], env=environment, stdout=subprocess.PIPE, text=True)
-    most = int(lone.communicate()[0]) // 1024
+    lone = subprocess.Popen([sys.executable, "-c", "import resource, subprocess, sys; subprocess.run(sys.argv[1:], check=True); print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)", spleen, "scan", heavy], env=environment, stdout=subprocess.PIPE, text=True)
+    report = lone.communicate()[0].splitlines()
+    most = int(report[-1]) // 1024
+    if [line for line in report if line.startswith("cannot read: ") and not line.endswith(".jpg")]:
+        faults.append("could not read a large picture")
     print(f"at most {most} MB for 7 files with 2 GB and 16 pictures with 59 megapixels")
     if most > 800:
         faults.append(f"took {most} MB for huge files")

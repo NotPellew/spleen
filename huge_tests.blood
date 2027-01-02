@@ -41,6 +41,11 @@ test "a huge PNG comes out whole, or as the average of its parts" {
     }
 }
 
+test "a huge PNG that lost its end is refused" {
+    let bytes = image.png_encode(picture(50, 40))?
+    for lost in 1..13u64 { assert (try spleen.huge_png.decode(bytes[0..bytes.len() - lost], 50)) is .Err(_) }
+}
+
 test "no damage makes the readers of huge photos fail" {
     let small = picture(120, 90)
     let (jpeg, png) = (image.jpeg_encode_420(small, 85)?, image.png_encode(small)?)
@@ -55,8 +60,9 @@ test "no damage makes the readers of huge photos fail" {
         // A wrong checksum would hide the rest.
         if !is_jpeg { repair(mut bytes) }
         if seed % 9 == 0 { bytes.truncate(random.pick(bytes.len())) }
-        // Nobody asks for pictures that are larger than `MOST_PIXELS` allows.
-        let out = if is_jpeg { try spleen.huge_jpeg.decode(bytes) } else { if !(image.probe(bytes, image.Caps {}) is .Some(_)) { continue }; try spleen.huge_png.decode(bytes, 50) }
+        // Nobody asks for larger pictures.
+        if !(image.probe(bytes, image.Caps { max_pixels: spleen.picture.MOST_PIXELS }) is .Some(_)) { continue }
+        let out = if is_jpeg { try spleen.huge_jpeg.decode(bytes) } else { try spleen.huge_png.decode(bytes, 50) }
         if out is .Ok(shown) {
             assert shown.pixels.len() == shown.w.to_u64() * shown.h.to_u64() * 4
             whole += 1
