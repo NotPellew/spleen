@@ -275,7 +275,8 @@ priv fn set_number(unit: [u8]) -> u64 fails { Problem } {
 
 /// Decodes the picture in `units`, which are all with their two bytes of header. The last step softens the edges between
 /// blocks. Nobody sees that in a picture that gets much smaller, so it can be left out.
-pub fn decode(units: [Vec<u8>], softens: bool = true) -> Picture fails { Problem } {
+/// Refuses pictures with more than `most` pixels.
+pub fn decode(units: [Vec<u8>], softens: bool = true, most: u64 = MOST_SAMPLES) -> Picture fails { Problem } {
     let pictures: Vec<u64> = []
     // The parameter sets by kind and number. There can be several, and the picture says which one it needs.
     let sets: Map<(u64, u64), u64> = Map.new<(u64, u64), u64>()
@@ -295,6 +296,7 @@ pub fn decode(units: [Vec<u8>], softens: bool = true) -> Picture fails { Problem
     let _ = its.number()?
     let .Some(whole) = sets.get_cloned((SEQUENCE, its.number()?)) else { fail .Malformed }
     let s = Sequence.read(units[whole])?
+    if s.w * s.h > most { fail .Malformed }
     let p = Settings.read(units[about], s)?
     let d = Decoder.new(move s, move p)
     let saved: [u8; 134] = [0; 134]

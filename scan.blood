@@ -5,6 +5,11 @@ namespace spleen.scan
 const MODEL_FILE: str = "kinds-1.spleen"
 /// Also how many photos can be in memory at once.
 const MOST_WORKERS: u64 = 8
+/// A larger file is no photo that Spleen could read. The largest picture it takes has 256 MB without any compression.
+const LARGEST_FILE: u64 = 300_000_000
+/// What all workers together may have in memory of files, and again of decoded pictures. Ordinary photos never come near it.
+/// With several huge ones, some workers wait.
+const ROOM: u64 = 512_000_000
 const READABLE: [str; 6] = ["jpg", "jpeg", "png", "webp", "heic", "heif"]
 /// Photos that Spleen cannot decode yet. Everything else is not a photo and stays out of the count.
 const LATER: [str; 4] = ["avif", "tif", "tiff", "dng"]
@@ -234,9 +239,22 @@ priv fn memory_file(state: str) -> str { std.path.join(state, "seen-3.jsonl") }
 
 priv fn line_for(seen: spleen.suggest.Seen) -> str { "${std.json.encode(seen)}\n" }
 
+/// Bytes that are still free of `ROOM`. Whoever needs both takes `files` first, so that nobody waits for each other.
+priv struct Room {
+    files: std.sync.Semaphore
+    pictures: std.sync.Semaphore
+}
+
+/// The facts of a photo, once there is room for it.
+priv fn look_at(root: str, photo: spleen.suggest.Seen, room: Room, model: spleen.vision.Model, mut work: spleen.vision.Workspace) -> Option<(spleen.suggest.Facts, Vec<u8>)>
+needs { std.sys.Fs, Catalog } {
+    if photo.bytes > LARGEST_FILE { return .None }
+    room.files.with_permit(photo.bytes, { => facts_of(root, photo.path, room, model, mut work) })
+}
+
 /// What is in the photo at `path`, which is relative to `root`, and its look for `spleen.learn`, which is empty if the
 /// model did not have to see it.
-priv fn facts_of(root: str, path: str, model: spleen.vision.Model, mut work: spleen.vision.Workspace) -> Option<(spleen.suggest.Facts, Vec<u8>)>
+priv fn facts_of(root: str, path: str, room: Room, model: spleen.vision.Model, mut work: spleen.vision.Workspace) -> Option<(spleen.suggest.Facts, Vec<u8>)>
 needs { std.sys.Fs, Catalog } {
     let full = std.path.join(root, path)
     let bytes = match (try std.sys.Fs.read(full)).ok() { .Some { value } => value, .None => Catalog.read(full)? }
@@ -244,12 +262,13 @@ needs { std.sys.Fs, Catalog } {
     if spleen.suggest.is_named_screenshot(path) && spleen.picture.is_photo(bytes) {
         return .Some((spleen.suggest.Facts { sha, print: spleen.picture.Print { a: 0, b: 0, c: 0, d: 0 }, area: 0, camera: false, shares: spleen.vision.Shares {} }, []))
     }
-    let ready = (try spleen.picture.prepare(bytes)).ok()?
+    let needed = std.num.min<u64>(ROOM, spleen.picture.needed(bytes))
+    let ready = room.pictures.with_permit(needed, { => (try spleen.picture.prepare(bytes)).ok() })?
     let shares = model.judge(ready.patches, mut work)
     let look = work.look()
     let closer: Option<f32> = .None
     if spleen.suggest.needs_closer_look(ready.camera, shares) {
-        for part in (try spleen.picture.parts(bytes)).ok() ?? [] {
+        for part in room.pictures.with_permit(needed, { => (try spleen.picture.parts(bytes)).ok() }) ?? [] {
             let its = model.judge(part, mut work)
             closer = .Some(std.num.max<f32>(closer ?? 0.0, its.screenshot + its.paper))
         }
@@ -474,6 +493,7 @@ priv fn work_through(
     fresh: Vec<u64>,
     model: spleen.vision.Model,
     next: std.sync.Atomic<u64>,
+    room: Room,
 ) -> Vec<(u64, Option<spleen.suggest.Facts>)> needs { std.sys.Fs, std.sys.Stdio, Patience, Catalog } fails { std.sys.IoError } {
     let work = spleen.vision.Workspace.new()
     let out: Vec<(u64, Option<spleen.suggest.Facts>)> = []
@@ -483,7 +503,7 @@ priv fn work_through(
         Patience.reached(turn, fresh.len())
         let i = fresh[turn]
         let seen = photos[i].clone()
-        if facts_of(root, seen.path, model, mut work) is .Some((facts, look)) {
+        if look_at(root, seen, room, model, mut work) is .Some((facts, look)) {
             if looks is .Some(file) && !look.is_empty() { std.sys.Fs.write_all(file, spleen.learn.record(facts.sha, look))? }
             seen.facts = .Some(facts)
         } else { seen.facts = .None }
@@ -505,10 +525,11 @@ needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, Patience, Catalog } fails { 
     defer match move looks { .Some { value } => std.sys.Fs.close_quiet(move value), .None => () }
     let workers = std.num.min<u64>(MOST_WORKERS, std.tasks.Tasks.width())
     let next = std.sync.Atomic.new<u64>(0)
+    let room = Room { files: std.sync.Semaphore.new(ROOM), pictures: std.sync.Semaphore.new(ROOM) }
     let found: Vec<(u64, Option<spleen.suggest.Facts>)> = []
     let failure: Option<std.sys.IoError> = .None
     scope {
-        let running = [fork { work_through(root, memory, looks, photos, fresh, model, next)? } for _ in 0..workers]
+        let running = [fork { work_through(root, memory, looks, photos, fresh, model, next, room)? } for _ in 0..workers]
         for task in move running {
             match task.join() {
                 .Ok(part) => for one in move part { found.push(one) },

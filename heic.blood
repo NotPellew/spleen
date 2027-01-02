@@ -306,6 +306,26 @@ pub fn decode(bytes: [u8], long_side: u64) -> image.Image fails { spleen.hevc.Pr
     f.paint(item, long_side)?
 }
 
+/// About how many bytes `decode` needs at most. 0 if it can't read the file.
+pub fn needed(bytes: [u8], long_side: u64) -> u64 {
+    let .Ok(f) = (try open(bytes)) else { return 0 }
+    (try f.needed(long_side)).ok() ?? 0
+}
+
+priv fn File.needed(f: File, long_side: u64) -> u64 fails { spleen.hevc.Problem } {
+    let item = f.find_item(f.primary)?
+    let (w, h) = f.size(item)?
+    // Of a grid, only one tile at a time is there with two bytes for each of its one and a half numbers per pixel.
+    let part = (w, h)
+    if item.kind == name("grid") {
+        for l in f.links { if l.kind == name("dimg") && l.from == item.id && !l.to.is_empty() { part = f.size(f.find_item(l.to[0])?)?; break } }
+    }
+    let (pw, ph) = part
+    let halvings: u64 = 0
+    while halvings < 6 && std.num.max<u64>(w, h) >> (halvings + 1) >= long_side && pw >> halvings & 1 == 0 && ph >> halvings & 1 == 0 { halvings += 1 }
+    pw * ph * 3 + (w * h * 4 >> 2 * halvings)
+}
+
 /// Paints what is to be seen of an item.
 priv fn File.paint(f: File, item: Item, long_side: u64) -> image.Image fails { spleen.hevc.Problem } {
     let (w, h) = f.size(item)?
@@ -389,7 +409,10 @@ priv fn File.picture(f: File, item: Item, halvings: u64) -> spleen.hevc.Picture 
         units.push(all[from..from + size].to_vec())
         from += size
     }
-    spleen.hevc.decode(units, halvings < 2)?
+    // The picture may be a little larger than the boxes say, because it consists of blocks. Much larger, and it would only
+    // fill the memory.
+    let (w, h) = f.size(item)?
+    spleen.hevc.decode(units, halvings < 2, (w + 128) * (h + 128))?
 }
 
 /// How brightness, blue and red become a colour, in 16384ths.
