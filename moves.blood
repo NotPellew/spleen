@@ -314,7 +314,7 @@ priv fn Library.rename(l: Library, from: str, to: str, expected: Option<Entry>, 
         if !l.has_real_folders(from)? || !l.has_real_folders(to)? { return .Failed(.Refused) }
         for folder in folders_above(to) {
             if look(l.at(folder))? is .Some(_) { continue }
-            std.sys.Fs.create_dir(l.at(folder))?
+            spleen.system.Names.make_folder(l.at(folder))?
             l.sync(folder_of(folder))?
         }
         if !l.can_sync("", mut known) { return .Failed(.Refused) }

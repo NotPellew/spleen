@@ -8,3 +8,24 @@ layer Full: Trash {
     fn forget(_target: str) {}
     fn flush(_folder: str) {}
 }
+
+test "a trash on a shared disk is used only if it is this account's own, and no more open than the photos' folder" {
+    // Windows has its own trash.
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, std.os.Libc, spleen.system.Kernel, spleen.system.Renaming, spleen.system.RealNames } {
+        let made = std.r#test.TempDir.with_prefix("spleen")?
+        let base = made.path().clone()
+        defer std.r#test.TempDir.close_quiet(move made)
+        for (name, mode) in [("photos", 0o755u32), ("open photos", 0o777), ("trash", 0o700), ("open trash", 0o777)] {
+            std.sys.Fs.create_dir("$base/$name")?
+            let folder = std.os.open("$base/$name", std.os.O_RDONLY, 0)?
+            defer std.os.close_quiet(move folder)
+            std.os.fchmod(folder.borrow().raw_fd(), mode)?
+        }
+        std.sys.Fs.symlink("$base/trash", "$base/link")?
+        assert is_private("$base/trash", "$base/photos")
+        assert !is_private("$base/open trash", "$base/photos") && is_private("$base/open trash", "$base/open photos")
+        // The first one belongs to root.
+        for other in ["/usr", "$base/link", "$base/none"] { assert !is_private(other, "$base/photos") }
+    }
+}

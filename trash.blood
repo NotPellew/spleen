@@ -67,22 +67,44 @@ priv fn is_mounted(top: str) -> bool needs { std.sys.Fs } {
 
 priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.lstat(path)).ok() is .Some(st) { st.kind is .Dir } else { false } }
 
-/// Makes the trash at `place`, as far as it isn't there.
-priv fn is_ready(place: Place) -> bool needs { std.sys.Fs } {
-    for part in ["files", "info"] { let _ = try spleen.moves.make_lasting_folder("${place.folder}/$part") }
-    // A link to another disk would be of no use. In the home folder, people may have put their trash elsewhere.
-    (place.top.is_empty() || is_folder(place.folder)) && is_folder("${place.folder}/files") && is_folder("${place.folder}/info")
+/// The rights of other accounts to change what is in a folder.
+const OTHERS_WRITE: u16 = 0o022
+
+/// Makes the trash at `place` for files in `folder`, as far as it isn't there.
+priv fn is_ready(place: Place, folder: str) -> bool needs { std.sys.Fs, spleen.system.Names } {
+    if place.top.is_empty() {
+        // Here, people may have put their trash elsewhere with a link.
+        for part in ["files", "info"] { let _ = try spleen.moves.make_lasting_folder("${place.folder}/$part") }
+        return is_folder("${place.folder}/files") && is_folder("${place.folder}/info")
+    }
+    // Where everybody can make folders, somebody else may have made this one, to get what goes there.
+    for part in ["", "/files", "/info"] {
+        let one = "${place.folder}$part"
+        let _ = try spleen.moves.make_lasting_folder(one)
+        if !is_private(one, folder) { return false }
+    }
+    true
+}
+
+/// Whether `part` of a trash is a folder of this account, and others can't change more in it than in `folder`. Some disks
+/// have no rights, and say that everybody can change everything.
+priv fn is_private(part: str, folder: str) -> bool needs { std.sys.Fs, spleen.system.Names } {
+    let (.Ok(its), .Ok(there)) = (try std.sys.Fs.lstat(part), try std.sys.Fs.stat(folder)) else { return false }
+    its.kind is .Dir && its.mode & OTHERS_WRITE & ~there.mode == 0 && spleen.system.Names.owner(part) == std.os.current_euid()
 }
 
 /// The trash for files in `folder`.
-priv fn find(folder: str) -> Option<Place> needs { std.sys.Fs, std.sys.Env } {
+priv fn find(folder: str) -> Option<Place> needs { std.sys.Fs, std.sys.Env, spleen.system.Names } {
     let disk = disk_of(folder)?
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
     let given = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
     let data = if given.starts_with("/") { given } else if home.is_empty() { "" } else { "$home/.local/share" }
     if !data.is_empty() {
         let own = Place { folder: "$data/Trash", top: "" }
-        if is_ready(own) && disk_of("${own.folder}/files") == .Some(disk) { return .Some(move own) }
+        if is_ready(own, folder) && disk_of("${own.folder}/files") == .Some(disk) {
+            // `Names.rename` takes no links.
+            return .Some(Place { folder: (try std.sys.Fs.resolve(own.folder)).ok()?, top: "" })
+        }
     }
     let user = std.os.current_euid()?
     let top = top_of(folder, disk)
@@ -90,10 +112,10 @@ priv fn find(folder: str) -> Option<Place> needs { std.sys.Fs, std.sys.Env } {
     let shared = std.path.join(top, ".Trash")
     if (try std.sys.Fs.lstat(shared)).ok() is .Some(st) && st.kind is .Dir && st.mode & STICKY != 0 {
         let place = Place { folder: "$shared/$user", top: top.clone() }
-        if is_ready(place) { return .Some(move place) }
+        if is_ready(place, folder) { return .Some(move place) }
     }
     let own = Place { folder: std.path.join(top, ".Trash-$user"), top: top.clone() }
-    if is_ready(own) { .Some(move own) } else { .None }
+    if is_ready(own, folder) { .Some(move own) } else { .None }
 }
 
 /// What the trash knows about a file: where it was, and since when it is there, in the person's own time.
@@ -167,7 +189,7 @@ pub layer InFolders: Trash needs { std.sys.Fs, std.sys.Env, std.sys.Clock, splee
 }
 
 /// Windows' recycle bin there, and the trash below everywhere else.
-pub layer OfSystem: Trash needs { std.sys.Fs, Trash, Bin } {
+pub layer OfSystem: Trash needs { std.sys.Fs, Trash, Bin, spleen.system.Kernel } {
     fn check(folder: str, bytes: u64) fails { Refusal } {
         if !(std.os.target() is .Windows) { return Trash.check(folder, bytes)? }
         let (used, most) = (0u64, 0u64)
@@ -188,6 +210,8 @@ pub layer OfSystem: Trash needs { std.sys.Fs, Trash, Bin } {
     }
     fn take(path: str, target: str) -> str fails { Refusal } {
         if !(std.os.target() is .Windows) { return Trash.take(path, target)? }
+        let held = (try spleen.system.hold_folder_of(path)).ok() ?? fail .NotAllowed
+        defer { let _ = spleen.system.Kernel.close(held) }
         let there: Vec<u16> = Vec.filled(LONGEST_PATH, 0)
         match Bin.recycle(std.sys.utf8_to_utf16_nul(path.replace("/", "\\")), mut there, LONGEST_PATH.to_u32()) {
             0 => {

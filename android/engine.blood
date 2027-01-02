@@ -131,6 +131,8 @@ layer NoMoves: spleen.system.Names needs { std.sys.Fs, std.os.Libc, Photos } {
     fn remove_folder(path: str) fails { std.sys.IoError } {
         try { std.os.rmdir(path)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
     }
+    fn make_folder(path: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, path) }
+    fn owner(_folder: str) -> Option<u32> { .None }
     /// There is only one disk, the phone's own.
     fn mark(folder: str) -> str fails { std.sys.IoError } { "${std.sys.Fs.lstat(folder)?.inode}" }
     fn number(path: str) -> Option<str> { ask(NUMBER, path) }
