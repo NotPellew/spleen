@@ -24,6 +24,8 @@ pub service Trash {
     fn expect(path: str) -> str fails { Refusal };
     /// Puts whatever is at `path` there in one step. Returns where that is now, or "" if the system doesn't say.
     fn take(path: str, target: str) -> str fails { Refusal };
+    /// What has to be there for `Names.rename` to take the file at `target` out again. None if it needs nothing.
+    fn note_of(target: str) -> Option<spleen.system.Note>;
     /// Drops what the trash knows about the file for `target`, because the file isn't there, or not any more.
     fn forget(target: str);
     /// Makes sure that files from `folder` are still there after a power cut.
@@ -65,16 +67,10 @@ priv fn is_mounted(top: str) -> bool needs { std.sys.Fs } {
     ((try std.sys.Fs.read_text("/proc/self/mounts")).ok() ?? "").split("\n").any({ line => line.contains(" $name ") })
 }
 
-priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.lstat(path)).ok() is .Some(st) { st.kind is .Dir } else { false } }
-
 /// Makes the trash at `place` for files in `folder`, as far as it isn't there.
 priv fn is_ready(place: Place, folder: str) -> bool needs { std.sys.Fs, spleen.system.Names } {
-    if place.top.is_empty() {
-        // Here, people may have put their trash elsewhere with a link.
-        for part in ["files", "info"] { let _ = try spleen.moves.make_lasting_folder("${place.folder}/$part") }
-        return is_folder("${place.folder}/files") && is_folder("${place.folder}/info")
-    }
-    // Where everybody can make folders, somebody else may have made this one, to get what goes there.
+    // Where everybody can make folders, somebody else may have made this one, to get what goes there. And people may have put
+    // the trash in their home folder elsewhere with a link.
     for part in ["", "/files", "/info"] {
         let one = "${place.folder}$part"
         let _ = try spleen.moves.make_lasting_folder(one)
@@ -97,10 +93,11 @@ priv fn find(folder: str) -> Option<Place> needs { std.sys.Fs, std.sys.Env, sple
     let given = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
     let data = if given.starts_with("/") { given } else if home.is_empty() { "" } else { "$home/.local/share" }
     if !data.is_empty() {
-        let own = Place { folder: "$data/Trash", top: "" }
-        if is_ready(own, folder) && disk_of("${own.folder}/files") == .Some(disk) {
-            // `Names.rename` takes no links.
-            return .Some(Place { folder: (try std.sys.Fs.resolve(own.folder)).ok()?, top: "" })
+        let _ = try spleen.moves.make_lasting_folder("$data/Trash")
+        // `Names.rename` takes no links.
+        if (try std.sys.Fs.resolve("$data/Trash")).ok() is .Some(real) {
+            let own = Place { folder: move real, top: "" }
+            if is_ready(own, folder) && disk_of("${own.folder}/files") == .Some(disk) { return .Some(move own) }
         }
     }
     let user = std.os.current_euid()?
@@ -127,11 +124,11 @@ priv fn note(place: Place, path: str) -> str needs { std.sys.Clock } {
 }
 
 /// Writes the note for a file and returns what it is. Fails if there is one with that name.
-priv fn write_note(path: str, text: str, is_shared: bool) -> spleen.system.Note needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
+priv fn write_note(path: str, text: str) -> spleen.system.Note needs { std.sys.Fs, spleen.system.Names } fails { std.sys.IoError } {
     let file = std.sys.Fs.open(path, .CreateNew)?
     defer std.sys.Fs.close_quiet(move file)
     let st = std.sys.Fs.stat_fd(file)?
-    let note = spleen.system.Note { disk: st.dev, inode: st.inode, is_shared }
+    let note = spleen.system.Note { disk: st.dev, inode: st.inode, is_back: false }
     try {
         std.sys.Fs.write_all(file, text)?
         std.sys.Fs.sync(file, .Stable)?
@@ -168,7 +165,7 @@ priv fn announce(place: Place, path: str) -> Prepared needs { std.sys.Fs, std.sy
         // Some trashes have files without a note.
         if std.sys.Fs.exists_os(std.path.OsPath.from_str("${place.folder}/files/$name"))? { continue }
         try {
-            let note = write_note(note_for(place.folder, name), text, !place.top.is_empty())?
+            let note = write_note(note_for(place.folder, name), text)?
             return Prepared { target: "${place.folder}/files/$name", note }
         } catch {
             std.sys.IoError { kind, .. } if kind is .Exists => continue,
@@ -192,6 +189,9 @@ pub layer InFolders: Trash needs { std.sys.Fs, std.sys.Env, std.sys.Clock, splee
         let note: Option<spleen.system.Note> = prepared.with { mut last => match last { .Some(made) if made.target == target => Option<spleen.system.Note>.Some(made.note), _ => Option<spleen.system.Note>.None } }
         if note is .None || (try spleen.system.Names.rename(path, target, note)) is .Err(_) { fail .NotAllowed }
         target.clone()
+    }
+    fn note_of(target: str) -> Option<spleen.system.Note> {
+        prepared.with { mut last => match last { .Some(made) if made.target == target => Option<spleen.system.Note>.Some(spleen.system.Note { is_back: true, ..made.note }), _ => Option<spleen.system.Note>.None } }
     }
     fn forget(target: str) {
         let trash = std.path.parent(std.path.parent(target) ?? "") ?? ""
@@ -240,5 +240,6 @@ pub layer OfSystem: Trash needs { std.sys.Fs, Trash, Bin, spleen.system.Kernel }
             _ => fail .NotAllowed,
         }
     }
+    fn note_of(target: str) -> Option<spleen.system.Note> { if std.os.target() is .Windows { .None } else { Trash.note_of(target) } }
     fn flush(folder: str) { if !(std.os.target() is .Windows) { Trash.flush(folder) } }
 }
