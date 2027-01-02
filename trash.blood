@@ -67,9 +67,6 @@ priv fn is_mounted(top: str) -> bool needs { std.sys.Fs } {
 
 priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.lstat(path)).ok() is .Some(st) { st.kind is .Dir } else { false } }
 
-/// The rights of other accounts to change what is in a folder.
-const OTHERS_WRITE: u16 = 0o022
-
 /// Makes the trash at `place` for files in `folder`, as far as it isn't there.
 priv fn is_ready(place: Place, folder: str) -> bool needs { std.sys.Fs, spleen.system.Names } {
     if place.top.is_empty() {
@@ -90,7 +87,7 @@ priv fn is_ready(place: Place, folder: str) -> bool needs { std.sys.Fs, spleen.s
 /// have no rights, and say that everybody can change everything.
 priv fn is_private(part: str, folder: str) -> bool needs { std.sys.Fs, spleen.system.Names } {
     let (.Ok(its), .Ok(there)) = (try std.sys.Fs.lstat(part), try std.sys.Fs.stat(folder)) else { return false }
-    its.kind is .Dir && its.mode & OTHERS_WRITE & ~there.mode == 0 && spleen.system.Names.owner(part) == std.os.current_euid()
+    its.kind is .Dir && its.mode & spleen.system.OTHERS_WRITE & ~there.mode == 0 && spleen.system.Names.owner(part) == std.os.current_euid()
 }
 
 /// The trash for files in `folder`.
@@ -175,7 +172,9 @@ pub layer InFolders: Trash needs { std.sys.Fs, std.sys.Env, std.sys.Clock, splee
         (try announce(place, path)).ok() ?? fail .NotAllowed
     }
     fn take(path: str, target: str) -> str fails { Refusal } {
-        if (try spleen.system.Names.rename(path, target)) is .Err(_) { fail .NotAllowed }
+        // `is_private` looked at the trash a while ago. In a folder that everybody can change, it could be another one by now.
+        let .Some(place) = find(std.path.parent(path) ?? "/") else { fail .NotAllowed }
+        if (try spleen.system.Names.rename(path, target, !place.top.is_empty())) is .Err(_) { fail .NotAllowed }
         target.clone()
     }
     fn forget(target: str) {

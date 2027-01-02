@@ -27,5 +27,11 @@ test "a trash on a shared disk is used only if it is this account's own, and no 
         assert !is_private("$base/open trash", "$base/photos") && is_private("$base/open trash", "$base/open photos")
         // The first one belongs to root.
         for other in ["/usr", "$base/link", "$base/none"] { assert !is_private(other, "$base/photos") }
+        // The move itself looks again, at the very folder that it has open.
+        for (name, goes) in [("open trash", false), ("link", false), ("trash", true)] {
+            std.sys.write_text("$base/photos/a.jpg", "one")?
+            assert ((try spleen.system.Names.rename("$base/photos/a.jpg", "$base/$name/a.jpg", true)) is .Ok(_)) == goes
+            assert std.sys.Fs.exists("$base/photos/a.jpg")? != goes
+        }
     }
 }

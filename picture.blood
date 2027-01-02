@@ -9,7 +9,7 @@ const SPREAD: [f32; 3] = [0.26862954, 0.26130258, 0.27577711]
 const LONG_SIDE: u64 = 2 * spleen.vision.SIDE
 const MAX_JPEG: u64 = 250_000_000
 /// Lower, because these are decoded at full size and take 4 bytes per pixel.
-const MAX_OTHER: u64 = 64_000_000
+const MAX_OTHER: u64 = 32_000_000
 
 /// 256 bits, each saying whether a spot is brighter than its left neighbour.
 @derive(std.Json, Copy, Eq, Show)
@@ -67,8 +67,9 @@ priv fn header_of(bytes: [u8]) -> Header fails { image.Error } {
     Header { w: header.w.to_u64(), h: header.h.to_u64(), known: .Some(header) }
 }
 
-/// Whether the file is a photo that Spleen can read, from a look at its start.
-pub fn is_photo(file: [u8]) -> bool { (try header_of(file)) is .Ok(_) }
+/// Whether the file is a photo that Spleen can read, from a look at its start. There are HEICs of too many kinds for that, so
+/// one of those is decoded.
+pub fn is_photo(file: [u8]) -> bool { if spleen.heic.is_heic(file) { (try open(file, LONG_SIDE)) is .Ok(_) } else { (try header_of(file)) is .Ok(_) } }
 
 /// Whether a JPEG stores its picture in several passes, so that all of it has to be in memory at full size.
 priv fn is_progressive(jpeg: [u8]) -> bool {
@@ -88,7 +89,13 @@ pub fn needed(file: [u8]) -> u64 {
     let .Ok(header) = (try header_of(file)) else { return 0 }
     let area = header.w * header.h
     let .Some(known) = header.known else { return spleen.heic.needed(file, LONG_SIDE) }
-    if !(known.format is .Jpeg) { return area * 4 }
+    if known.format is .Png {
+        // Above 8 bits for each colour, and with its rows in another order, all of it is there twice.
+        let channels: u64 = match file[25] { 0 | 3 => 1, 2 => 3, 4 => 2, _ => 4 }
+        return area * (4 + if file[24] == 16 { channels * 2 } else if file[28] != 0 { channels } else { 0 })
+    }
+    // Only the WebP that loses nothing needs twice as much.
+    if !(known.format is .Jpeg) { return area * if known.format is .Webp && file[12..16].starts_with(b"VP8 ") { 4 } else { 8 } }
     // In one pass, a large JPEG never is in memory at full size.
     if is_progressive(file) { area * 7 / 2 } else { std.num.min<u64>(area, 4 * LONG_SIDE * LONG_SIDE) * 4 }
 }
