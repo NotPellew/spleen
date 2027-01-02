@@ -61,7 +61,6 @@ pub shareable extern service Renaming {
     fn make_folder(folder: i32, name: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "mkdirat";
     fn about(folder: i32, name: std.ffi.CStr, flags: i32, mask: u32, mut info: std.os.StatxBuf) -> i32 fails { std.os.Errno } = "statx";
     fn disk(path: std.ffi.CStr, mut info: DiskInfo) -> i32 fails { std.os.Errno } = "statfs";
-    fn disk_of(file: i32, mut info: DiskInfo) -> i32 fails { std.os.Errno } = "fstatfs";
 }
 
 const NOTHING: Found = Found { attributes: 0, times: [0; 6], size: [0; 2], tag: 0, reserved: 0, name: [0; 260], short_name: [0; 14] }
@@ -77,9 +76,6 @@ pub struct DiskInfo {
 /// Linux makes up the numbers of files on these disks, new ones each time.
 const FAT: i64 = 0x4D44
 const EXFAT: i64 = 0x2011_BAB0
-/// On these disks, all files have the same rights, which were set when the disk was mounted: both of Linux' own for NTFS, the one
-/// for NTFS and others outside of Linux, and both for Windows' shared folders. On the ones above, Spleen moves nothing.
-const WITHOUT_RIGHTS: [i64; 5] = [0x7366_746E, 0x5346_544E, 0x6573_5546, 0xFF53_4D42, 0xFE53_4D42]
 
 /// Where a system that keeps a list of all photos has one of them now.
 @derive(Eq, Show)
@@ -128,7 +124,6 @@ pub shareable service Names {
     fn remove_folder(path: str) fails { std.sys.IoError };
     fn make_folder(path: str) fails { std.sys.IoError };
     /// Whether `folder` is a folder of this account, and no other can even look into it. A link is not, nor anything on Windows.
-    /// On a disk without rights, its owner is enough: nothing there is more private than anything else.
     fn is_private(folder: str) -> bool;
     /// What tells `folder` from any other that is ever at its path, on this disk or another one, also after a restart.
     /// Fails with `ENOTSUP` if the disk gives files and folders no lasting numbers.
@@ -185,12 +180,7 @@ priv fn about(folder: std.os.Fd) -> std.os.StatxBuf needs { Renaming } fails { s
 /// See `Names.is_private`.
 priv fn is_own(folder: std.os.Fd) -> bool needs { Renaming } fails { std.os.Errno } {
     let its = about(folder)?
-    if std.os.current_euid() != .Some(its.uid) { return false }
-    if its.mode & OTHERS == 0 { return true }
-    let info = DiskInfo { kind: 0, rest: [0; 31] }
-    let _ = Renaming.disk_of(folder.borrow().raw_fd(), mut info)?
-    for kind in WITHOUT_RIGHTS { if info.kind == kind { return true } }
-    false
+    std.os.current_euid() == .Some(its.uid) && its.mode & OTHERS == 0
 }
 
 priv fn Note.is_at(n: Note, folder: std.os.Fd, place: std.ffi.CStr) -> bool needs { Renaming } fails { std.os.Errno } {
