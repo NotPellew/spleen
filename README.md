@@ -90,7 +90,7 @@ On a computer, you need an Intel Haswell, AMD Zen or newer processor, so most fr
 
 **Huge photos**
 - Spleen reads photos with 108 or 200 megapixels, as some Samsung and Xiaomi phones take them.
-- The limits are 1,000 megapixels for JPEG and PNG and 67 for WebP, and 300 MB for each file. Rare kinds end at 32 megapixels: WebP that is transparent or lossless, and interlaced PNG.
+- The limits are 1,000 megapixels for JPEG and PNG and 67 for WebP, and 300 MB for each file. Rare kinds end at 32 megapixels: WebP that is transparent, lossless or animated, and interlaced PNG.
 
 **Phones**
 - Spleen sees the photos of all apps, also downloads and those from WhatsApp. If you delete a photo from WhatsApp, it will be gone from the chat, too.

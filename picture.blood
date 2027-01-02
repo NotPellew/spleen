@@ -112,13 +112,14 @@ priv fn kept_of(jpeg: [u8], area: u64) -> Option<u64> {
     .None
 }
 
-/// Whether a WebP is of the usual kind, which takes the least memory: not without any loss, and not transparent.
+/// Whether a WebP is of the usual kind, which takes the least memory: not lossless, transparent or animated. The first part with a
+/// picture decides, as in `image`.
 priv fn is_plain_webp(bytes: [u8]) -> bool {
     let at: u64 = 12
     while at + 8 <= bytes.len() {
         let name = bytes[at..at + 4]
         if name.starts_with(b"VP8 ") { return true }
-        if name.starts_with(b"VP8L") || name.starts_with(b"ALPH") { return false }
+        if name.starts_with(b"VP8L") || name.starts_with(b"ALPH") || name.starts_with(b"ANMF") { return false }
         let length = std.bytes.load_u32_le(bytes, at + 4).to_u64()
         at += 8 + length + length % 2
     }
