@@ -61,6 +61,7 @@ pub shareable extern service Renaming {
     fn make_folder(folder: i32, name: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "mkdirat";
     fn about(folder: i32, name: std.ffi.CStr, flags: i32, mask: u32, mut info: std.os.StatxBuf) -> i32 fails { std.os.Errno } = "statx";
     fn disk(path: std.ffi.CStr, mut info: DiskInfo) -> i32 fails { std.os.Errno } = "statfs";
+    fn disk_of(file: i32, mut info: DiskInfo) -> i32 fails { std.os.Errno } = "fstatfs";
 }
 
 const NOTHING: Found = Found { attributes: 0, times: [0; 6], size: [0; 2], tag: 0, reserved: 0, name: [0; 260], short_name: [0; 14] }
@@ -76,6 +77,9 @@ pub struct DiskInfo {
 /// Linux makes up the numbers of files on these disks, new ones each time.
 const FAT: i64 = 0x4D44
 const EXFAT: i64 = 0x2011_BAB0
+/// On these disks, all files have the same rights, which were set when the disk was mounted: both of Linux' own for NTFS, the one
+/// for NTFS and others outside of Linux, and both for Windows' shared folders. On the ones above, Spleen moves nothing.
+const WITHOUT_RIGHTS: [i64; 5] = [0x7366_746E, 0x5346_544E, 0x6573_5546, 0xFF53_4D42, 0xFE53_4D42]
 
 /// Where a system that keeps a list of all photos has one of them now.
 @derive(Eq, Show)
@@ -112,18 +116,20 @@ pub struct Note {
 pub shareable service Names {
     /// Gives whatever is at `from` the name `to` in one step, unless something has that name. Fails with `ENOTSUP`
     /// if the disk can't promise that.
-    /// For a move to the trash or out of it, `note` has to be there beside the photo's folder in the trash. And the trash has to
-    /// belong to this account, and others may not be able to change more in it than in the photo's other folder. Windows has
-    /// its own trash.
+    /// For a move to the trash or out of it, `note` has to be there beside the photo's folder in the trash, and
+    /// the trash has to be private. Windows has its own trash.
     fn rename(from: str, to: str, note: Option<Note>) fails { std.sys.IoError };
-    /// Removes the very note `note` at `path`, if nobody but this account can change what is in its folder. Otherwise it stays:
-    /// somebody else could put the note about another photo there right after the look at it.
+    /// Makes the file for a note at `path`, if its folder is private. Fails if something has that name.
+    fn new_note(path: str) -> std.os.Fd fails { std.sys.IoError };
+    /// Removes the very note `note` at `path`, if its folder is private. Otherwise it stays: somebody else could put the note
+    /// about another photo there right after the look at it.
     fn remove_note(path: str, note: Note);
     /// Removes a folder with nothing in it. Fails for anything else.
     fn remove_folder(path: str) fails { std.sys.IoError };
     fn make_folder(path: str) fails { std.sys.IoError };
-    /// The number of the account that owns `folder`. None for a link, and on Windows, which has no such numbers.
-    fn owner(folder: str) -> Option<u32>;
+    /// Whether `folder` is a folder of this account, and no other can even look into it. A link is not, nor anything on Windows.
+    /// On a disk without rights, its owner is enough: nothing there is more private than anything else.
+    fn is_private(folder: str) -> bool;
     /// What tells `folder` from any other that is ever at its path, on this disk or another one, also after a restart.
     /// Fails with `ENOTSUP` if the disk gives files and folders no lasting numbers.
     fn mark(folder: str) -> str fails { std.sys.IoError };
@@ -167,8 +173,8 @@ priv fn open_folder_in(folder: std.os.Fd, name: str) -> std.os.Fd needs { std.os
     }
 }
 
-/// The rights of other accounts to change what is in a folder.
-pub const OTHERS_WRITE: u16 = 0o022
+/// The rights of other accounts.
+const OTHERS: u16 = 0o077
 
 priv fn about(folder: std.os.Fd) -> std.os.StatxBuf needs { Renaming } fails { std.os.Errno } {
     let out = std.os.zero_statx()
@@ -176,10 +182,15 @@ priv fn about(folder: std.os.Fd) -> std.os.StatxBuf needs { Renaming } fails { s
     out
 }
 
-/// Whether the open `folder` belongs to this account, and others have no more rights to change it than `allowed`.
-priv fn is_own(folder: std.os.Fd, allowed: u16) -> bool needs { Renaming } fails { std.os.Errno } {
+/// See `Names.is_private`.
+priv fn is_own(folder: std.os.Fd) -> bool needs { Renaming } fails { std.os.Errno } {
     let its = about(folder)?
-    std.os.current_euid() == .Some(its.uid) && its.mode & OTHERS_WRITE & ~allowed == 0
+    if std.os.current_euid() != .Some(its.uid) { return false }
+    if its.mode & OTHERS == 0 { return true }
+    let info = DiskInfo { kind: 0, rest: [0; 31] }
+    let _ = Renaming.disk_of(folder.borrow().raw_fd(), mut info)?
+    for kind in WITHOUT_RIGHTS { if info.kind == kind { return true } }
+    false
 }
 
 priv fn Note.is_at(n: Note, folder: std.os.Fd, place: std.ffi.CStr) -> bool needs { Renaming } fails { std.os.Errno } {
@@ -188,14 +199,13 @@ priv fn Note.is_at(n: Note, folder: std.os.Fd, place: std.ffi.CStr) -> bool need
     about.ino == n.inode && about.dev() == n.disk
 }
 
-/// Whether this is the note for `name` in `files`, in a trash of this account that others can't change more than `allowed`. So
-/// nobody without these rights can part the two any more.
-priv fn Note.is_beside(n: Note, files: std.os.Fd, name: str, allowed: u16) -> bool needs { std.os.Libc, Renaming } fails { std.os.Errno } {
+/// Whether this is the note for `name` in `files`, in a private trash. So nobody can part the two any more.
+priv fn Note.is_beside(n: Note, files: std.os.Fd, name: str) -> bool needs { std.os.Libc, Renaming } fails { std.os.Errno } {
     let trash = open_folder_in(files, "..")?
     defer std.os.close_quiet(move trash)
     let info = open_folder_in(trash, "info")?
     defer std.os.close_quiet(move info)
-    if !is_own(trash, allowed)? || !is_own(files, allowed)? || !is_own(info, allowed)? { return false }
+    if !is_own(trash)? || !is_own(files)? || !is_own(info)? { return false }
     provide { std.mem.Arena } {
         let place = try { std.ffi.CStr.from_str("$name.trashinfo")? } catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
         n.is_at(info, place)?
@@ -259,7 +269,7 @@ pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
                     defer std.os.close_quiet(move target)
                     let (old, new) = (std.ffi.CStr.from_str(std.path.file_name(from) ?? "")?, std.ffi.CStr.from_str(std.path.file_name(to) ?? "")?)
                     if note is .Some(its) {
-                        let is_safe = if its.is_back { its.is_beside(source, std.path.file_name(from) ?? "", about(target)?.mode)? } else { its.is_beside(target, std.path.file_name(to) ?? "", about(source)?.mode)? }
+                        let is_safe = if its.is_back { its.is_beside(source, std.path.file_name(from) ?? "")? } else { its.is_beside(target, std.path.file_name(to) ?? "")? }
                         if !is_safe { fail std.os.Errno { code: std.os.EACCES } }
                     }
                     let _ = Renaming.rename(source.borrow().raw_fd(), old, target.borrow().raw_fd(), new, std.os.RENAME_NOREPLACE)?
@@ -272,6 +282,21 @@ pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
             _ => fail std.sys.io_of(std.os.ENOTSUP, to),
         }
     }
+    fn new_note(path: str) -> std.os.Fd fails { std.sys.IoError } {
+        if !(std.os.target() is .Linux) { fail std.sys.io_of(std.os.ENOTSUP, path) }
+        provide { std.mem.Arena } {
+            try {
+                let folder = open_folder_of(path)?
+                defer std.os.close_quiet(move folder)
+                if !is_own(folder)? { fail std.os.Errno { code: std.os.EACCES } }
+                let name = std.ffi.CStr.from_str(std.path.file_name(path) ?? "")?
+                std.os.from_raw(Renaming.open(folder.borrow().raw_fd(), name, std.os.O_CREAT | std.os.O_EXCL | std.os.O_WRONLY | std.os.O_CLOEXEC, 0o600)?)
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, path),
+                std.Malformed { .. } => fail std.sys.io(.Invalid, path),
+            }
+        }
+    }
     fn remove_note(path: str, note: Note) {
         if !(std.os.target() is .Linux) { return }
         provide { std.mem.Arena } {
@@ -279,7 +304,7 @@ pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
                 let folder = open_folder_of(path)?
                 defer std.os.close_quiet(move folder)
                 let name = std.ffi.CStr.from_str(std.path.file_name(path) ?? "")?
-                if is_own(folder, 0)? && note.is_at(folder, name)? { let _ = Renaming.remove(folder.borrow().raw_fd(), name, 0)? }
+                if is_own(folder)? && note.is_at(folder, name)? { let _ = Renaming.remove(folder.borrow().raw_fd(), name, 0)? }
             }
         }
     }
@@ -297,16 +322,16 @@ pub layer RealNames: Names needs { std.sys.Fs, std.os.Libc, Kernel, Renaming } {
             std.sys.Fs.create_dir(path)?
         } else { change_folder(path, true)? }
     }
-    fn owner(folder: str) -> Option<u32> {
-        if std.os.target() is .Windows { return .None }
-        let above = (try open_folder_of(folder)).ok()?
-        defer std.os.close_quiet(move above)
-        let found = (try open_folder_in(above, std.path.file_name(folder) ?? "")).ok()?
-        let opened = std.os.DirFd.from_raw(std.os.into_raw(move found))
-        defer std.os.DirFd.close_quiet(move opened)
-        let about = std.os.zero_statx()
-        (try opened.statx_self(0x8, mut about)).ok()?
-        .Some(about.uid)
+    fn is_private(folder: str) -> bool {
+        if !(std.os.target() is .Linux) { return false }
+        let found: Option<bool> = try {
+            let above = open_folder_of(folder)?
+            defer std.os.close_quiet(move above)
+            let it = open_folder_in(above, std.path.file_name(folder) ?? "")?
+            defer std.os.close_quiet(move it)
+            is_own(it)?
+        }
+        found ?? false
     }
     fn mark(folder: str) -> str fails { std.sys.IoError } {
         match std.os.target() {
