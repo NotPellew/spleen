@@ -232,6 +232,22 @@ if f" {len(seen) - len(broken) - done} of them new" not in run("scan"):
 if {entry["path"]: (entry["kind"], entry["copy_of"]) for entry in json.loads(run("list", "--json"))} != suggested:
     faults.append("suggestions differ after an interrupted scan")
 
+# Huge files don't fill the memory: what can't be a photo is not read, and pictures that are large when decoded take turns.
+if not windows:
+    heavy = base / "heavy"
+    heavy.mkdir()
+    Image.new("RGB", (7700, 7700), "teal").save(heavy / "0.png")
+    for number in range(1, 8):
+        (heavy / f"{number}.png").hardlink_to(heavy / "0.png")
+        with (heavy / f"{number}.jpg").open("wb") as file:
+            file.truncate(2_000_000_000)
+    lone = subprocess.Popen([sys.executable, "-c", "import resource, subprocess, sys; subprocess.run(sys.argv[1:], check=True, stdout=subprocess.DEVNULL); print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)", spleen, "scan", heavy], env=environment, stdout=subprocess.PIPE, text=True)
+    most = int(lone.communicate()[0]) // 1024
+    print(f"at most {most} MB for 7 files with 2 GB and 8 pictures with 59 megapixels")
+    if most > 800:
+        faults.append(f"took {most} MB for huge files")
+    shutil.rmtree(heavy)
+
 model = Reference(cache / "kinds-1.spleen")
 worst_bits, worst_share = (0, ""), (0.0, "")
 for name, entry in seen.items():
